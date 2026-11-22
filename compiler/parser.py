@@ -497,7 +497,6 @@ def _parse_logical_or(p: _parser) -> Optional[Ast]:
 
 #[private]
 def _parse_assignment(p: _parser) -> Optional[Ast]:
-    # All assignment operators share one precedence level and are right associative.
     return _parse_binary(
         p,
         operator=("=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "|=", "^="),
