@@ -1,4 +1,6 @@
-from typing import Callable, Literal, Optional
+import re
+import string
+from typing import Callable, Literal, NoReturn, Optional
 
 from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case
 from compiler.error import raise_compile_error
@@ -15,11 +17,12 @@ class _parser:
     The content and its length are cached to avoid repeated attribute lookups.
     """
 
+    __slots__ = ("source_file", "content", "length", "index", "position", "lookahead")
+
     def __init__(self, source_file: SourceFile):
         self.source_file:SourceFile = source_file
         self.content:str = source_file.content
         self.length:int = len(source_file.content)
-        self.next_rune:str = None
         self.index:int = 0
         self.position:Position = Position(0, 0)
         self.lookahead:Token = None
@@ -43,35 +46,58 @@ _MAX_OPERATOR_LENGTH = max(len(op) for op in _OPERATORS)
 
 _ESCAPES = frozenset({"n", "t", "r", "0", "\\", "'", '"'})
 
-_WHITESPACE = frozenset(" \t\r\n\f\v")
-
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
+# ASCII fast paths for the identifier checks; anything above 0x7f falls back to str.isidentifier().
+_ASCII_IDENTIFIER_START = frozenset(string.ascii_letters + "_")
+_ASCII_IDENTIFIER_PART = frozenset(string.ascii_letters + string.digits + "_")
+
+# Pre-compiled runs let the scanners consume whole stretches of input in a single step.
+_WHITESPACE_RUN = re.compile(r"[ \t\r\n\f\v]+")
+_DIGIT_RUN = re.compile(r"[0-9_]*")
+
 # Digits accepted after a radix prefix (0x / 0b / 0o), underscores are separators.
-_RADIX_DIGITS = {
-    "x": frozenset("0123456789abcdefABCDEF_"),
-    "b": frozenset("01_"),
-    "o": frozenset("01234567_"),
+_RADIX_RUNS = {
+    "x": re.compile(r"[0-9a-fA-F_]*"),
+    "b": re.compile(r"[01_]*"),
+    "o": re.compile(r"[0-7_]*"),
+}
+
+# Plain string content: everything except the closing quote, a backslash or a newline.
+_STRING_RUNS = {
+    '"': re.compile(r'[^"\\\n]*'),
+    "'": re.compile(r"[^'\\\n]*"),
+}
+
+# Human readable token kinds for error messages.
+_TOKEN_TYPE_NAMES: dict[TokenType, str] = {
+    TokenType.IDN: "identifier",
+    TokenType.STR: "string",
+    TokenType.INT: "integer",
+    TokenType.NUM: "number",
+    TokenType.KEY: "keyword",
+    TokenType.SYM: "symbol",
+    TokenType.EOF: "end of file",
 }
 
 
 #[private]
 def _is_identifier_start(rune: str) -> bool:
-    return len(rune) == 1 and rune.isidentifier()
+    if rune in _ASCII_IDENTIFIER_START:
+        return True
+    return rune > "\x7f" and len(rune) == 1 and rune.isidentifier()
 
 #[private]
 def _is_identifier_part(rune: str) -> bool:
-    return len(rune) == 1 and ("a" + rune).isidentifier()
+    if rune in _ASCII_IDENTIFIER_PART:
+        return True
+    return rune > "\x7f" and len(rune) == 1 and ("a" + rune).isidentifier()
 
 #[private]
 def _is_numeric(rune: str) -> bool:
     # ASCII only: str.isdigit() would also accept characters such as '²'.
     # An empty rune (end of input) is never numeric.
-    return "0" <= rune <= "9" and len(rune) == 1
-
-#[private]
-def _is_whitespace(rune: str) -> bool:
-    return rune in _WHITESPACE
+    return len(rune) == 1 and "0" <= rune <= "9"
 
 
 # ---------------------------------------------------------------------------
@@ -119,13 +145,19 @@ def _advance_to(p: _parser, end: int) -> None:
 def _skip_trivia(p: _parser) -> None:
     """Skip whitespace, // line comments and /* block comments */."""
     while p.index < p.length:
-        rune = p.content[p.index]
-        if _is_whitespace(rune):
-            _advance(p)
-        elif rune == '/' and _peek(p, 1) == '/':
+        whitespace = _WHITESPACE_RUN.match(p.content, p.index)
+        if whitespace is not None:
+            _advance_to(p, whitespace.end())
+            continue
+
+        if p.content[p.index] != '/':
+            break
+
+        following = _peek(p, 1)
+        if following == '/':
             end = p.content.find('\n', p.index)
             _advance_to(p, p.length if end < 0 else end)
-        elif rune == '/' and _peek(p, 1) == '*':
+        elif following == '*':
             start_position = _mark(p)
             end = p.content.find('*/', p.index + 2)
             if end < 0:
@@ -155,10 +187,7 @@ def _next_identifier(p: _parser) -> Token:
 #[private]
 def _scan_digits(p: _parser) -> None:
     """Consume decimal digits and '_' separators."""
-    end = p.index
-    while end < p.length and (p.content[end] == '_' or _is_numeric(p.content[end])):
-        end += 1
-    _advance_to(p, end)
+    _advance_to(p, _DIGIT_RUN.match(p.content, p.index).end())
 
 #[private]
 def _next_number(p: _parser) -> Token:
@@ -167,16 +196,16 @@ def _next_number(p: _parser) -> Token:
     is_float = False
 
     prefix = _peek(p, 1).lower()
-    if _peek(p) == '0' and prefix in _RADIX_DIGITS:
-        allowed = _RADIX_DIGITS[prefix]
+    if _peek(p) == '0' and prefix in _RADIX_RUNS:
         _advance_to(p, p.index + 2)
         digits_start = p.index
-        end = digits_start
-        while end < p.length and p.content[end] in allowed:
-            end += 1
-        _advance_to(p, end)
+        _advance_to(p, _RADIX_RUNS[prefix].match(p.content, digits_start).end())
         if not p.content[digits_start:p.index].strip('_'):
-            raise_compile_error(p.source_file, "missing digits after numeric prefix", start_position)
+            raise_compile_error(
+                p.source_file,
+                f"missing digits after '{p.content[start_index:digits_start]}' prefix",
+                start_position,
+            )
     else:
         _scan_digits(p)
         # fractional part: only if a digit follows the dot (so `1..2` and `1.foo` work)
@@ -194,9 +223,18 @@ def _next_number(p: _parser) -> Token:
 
     # A literal such as `12abc` or `0x1g` is malformed, not two adjacent tokens.
     if _is_identifier_part(_peek(p)):
-        raise_compile_error(p.source_file, "invalid numeric literal", start_position)
+        end = p.index
+        while end < p.length and _is_identifier_part(p.content[end]):
+            end += 1
+        raise_compile_error(
+            p.source_file,
+            f"invalid numeric literal '{p.content[start_index:end]}'",
+            start_position,
+        )
 
     value = p.content[start_index:p.index]
+    if value.endswith('_'):
+        raise_compile_error(p.source_file, "numeric literal cannot end with an underscore", start_position)
     return Token(TokenType.NUM if is_float else TokenType.INT, value, start_position)
 
 #[private]
@@ -204,9 +242,16 @@ def _next_string(p: _parser) -> Token:
     start_index = p.index
     start_position = _mark(p)
     quote = _advance(p)
+    plain_run = _STRING_RUNS[quote]
     terminated = False
 
     while p.index < p.length:
+        # Plain characters are consumed in one step; only the quote, a backslash
+        # or a newline can stop the run.
+        _advance_to(p, plain_run.match(p.content, p.index).end())
+        if p.index >= p.length:
+            break
+
         rune = p.content[p.index]
         if rune == '\\':
             escape_position = _mark(p)
@@ -222,15 +267,15 @@ def _next_string(p: _parser) -> Token:
                     if digit not in _HEX_DIGITS:
                         raise_compile_error(
                             p.source_file,
-                            "invalid Unicode escape sequence",
+                            f"invalid unicode escape sequence, expected {digits} hexadecimal digits",
                             escape_position,
                         )
                     codepoint = codepoint * 16 + int(digit, 16)
                     _advance(p)
-                if codepoint > 0x10FFFF:
+                if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
                     raise_compile_error(
                         p.source_file,
-                        "unicode escape is outside the valid code point range",
+                        "unicode escape is not a valid unicode scalar value",
                         escape_position,
                     )
             elif escaped not in _ESCAPES:
@@ -243,10 +288,8 @@ def _next_string(p: _parser) -> Token:
             _advance(p)
             terminated = True
             break
-        elif rune == '\n':
-            break  # unterminated: strings may not span lines
         else:
-            _advance(p)
+            break  # newline: strings may not span lines, reported below
 
     if not terminated:
         raise_compile_error(p.source_file, "unterminated string literal", start_position)
@@ -297,6 +340,22 @@ def _tokenize(p: _parser) -> list[Token]:
 # ---------------------------------------------------------------------------
 
 #[private]
+def _describe_token(token: Token) -> str:
+    """Describe a token for error messages."""
+    if token.ttype == TokenType.EOF:
+        return "end of file"
+    return f"'{token.value}'"
+
+#[private]
+def _raise_expected(p: _parser, what: str) -> NoReturn:
+    """Report what was expected and what was found instead, at the offending token."""
+    raise_compile_error(
+        p.source_file,
+        f"expected {what}, found {_describe_token(p.lookahead)}",
+        p.lookahead.position,
+    )
+
+#[private]
 def _check(p: _parser, expected: TokenType | str) -> bool:
     token = p.lookahead
     if isinstance(expected, TokenType):
@@ -308,7 +367,17 @@ def _check(p: _parser, expected: TokenType | str) -> bool:
 
 #[private]
 def _check_multiple(p: _parser, expected: tuple[TokenType | str, ...]) -> bool:
-    return any(_check(p, e) for e in expected)
+    for e in expected:
+        if _check(p, e):
+            return True
+    return False
+
+#[private]
+def _consume(p: _parser) -> Token:
+    """Return the current lookahead token and move on to the next one."""
+    token = p.lookahead
+    p.lookahead = _next_token(p)
+    return token
 
 #[private]
 def _expect(p: _parser, expected: TokenType | str) -> None:
@@ -316,8 +385,9 @@ def _expect(p: _parser, expected: TokenType | str) -> None:
         p.lookahead = _next_token(p)
         return
     # Report where the offending token starts, not where the scanner stopped.
-    expected_text = expected.name.lower() if isinstance(expected, TokenType) else expected
-    raise_compile_error(p.source_file, f"expected {expected_text}", p.lookahead.position)
+    if isinstance(expected, TokenType):
+        _raise_expected(p, _TOKEN_TYPE_NAMES.get(expected, expected.name.lower()))
+    _raise_expected(p, f"'{expected}'")
 
 _OPERATOR_AST_TYPES: dict[str, AstType] = {
     "*": AstType.BINMUL,
@@ -371,6 +441,29 @@ _LITERAL_AST_TYPES: dict[TokenType, AstType] = {
     TokenType.NUM: AstType.NUM,
 }
 
+_TYPE_AST_TYPES: dict[str, AstType] = {
+    KEY_I8: AstType.SIGNED_INT,
+    KEY_I16: AstType.SIGNED_INT,
+    KEY_I32: AstType.SIGNED_INT,
+    KEY_I64: AstType.SIGNED_INT,
+    KEY_U8: AstType.UNSIGNED_INT,
+    KEY_U16: AstType.UNSIGNED_INT,
+    KEY_U32: AstType.UNSIGNED_INT,
+    KEY_U64: AstType.UNSIGNED_INT,
+    KEY_F32: AstType.FLOAT,
+    KEY_F64: AstType.DOUBLE,
+    KEY_BOOL: AstType.BOOL,
+    KEY_CHAR: AstType.CHAR,
+    KEY_STR: AstType.STR,
+    KEY_VOID: AstType.VOID,
+}
+
+_DECLARATION_AST_TYPES: dict[str, AstType] = {
+    KEY_VAR: AstType.VAR_DECLARATION,
+    KEY_LET: AstType.LET_DECLARATION,
+    KEY_CONST: AstType.CONST_DECLARATION,
+}
+
 #[private]
 def _get_ast_type_by_opt(opt: str) -> AstType:
     if opt not in _OPERATOR_AST_TYPES:
@@ -397,7 +490,7 @@ def _parse_binary(
 
         rhs = right_callback(p)
         if rhs is None:
-            raise_compile_error(p.source_file, f"missing right-hand operand after {opt}", p.lookahead.position)
+            _raise_expected(p, f"expression after '{opt}'")
 
         lhs = ast_binary(
             _get_ast_type_by_opt(opt),
@@ -419,6 +512,7 @@ def _parse_list(
     p: _parser,
     element_callback: Callable[[_parser], Optional[Ast]],
     delimiter: str | None = None,
+    what: str = "element",
 ) -> Optional[Ast]:
     head: Optional[Ast] = None
     tail: Optional[Ast] = None
@@ -427,11 +521,7 @@ def _parse_list(
         item = element_callback(p)
         if item is None:
             if expecting_element:
-                raise_compile_error(
-                    p.source_file,
-                    f"expected element after '{delimiter}'",
-                    p.lookahead.position,
-                )
+                _raise_expected(p, f"{what} after '{delimiter}'")
             break
         if tail is None:
             head = item
@@ -457,20 +547,18 @@ def _parse_identifier(p: _parser, optional: bool = False) -> Optional[Ast]:
     if not _check(p, TokenType.IDN):
         if optional:
             return None
-        raise_compile_error(p.source_file, "expected identifier", p.lookahead.position)
-    node = ast_terminal(AstType.IDN, p.lookahead.position, p.lookahead.value)
-    _expect(p, TokenType.IDN)
-    return node
+        _raise_expected(p, "identifier")
+    token = _consume(p)
+    return ast_terminal(AstType.IDN, token.position, token.value)
 
 #[private]
 def _parse_string(p: _parser, optional: bool = False) -> Optional[Ast]:
     if not _check(p, TokenType.STR):
         if optional:
             return None
-        raise_compile_error(p.source_file, "expected string", p.lookahead.position)
-    node = ast_terminal(AstType.STR, p.lookahead.position, p.lookahead.value)
-    _expect(p, TokenType.STR)
-    return node
+        _raise_expected(p, "string")
+    token = _consume(p)
+    return ast_terminal(AstType.STR, token.position, token.value)
 
 #[private]
 def _parse_terminal(p: _parser) -> Optional[Ast]:
@@ -492,9 +580,8 @@ def _parse_terminal(p: _parser) -> Optional[Ast]:
         # Any other keyword (let, return, ...) is not an expression.
         return None
 
-    node = ast_terminal(ast_type, token.position, token.value)
-    _expect(p, ttype)
-    return node
+    _consume(p)
+    return ast_terminal(ast_type, token.position, token.value)
 
 #[private]
 def _parse_primary(p: _parser) -> Optional[Ast]:
@@ -518,7 +605,7 @@ def _parse_parentheses(p: _parser) -> Ast:
 def _parse_array(p: _parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, "[")
-    head = _parse_list(p, _parse_expression, delimiter=",")
+    head = _parse_list(p, _parse_expression, delimiter=",", what="expression")
     _expect(p, "]")
     return ast_array(pos, head)
 
@@ -544,7 +631,7 @@ def _parse_member_or_call(p: _parser) -> Optional[Ast]:
             node = ast_index(node, index)
         elif _check(p, "("):
             _expect(p, "(")
-            args = _parse_list(p, _parse_argument, delimiter=",")
+            args = _parse_list(p, _parse_argument, delimiter=",", what="argument")
             _expect(p, ")")
             node = ast_call(node, args)
 
@@ -571,7 +658,7 @@ def _parse_unary(p: _parser) -> Optional[Ast]:
         _expect(p, opt)
         operand = _parse_unary(p)
         if operand is None:
-            raise_compile_error(p.source_file, f"expected operand after '{opt}'", p.lookahead.position)
+            _raise_expected(p, f"operand after '{opt}'")
         return ast_unary(_UNARY_AST_TYPES[opt], opt_position, operand)
 
     return _parse_postfix(p)
@@ -690,45 +777,25 @@ def _parse_assignment(p: _parser) -> Optional[Ast]:
 def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
     node = _parse_assignment(p)
     if not optional and node is None:
-        raise_compile_error(p.source_file, "expected expression", p.lookahead.position)
+        _raise_expected(p, "expression")
     return node
+
+#[private]
+def _parse_required_expression(p: _parser) -> Ast:
+    return _parse_expression(p, optional=False)
 
 #[private]
 def _parse_type(p: _parser) -> Ast:
     #[internal_helper]
     def _basic_type(p: _parser) -> Ast:
-        if _check(p, TokenType.IDN):
+        token = p.lookahead
+        if token.ttype == TokenType.IDN:
             return _parse_identifier(p, optional=False)
-        elif _check_multiple(p, (KEY_I8, KEY_I16, KEY_I32, KEY_I64)):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.SIGNED_INT, token.position, token.value)
-        elif _check_multiple(p, (KEY_U8, KEY_U16, KEY_U32, KEY_U64)):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.UNSIGNED_INT, token.position, token.value)
-        elif _check_multiple(p, (KEY_F32, KEY_F64)):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.FLOAT if token.value == KEY_F32 else AstType.DOUBLE, token.position, token.value)
-        elif _check(p, KEY_BOOL):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.BOOL, token.position, token.value)
-        elif _check(p, KEY_CHAR):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.CHAR, token.position, token.value)
-        elif _check(p, KEY_STR):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.STR, token.position, token.value)
-        elif _check(p, KEY_VOID):
-            token = p.lookahead
-            _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.VOID, token.position, token.value)
+        if token.ttype == TokenType.KEY and token.value in _TYPE_AST_TYPES:
+            _consume(p)
+            return ast_terminal(_TYPE_AST_TYPES[token.value], token.position, token.value)
 
-        raise_compile_error(p.source_file, "expected type", p.lookahead.position)
+        _raise_expected(p, "type")
 
 
     if _check(p, "*"):
@@ -739,7 +806,7 @@ def _parse_type(p: _parser) -> Ast:
             _expect(p, "*")
         pointer_of_type = _basic_type(p)
         return ast_pointer_type(ptpos, depth, pointer_of_type)
-    
+
     elif _check(p, "["):
         arpos = p.lookahead.position
         _expect(p, "[")
@@ -758,9 +825,11 @@ def _parse_type(p: _parser) -> Ast:
 #[private]
 def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
     if _check(p, KEY_PUB):
+        modifier_position = p.lookahead.position
         _expect(p, KEY_PUB)
-        if _check(p, KEY_STRUCT) or _check(p, KEY_UNION) or _check(p, KEY_FN) or _check(p, KEY_VAR) or _check(p, KEY_CONST):
-            return ast_public_modifier(p.lookahead.position, _parse_top_level_statement(p))
+        if not _check_multiple(p, (KEY_STRUCT, KEY_UNION, KEY_FN, KEY_VAR, KEY_CONST)):
+            _raise_expected(p, "'struct', 'union', 'fn', 'var' or 'const' after 'pub'")
+        return ast_public_modifier(modifier_position, _parse_top_level_statement(p))
     elif _check(p, KEY_STRUCT):
         return _parse_struct_declaration(p)
     elif _check(p, KEY_UNION):
@@ -773,6 +842,17 @@ def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
     return _parse_expression_statement(p)
 
 #[private]
+def _parse_field_declaration(p: _parser, modifier_position: Optional[Position]) -> Ast:
+    """Parse `name: type;` and wrap it in a public modifier when `pub` was seen."""
+    field_pos = p.lookahead.position
+    field_name = _parse_identifier(p, optional=False)
+    _expect(p, ":")
+    field_type = _parse_type(p)
+    _expect(p, ";")
+    field = ast_variable_initializer(field_pos, field_name, field_type, None)
+    return ast_public_modifier(modifier_position, field) if modifier_position is not None else field
+
+#[private]
 def _parse_struct_declaration(p: _parser) -> Ast:
     pos = p.lookahead.position
 
@@ -782,22 +862,18 @@ def _parse_struct_declaration(p: _parser) -> Ast:
         if modifier_position is not None:
             _expect(p, KEY_PUB)
 
-        if not _check(p, KEY_FN) and not _check(p, TokenType.IDN):
-            return None
-
         # Method
         if _check(p, KEY_FN):
             method = _parse_function_declaration(p)
             return ast_public_modifier(modifier_position, method) if modifier_position is not None else method
 
         # Field
-        field_post = p.lookahead.position
-        field_name = _parse_identifier(p, optional=False)
-        _expect(p, ":")
-        field_type = _parse_type(p)
-        _expect(p, ";")
-        field = ast_variable_initializer(field_post, field_name, field_type, None)
-        return ast_public_modifier(modifier_position, field) if modifier_position is not None else field
+        if _check(p, TokenType.IDN):
+            return _parse_field_declaration(p, modifier_position)
+
+        if modifier_position is not None:
+            _raise_expected(p, "field or method after 'pub'")
+        return None
 
     _expect(p, KEY_STRUCT)
     struct_sname = _parse_identifier(p, optional=False)
@@ -817,17 +893,16 @@ def _parse_union_declaration(p: _parser) -> Ast:
         if modifier_position is not None:
             _expect(p, KEY_PUB)
 
-        if not _check(p, KEY_FN) and not _check(p, TokenType.IDN):
-            return None
+        if _check(p, KEY_FN):
+            raise_compile_error(p.source_file, "unions cannot declare methods", p.lookahead.position)
 
         # Field
-        field_post = p.lookahead.position
-        field_name = _parse_identifier(p, optional=False)
-        _expect(p, ":")
-        field_type = _parse_type(p)
-        _expect(p, ";")
-        field = ast_variable_initializer(field_post, field_name, field_type, None)
-        return ast_public_modifier(modifier_position, field) if modifier_position is not None else field
+        if _check(p, TokenType.IDN):
+            return _parse_field_declaration(p, modifier_position)
+
+        if modifier_position is not None:
+            _raise_expected(p, "field after 'pub'")
+        return None
 
     _expect(p, KEY_UNION)
     union_uname = _parse_identifier(p, optional=False)
@@ -854,7 +929,7 @@ def _parse_function_declaration(p: _parser) -> Ast:
     _expect(p, KEY_FN)
     fname = _parse_identifier(p, optional=False)
     _expect(p, "(")
-    params = _parse_list(p, _parse_function_parameter, delimiter=",")
+    params = _parse_list(p, _parse_function_parameter, delimiter=",", what="parameter")
     _expect(p, ")")
     _expect(p, ":")
     ret_type = _parse_type(p)
@@ -868,13 +943,13 @@ def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
     pos = p.lookahead.position
     _expect(p, keyword)
 
-    ast_type = AstType.VAR_DECLARATION if keyword == KEY_VAR else \
-        (AstType.LET_DECLARATION if keyword == KEY_LET else AstType.CONST_DECLARATION)
+    ast_type = _DECLARATION_AST_TYPES[keyword]
 
     #[internal_helper]
     def parse_initializer(p: _parser) -> Ast:
         # Declarations always need at least one name, and a name after every ',',
         # so a missing identifier is an error here rather than the end of the list.
+        initializer_pos = p.lookahead.position
         vname = _parse_identifier(p, optional=False)
         _expect(p, ":")
         vtype = _parse_type(p)
@@ -882,9 +957,9 @@ def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
         if _check(p, "="):
             _expect(p, "=")
             value = _parse_expression(p, optional=False)
-        return ast_variable_initializer(pos, vname, vtype, value)
+        return ast_variable_initializer(initializer_pos, vname, vtype, value)
 
-    initializers = _parse_list(p, parse_initializer, delimiter=",")
+    initializers = _parse_list(p, parse_initializer, delimiter=",", what="declaration")
     _expect(p, ";")
     return ast_variable_declaration(ast_type, pos, initializers)
 
@@ -925,16 +1000,12 @@ def _parse_block_statement(p: _parser) -> Ast:
 def _parse_if_statement(p: _parser) -> Ast:
     #[internal_helper]
     def _parse_if_branch(p: _parser) -> Optional[Ast]:
-        is_expression_list = _check(p, ":")
-        if is_expression_list:
+        if _check(p, ":"):
             _expect(p, ":")
-        node = (
-            _parse_list(p, lambda p: _parse_expression(p, optional=False), delimiter=",")
-            if is_expression_list
-            else _parse_block_level_statement(p)
-        )
-        if is_expression_list: _expect(p, ";")
-        return node
+            node = _parse_list(p, _parse_required_expression, delimiter=",", what="expression")
+            _expect(p, ";")
+            return node
+        return _parse_block_level_statement(p)
 
     pos = p.lookahead.position
     _expect(p, KEY_IF)
@@ -943,14 +1014,13 @@ def _parse_if_statement(p: _parser) -> Ast:
     _expect(p, ")")
     then_branch = _parse_if_branch(p)
     if then_branch is None:
-        raise_compile_error(p.source_file, "expected statement after if condition", p.lookahead.position)
-    has_else = _check(p, KEY_ELSE)
-    if has_else:
+        _raise_expected(p, "statement after if condition")
+    else_branch = None
+    if _check(p, KEY_ELSE):
         _expect(p, KEY_ELSE)
-    else_branch = _parse_if_branch(p) if has_else else None
-    if has_else:
+        else_branch = _parse_if_branch(p)
         if else_branch is None:
-            raise_compile_error(p.source_file, "expected statement after else", p.lookahead.position)
+            _raise_expected(p, "statement after else")
     return ast_if_statement(pos, condition, then_branch, else_branch)
 
 #[private]
@@ -969,15 +1039,15 @@ def _parse_switch_statement(p: _parser) -> Ast:
         if _check(p, KEY_CASE):
             case_pos = p.lookahead.position
             _expect(p, KEY_CASE)
-            case_expr = _parse_list(p, lambda p: _parse_expression(p, optional=False), delimiter=",")
+            case_expr = _parse_list(p, _parse_required_expression, delimiter=",", what="case expression")
             _expect(p, ":")
             case_body = _parse_list(p, _parse_block_level_statement)
-            if cases_head is None:
-                cases_head = ast_switch_case(case_pos, case_expr, case_body)
-                cases_tail = cases_head
+            case_node = ast_switch_case(case_pos, case_expr, case_body)
+            if cases_tail is None:
+                cases_head = case_node
             else:
-                cases_tail.next = ast_switch_case(case_pos, case_expr, case_body)
-                cases_tail = cases_tail.next
+                cases_tail.next = case_node
+            cases_tail = case_node
         elif _check(p, KEY_DEFAULT):
             if has_default:
                 raise_compile_error(p.source_file, "duplicate default case", p.lookahead.position)
@@ -986,6 +1056,8 @@ def _parse_switch_statement(p: _parser) -> Ast:
             default_case = _parse_list(p, _parse_block_level_statement)
             has_default = True
         else:
+            if not _check(p, "}"):
+                _raise_expected(p, "'case', 'default' or '}'")
             break
     _expect(p, "}")
     return ast_switch_statement(pos, expression, cases_head, default_case)
@@ -1010,7 +1082,7 @@ def _parse_for_statement(p: _parser) -> Ast:
     _expect(p, ")")
     body = _parse_block_level_statement(p)
     if body is None:
-        raise_compile_error(p.source_file, "expected statement after for clause", p.lookahead.position)
+        _raise_expected(p, "statement after for clause")
     return ast_for_statement(pos, init, cond, mutt, body)
 
 #[private]
@@ -1022,7 +1094,7 @@ def _parse_while_statement(p: _parser) -> Ast:
     _expect(p, ")")
     body = _parse_block_level_statement(p)
     if body is None:
-        raise_compile_error(p.source_file, "expected statement after while condition", p.lookahead.position)
+        _raise_expected(p, "statement after while condition")
     return ast_while_statement(pos, condition, body)
 
 #[private]
@@ -1031,7 +1103,7 @@ def _parse_do_while_statement(p: _parser) -> Ast:
     _expect(p, KEY_DO)
     body = _parse_block_level_statement(p)
     if body is None:
-        raise_compile_error(p.source_file, "expected statement after do", p.lookahead.position)
+        _raise_expected(p, "statement after do")
     _expect(p, KEY_WHILE)
     _expect(p, "(")
     condition = _parse_expression(p, optional=False)
