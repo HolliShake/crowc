@@ -10,10 +10,14 @@ class AstType(enum.Enum):
     STR                  = enum.auto()
     BOOL                 = enum.auto()
     NULL                 = enum.auto()
+    # Primary
+    PARENTHESIZED        = enum.auto()
+    ARRAY                = enum.auto()
     # Member, Index, Call
     MEMBER               = enum.auto()
     INDEX                = enum.auto()
     CALL                 = enum.auto()
+
     # Postfix
     POSTINC              = enum.auto()
     POSTDEC              = enum.auto()
@@ -74,6 +78,7 @@ class AstType(enum.Enum):
     CONST_DECLARATION     = enum.auto()
     # Statement
     BLOCK_STATEMENT       = enum.auto()
+    IF_STATEMENT          = enum.auto()
     CONTINUE_STATEMENT    = enum.auto()
     BREAK_STATEMENT       = enum.auto()
     RETURN_STATEMENT      = enum.auto()
@@ -228,6 +233,16 @@ def ast_terminal(ast_type: AstType, position: Position, value: int | float | str
     node.value = value
     return node
 
+def ast_parenthesized(position: Position, expr: Ast) -> Ast:
+    node = Ast(AstType.PARENTHESIZED, position)
+    node.a = expr
+    return node
+
+def ast_array(position: Position, head: Ast | None) -> Ast:
+    node = Ast(AstType.ARRAY, position)
+    node.a = head
+    return node
+
 def ast_member(obj: Ast, member: Ast) -> Ast:
     node = Ast(AstType.MEMBER, obj.position)
     node.a = obj
@@ -245,6 +260,7 @@ def ast_call(callee: Ast, args: Ast) -> Ast:
     node.a = callee
     node.b = args
     return node
+
 
 def ast_postfix(ast_type: AstType, position: Position, operand: Ast) -> Ast:
     node = Ast(ast_type, position)
@@ -320,6 +336,18 @@ def ast_public_modifier(position: Position, declaration: Ast) -> Ast:
 def ast_block_statement(position: Position, first: Ast) -> Ast:
     node = Ast(AstType.BLOCK_STATEMENT, position)
     node.a = first
+    return node
+
+def ast_if_statement(
+    position: Position,
+    condition: Ast,
+    then_branch: Ast,
+    else_branch: Ast | None,
+) -> Ast:
+    node = Ast(AstType.IF_STATEMENT, position)
+    node.a = condition
+    node.b = then_branch
+    node.c = else_branch
     return node
 
 def ast_continue_statement(position: Position) -> Ast:

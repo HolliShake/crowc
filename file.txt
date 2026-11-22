@@ -1,25 +1,28 @@
 
 
-pub struct Dog {
 
+
+pub struct Dog {
     pub name: str;
     age: i32;
 
     pub fn bark():void {
         println("ArF!!");
     }
-
 }
 
 
-union Dog {
-
+union Cat {
     pub name: str;
     age: i32;
 
 }
 
 fn add(a: i32, b:i32): i32 {
+
+    if (3 > 2): 1,2,3;
+    else:       4,5,6;
+    
     return a + b;
 }
 
