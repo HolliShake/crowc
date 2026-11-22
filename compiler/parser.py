@@ -380,30 +380,19 @@ def _parse_terminal(p: _parser) -> Optional[Ast]:
     node = None
     if _check(p, TokenType.IDN):
         node = ast_terminal(AstType.IDN, token.position, token.value)
-        _expect(p, TokenType.IDN)
     elif _check(p, TokenType.INT):
         node = ast_terminal(AstType.INT, token.position, token.value)
-        _expect(p, TokenType.INT)
     elif _check(p, TokenType.NUM):
         node = ast_terminal(AstType.NUM, token.position, token.value)
-        _expect(p, TokenType.NUM)
     elif _check(p, TokenType.STR):
         node = ast_terminal(AstType.STR, token.position, token.value)
-        _expect(p, TokenType.STR)
     elif _check(p, TokenType.KEY):
-        if token.value == KEY_TRUE or token.value == KEY_FALSE:
-            node = ast_terminal(AstType.BOOL, token.position, token.value)
-            _expect(p, TokenType.KEY)
-        elif token.value == KEY_NULL:
-            node = ast_terminal(AstType.NULL, token.position, token.value)
-            _expect(p, TokenType.KEY)
-    elif _check(p, "("):
-        _expect(p, "(")
-        node = _parse_expression(p)
-        if node is None:
-            raise_compile_error(p.source_file, "Expected expression after (", p.lookahead.position)
-        _expect(p, ")")
-
+        node = ast_terminal(AstType.BOOL, token.position, token.value) \
+            if token.value == KEY_TRUE or token.value == KEY_FALSE \
+            else \
+                ast_terminal(AstType.NULL, token.position, token.value)
+        
+    if node is not None: _expect(p, p.lookahead.ttype)
     return node
 
 #[private]
@@ -529,9 +518,5 @@ def parse(source_file: SourceFile) -> Ast:
     node = _parse_expression(p)
     if node is None:
         raise_compile_error(p.source_file, "Expected expression", p.lookahead.position)
-
-    # Reject trailing garbage instead of silently ignoring it.
-    if not _check(p, TokenType.EOF):
-        raise_compile_error(p.source_file, "Unexpected token after expression", p.lookahead.position)
 
     return node
