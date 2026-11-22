@@ -882,7 +882,6 @@ def _parse_struct_declaration(p: _parser) -> Ast:
     _expect(p, "}")
     return ast_struct_declaration(pos, struct_sname, struct_field)
 
-
 #[private]
 def _parse_union_declaration(p: _parser) -> Ast:
     pos = p.lookahead.position
