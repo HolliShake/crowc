@@ -54,6 +54,14 @@ class AstType(enum.Enum):
     ASSAND               = enum.auto()
     ASSOR                = enum.auto()
     ASSXOR               = enum.auto()
+    # Types
+    SIGNED_INT            = enum.auto()
+    UNSIGNED_INT          = enum.auto()
+    FLOAT                  = enum.auto()
+    DOUBLE                 = enum.auto()
+    BOOL                  = enum.auto()
+    CHAR                  = enum.auto()
+    VOID                  = enum.auto()
     # Top-level
     STRUCT_DECLARATION    = enum.auto()
     UNION_DECLARATION     = enum.auto()

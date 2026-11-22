@@ -693,8 +693,50 @@ def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
 
 #[private]
 def _parse_type(p: _parser) -> Ast:
-    # For simplicity, assume types are represented by identifiers
-    return _parse_identifier(p, optional=False)
+    #[internal_helper]
+    def _basic_type(p: _parser) -> Ast:
+        if _check(p, TokenType.IDN):
+            return _parse_identifier(p, optional=False)
+        elif _check_multiple(p, KEY_I8, KEY_I16, KEY_I32, KEY_I64):
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.SIGNED_INT, p.lookahead.position, p.lookahead.value)
+        elif _check_multiple(p, KEY_U8, KEY_U16, KEY_U32, KEY_U64):
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.UNSIGNED_INT, p.lookahead.position, p.lookahead.value)
+        elif _check_multiple(p, KEY_F32, KEY_F64):
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.FLOAT if p.lookahead.value == KEY_F32 else AstType.DOUBLE, p.lookahead.position, p.lookahead.value)
+        elif _check(p, KEY_BOOL):
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.BOOL, p.lookahead.position, p.lookahead.value)
+        elif _check(p, KEY_STR):
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.STR, p.lookahead.position, p.lookahead.value)
+        elif _check(p, KEY_VOID):
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.VOID, p.lookahead.position, p.lookahead.value)
+
+        raise_compile_error(p.source_file, "expected type", p.lookahead.position)
+
+
+    if _check(p, "*"):
+        ptpos = p.lookahead.position
+        depth = 1
+        while _check(p, "*"):
+            depth += 1
+            _expect(p, "*")
+        pointer_of_type = _basic_type(p)
+        return ast_pointer_type(ptpos, depth, pointer_of_type)
+    
+    elif _check(p, "["):
+        arpos = p.lookahead.position
+        _expect(p, "[")
+        const_size = _parse_expression(p, optional=False)
+        _expect(p, "]")
+        array_of_type = _parse_type(p)
+        return ast_array_type(arpos, const_size, array_of_type)
+
+    return _basic_type(p)
 
 
 # ---------------------------------------------------------------------------
