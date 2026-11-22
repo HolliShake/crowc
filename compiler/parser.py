@@ -854,8 +854,6 @@ def _parse_field_declaration(p: _parser, modifier_position: Optional[Position]) 
 
 #[private]
 def _parse_struct_declaration(p: _parser) -> Ast:
-    pos = p.lookahead.position
-
     #[internal_helper]
     def _parse_struct_field(p: _parser) -> Optional[Ast]:
         modifier_position = p.lookahead.position if _check(p, KEY_PUB) else None
@@ -875,6 +873,7 @@ def _parse_struct_declaration(p: _parser) -> Ast:
             _raise_expected(p, "field or method after 'pub'")
         return None
 
+    pos = p.lookahead.position
     _expect(p, KEY_STRUCT)
     struct_sname = _parse_identifier(p, optional=False)
     _expect(p, "{")
@@ -884,8 +883,6 @@ def _parse_struct_declaration(p: _parser) -> Ast:
 
 #[private]
 def _parse_union_declaration(p: _parser) -> Ast:
-    pos = p.lookahead.position
-
     #[internal_helper]
     def _parse_union_field(p: _parser) -> Optional[Ast]:
         modifier_position = p.lookahead.position if _check(p, KEY_PUB) else None
@@ -903,6 +900,7 @@ def _parse_union_declaration(p: _parser) -> Ast:
             _raise_expected(p, "field after 'pub'")
         return None
 
+    pos = p.lookahead.position
     _expect(p, KEY_UNION)
     union_uname = _parse_identifier(p, optional=False)
     _expect(p, "{")
