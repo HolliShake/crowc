@@ -1,8 +1,8 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -453,17 +453,21 @@ def _parse_list(
 # ---------------------------------------------------------------------------
 
 #[private]
-def _parse_identifier(p: _parser) -> Optional[Ast]:
+def _parse_identifier(p: _parser, optional: bool = False) -> Optional[Ast]:
     if not _check(p, TokenType.IDN):
-        return None
+        if optional:
+            return None
+        raise_compile_error(p.source_file, "expected identifier", p.lookahead.position)
     node = ast_terminal(AstType.IDN, p.lookahead.position, p.lookahead.value)
     _expect(p, TokenType.IDN)
     return node
 
 #[private]
-def _parse_string(p: _parser) -> Optional[Ast]:
+def _parse_string(p: _parser, optional: bool = False) -> Optional[Ast]:
     if not _check(p, TokenType.STR):
-        return None
+        if optional:
+            return None
+        raise_compile_error(p.source_file, "expected string", p.lookahead.position)
     node = ast_terminal(AstType.STR, p.lookahead.position, p.lookahead.value)
     _expect(p, TokenType.STR)
     return node
@@ -529,9 +533,7 @@ def _parse_member_or_call(p: _parser) -> Optional[Ast]:
     while _check_multiple(p, expected=(".", "[", "(")):
         if _check(p, "."):
             _expect(p, ".")
-            if not _check(p, TokenType.IDN):
-                raise_compile_error(p.source_file, "expected identifier", p.lookahead.position)
-            member = _parse_identifier(p)
+            member = _parse_identifier(p, optional=False)
             node = ast_member(node, member)
         elif _check(p, "["):
             _expect(p, "[")
@@ -692,10 +694,7 @@ def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
 #[private]
 def _parse_type(p: _parser) -> Ast:
     # For simplicity, assume types are represented by identifiers
-    node = _parse_identifier(p)
-    if node is None:
-        raise_compile_error(p.source_file, "expected type", p.lookahead.position)
-    return node
+    return _parse_identifier(p, optional=False)
 
 
 # ---------------------------------------------------------------------------
@@ -704,10 +703,107 @@ def _parse_type(p: _parser) -> Ast:
 
 #[private]
 def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
-    if _check(p, KEY_VAR) or _check(p, KEY_CONST):
+    if _check(p, KEY_STRUCT):
+        return _parse_struct_declaration(p)
+    elif _check(p, KEY_UNION):
+        return _parse_union_declaration(p)
+    elif _check(p, KEY_FN):
+        return _parse_function_declaration(p)
+    elif _check(p, KEY_VAR) or _check(p, KEY_CONST):
         return _parse_variable_declaration(p, p.lookahead.value)
 
     return _parse_expression_statement(p)
+
+#[private]
+def _parse_struct_declaration(p: _parser) -> Ast:
+    pos = p.lookahead.position
+
+    #[internal_helper]
+    def _parse_struct_field(p: _parser) -> Optional[Ast]:
+        modifier_position = p.lookahead.position if _check(p, KEY_PUB) else None
+        if modifier_position is not None:
+            _expect(p, KEY_PUB)
+
+        if not _check(p, KEY_FN) and not _check(p, TokenType.IDN):
+            return None
+
+        # Method
+        if _check(p, KEY_FN):
+            method = _parse_function_declaration(p)
+            return ast_public_modifier(modifier_position, method) if modifier_position is not None else method
+
+        # Field
+        field_post = p.lookahead.position
+        field_name = _parse_identifier(p, optional=False)
+        _expect(p, ":")
+        field_type = _parse_type(p)
+        _expect(p, ";")
+        field = ast_variable_initializer(field_post, field_name, field_type, None)
+        return ast_public_modifier(modifier_position, field) if modifier_position is not None else field
+
+    _expect(p, KEY_STRUCT)
+    struct_sname = _parse_identifier(p, optional=False)
+    _expect(p, "{")
+    struct_field = _parse_list(p, _parse_struct_field)
+    _expect(p, "}")
+    return ast_struct_declaration(pos, struct_sname, struct_field)
+
+
+#[private]
+def _parse_union_declaration(p: _parser) -> Ast:
+    pos = p.lookahead.position
+
+    #[internal_helper]
+    def _parse_union_field(p: _parser) -> Optional[Ast]:
+        modifier_position = p.lookahead.position if _check(p, KEY_PUB) else None
+        if modifier_position is not None:
+            _expect(p, KEY_PUB)
+
+        if not _check(p, KEY_FN) and not _check(p, TokenType.IDN):
+            return None
+
+        # Field
+        field_post = p.lookahead.position
+        field_name = _parse_identifier(p, optional=False)
+        _expect(p, ":")
+        field_type = _parse_type(p)
+        _expect(p, ";")
+        field = ast_variable_initializer(field_post, field_name, field_type, None)
+        return ast_public_modifier(modifier_position, field) if modifier_position is not None else field
+
+    _expect(p, KEY_UNION)
+    union_uname = _parse_identifier(p, optional=False)
+    _expect(p, "{")
+    union_field = _parse_list(p, _parse_union_field)
+    _expect(p, "}")
+    return ast_union_declaration(pos, union_uname, union_field)
+
+#[private]
+def _parse_function_declaration(p: _parser) -> Ast:
+    pos = p.lookahead.position
+
+    #[internal_helper]
+    def _parse_function_parameter(p: _parser) -> Optional[Ast]:
+        pos = p.lookahead.position
+        # optional: an absent name simply ends the (possibly empty) parameter list.
+        name = _parse_identifier(p, optional=True)
+        if name is None:
+            return None
+        _expect(p, ":")
+        param_type = _parse_type(p)
+        return ast_variable_initializer(pos, name, param_type, None)
+
+    _expect(p, KEY_FN)
+    fname = _parse_identifier(p, optional=False)
+    _expect(p, "(")
+    params = _parse_list(p, _parse_function_parameter, delimiter=",")
+    _expect(p, ")")
+    _expect(p, ":")
+    ret_type = _parse_type(p)
+    _expect(p, "{")
+    body = _parse_list(p, _parse_block_level_statement)
+    _expect(p, "}")
+    return ast_function_declaration(pos, fname, params, ret_type, body)
 
 #[private]
 def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
@@ -718,10 +814,10 @@ def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
         (AstType.LET_DECLARATION if keyword == KEY_LET else AstType.CONST_DECLARATION)
 
     #[internal_helper]
-    def parse_initializer(p: _parser) -> Optional[Ast]:
-        vname = _parse_identifier(p)
-        if vname is None:
-            return None
+    def parse_initializer(p: _parser) -> Ast:
+        # Declarations always need at least one name, and a name after every ',',
+        # so a missing identifier is an error here rather than the end of the list.
+        vname = _parse_identifier(p, optional=False)
         _expect(p, ":")
         vtype = _parse_type(p)
         value = None
@@ -731,8 +827,6 @@ def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
         return ast_variable_initializer(pos, vname, vtype, value)
 
     initializers = _parse_list(p, parse_initializer, delimiter=",")
-    if initializers is None:
-        raise_compile_error(p.source_file, "expected variable name", p.lookahead.position)
     _expect(p, ";")
     return ast_variable_declaration(ast_type, pos, initializers)
 

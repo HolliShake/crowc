@@ -56,7 +56,9 @@ class AstType(enum.Enum):
     ASSXOR               = enum.auto()
     # Top-level
     STRUCT_DECLARATION    = enum.auto()
+    UNION_DECLARATION     = enum.auto()
     FN_DECLARATION        = enum.auto()
+    PUBLIC_MODIFIER       = enum.auto()
     VARIABLE_INITIALIZER  = enum.auto()
     VAR_DECLARATION       = enum.auto()
     LET_DECLARATION       = enum.auto()
@@ -261,6 +263,37 @@ def ast_variable_initializer(position: Position, name: Ast, vtype: Ast, value: A
 def ast_variable_declaration(ast_type: AstType, position: Position, head: Ast) -> Ast:
     node = Ast(ast_type, position)
     node.a = head
+    return node
+
+def ast_struct_declaration(position: Position, name: Ast, fields: Ast | None) -> Ast:
+    node = Ast(AstType.STRUCT_DECLARATION, position)
+    node.a = name
+    node.b = fields
+    return node
+
+def ast_union_declaration(position: Position, name: Ast, fields: Ast | None) -> Ast:
+    node = Ast(AstType.UNION_DECLARATION, position)
+    node.a = name
+    node.b = fields
+    return node
+
+def ast_function_declaration(
+    position: Position,
+    name: Ast,
+    params: Ast | None,
+    return_type: Ast,
+    body: Ast | None,
+) -> Ast:
+    node = Ast(AstType.FN_DECLARATION, position)
+    node.a = name
+    node.b = params
+    node.c = return_type
+    node.d = body
+    return node
+
+def ast_public_modifier(position: Position, declaration: Ast) -> Ast:
+    node = Ast(AstType.PUBLIC_MODIFIER, position)
+    node.a = declaration
     return node
 
 def ast_block_statement(position: Position, first: Ast) -> Ast:

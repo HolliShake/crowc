@@ -1,6 +1,27 @@
 
 
+struct Dog {
 
+    pub name: str;
+    age: i32;
+
+    pub fn bark():void {
+        println("ArF!!");
+    }
+
+}
+
+
+union Dog {
+
+    pub name: str;
+    age: i32;
+
+}
+
+fn add(a: i32, b:i32): i32 {
+    return a + b;
+}
 
 var x:int = 2, y:f32 = 2.0;
 
