@@ -11,10 +11,14 @@ from compiler.token import Token, TokenType
 #[private]
 class _parser:
     """
+    Parser state: a cursor over the source content plus a single token of lookahead.
+    The content and its length are cached to avoid repeated attribute lookups.
     """
 
     def __init__(self, source_file: SourceFile):
         self.source_file:SourceFile = source_file
+        self.content:str = source_file.content
+        self.length:int = len(source_file.content)
         self.next_rune:str = None
         self.index:int = 0
         self.position:Position = Position(0, 0)
@@ -33,7 +37,22 @@ _OPERATORS = (
     "]", "{", "}",
 )
 
-_ESCAPES = {"n", "t", "r", "0", "\\", "'", '"'}
+# Constant time operator lookup; maximal munch tries the longest slice first.
+_OPERATOR_SET = frozenset(_OPERATORS)
+_MAX_OPERATOR_LENGTH = max(len(op) for op in _OPERATORS)
+
+_ESCAPES = frozenset({"n", "t", "r", "0", "\\", "'", '"'})
+
+_WHITESPACE = frozenset(" \t\r\n\f\v")
+
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+# Digits accepted after a radix prefix (0x / 0b / 0o), underscores are separators.
+_RADIX_DIGITS = {
+    "x": frozenset("0123456789abcdefABCDEF_"),
+    "b": frozenset("01_"),
+    "o": frozenset("01234567_"),
+}
 
 
 #[private]
@@ -46,11 +65,12 @@ def _is_identifier_part(rune: str) -> bool:
 
 #[private]
 def _is_numeric(rune: str) -> bool:
-    return rune.isdigit()
+    # ASCII only: str.isdigit() would also accept characters such as '²'.
+    return len(rune) == 1 and rune.isascii() and rune.isdigit()
 
 #[private]
 def _is_whitespace(rune: str) -> bool:
-    return rune in " \t\r\n\f\v"
+    return rune in _WHITESPACE
 
 
 # ---------------------------------------------------------------------------
@@ -58,15 +78,20 @@ def _is_whitespace(rune: str) -> bool:
 # ---------------------------------------------------------------------------
 
 #[private]
+def _mark(p: _parser) -> Position:
+    """Snapshot the current position (Position is mutable, so never share it)."""
+    return Position(p.position.line, p.position.column)
+
+#[private]
 def _peek(p: _parser, offset: int = 0) -> str:
     """Return the rune at index + offset, or '' at end of input."""
     i = p.index + offset
-    return p.source_file.content[i] if i < len(p.source_file.content) else ""
+    return p.content[i] if i < p.length else ""
 
 #[private]
 def _advance(p: _parser) -> str:
     """Consume one rune, keeping line / column in sync."""
-    rune = p.source_file.content[p.index]
+    rune = p.content[p.index]
     p.index += 1
     if rune == '\n':
         p.position.line += 1
@@ -78,21 +103,23 @@ def _advance(p: _parser) -> str:
 #[private]
 def _skip_trivia(p: _parser) -> None:
     """Skip whitespace, // line comments and /* block comments */."""
-    while p.index < len(p.source_file.content):
-        rune = _peek(p)
+    while p.index < p.length:
+        rune = p.content[p.index]
         if _is_whitespace(rune):
             _advance(p)
         elif rune == '/' and _peek(p, 1) == '/':
-            while p.index < len(p.source_file.content) and _peek(p) != '\n':
+            while p.index < p.length and p.content[p.index] != '\n':
                 _advance(p)
         elif rune == '/' and _peek(p, 1) == '*':
+            start_position = _mark(p)
             _advance(p)
             _advance(p)
-            while p.index < len(p.source_file.content) and not (_peek(p) == '*' and _peek(p, 1) == '/'):
+            while p.index < p.length and not (p.content[p.index] == '*' and _peek(p, 1) == '/'):
                 _advance(p)
-            if p.index < len(p.source_file.content):  # consume closing */
-                _advance(p)
-                _advance(p)
+            if p.index >= p.length:
+                raise_compile_error(p.source_file, "Unterminated block comment", start_position)
+            _advance(p)  # consume closing */
+            _advance(p)
         else:
             break
 
@@ -104,34 +131,43 @@ def _skip_trivia(p: _parser) -> None:
 #[private]
 def _next_identifier(p: _parser) -> Token:
     start_index = p.index
-    start_position = Position(p.position.line, p.position.column)
-    while p.index < len(p.source_file.content) and _is_identifier_part(p.source_file.content[p.index]):
+    start_position = _mark(p)
+    while p.index < p.length and _is_identifier_part(p.content[p.index]):
         _advance(p)
-    value = p.source_file.content[start_index:p.index]
+    value = p.content[start_index:p.index]
     if is_keyword(value):
         return Token(TokenType.KEY, value, start_position)
     return Token(TokenType.IDN, value, start_position)
 
 #[private]
+def _scan_digits(p: _parser) -> None:
+    """Consume decimal digits and '_' separators."""
+    while _is_numeric(_peek(p)) or _peek(p) == '_':
+        _advance(p)
+
+#[private]
 def _next_number(p: _parser) -> Token:
     start_index = p.index
-    start_position = Position(p.position.line, p.position.column)
+    start_position = _mark(p)
     is_float = False
 
-    if _peek(p) == '0' and _peek(p, 1) in ('x', 'X', 'b', 'B', 'o', 'O'):
+    prefix = _peek(p, 1).lower()
+    if _peek(p) == '0' and prefix in _RADIX_DIGITS:
+        allowed = _RADIX_DIGITS[prefix]
         _advance(p)
         _advance(p)
-        while _is_identifier_part(_peek(p)):  # hex digits, underscores
+        digits_start = p.index
+        while _peek(p) and _peek(p) in allowed:
             _advance(p)
+        if not p.content[digits_start:p.index].strip('_'):
+            raise_compile_error(p.source_file, "Missing digits after numeric prefix", start_position)
     else:
-        while _is_numeric(_peek(p)) or _peek(p) == '_':
-            _advance(p)
+        _scan_digits(p)
         # fractional part: only if a digit follows the dot (so `1..2` and `1.foo` work)
         if _peek(p) == '.' and _is_numeric(_peek(p, 1)):
             is_float = True
             _advance(p)
-            while _is_numeric(_peek(p)) or _peek(p) == '_':
-                _advance(p)
+            _scan_digits(p)
         # exponent
         if _peek(p) in ('e', 'E'):
             sign = 1 if _peek(p, 1) in ('+', '-') else 0
@@ -139,45 +175,55 @@ def _next_number(p: _parser) -> Token:
                 is_float = True
                 for _ in range(1 + sign):
                     _advance(p)
-                while _is_numeric(_peek(p)) or _peek(p) == '_':
-                    _advance(p)
+                _scan_digits(p)
 
-    value = p.source_file.content[start_index:p.index]
+    # A literal such as `12abc` or `0x1g` is malformed, not two adjacent tokens.
+    if _is_identifier_part(_peek(p)):
+        raise_compile_error(p.source_file, "Invalid numeric literal", start_position)
+
+    value = p.content[start_index:p.index]
     return Token(TokenType.NUM if is_float else TokenType.INT, value, start_position)
 
 #[private]
 def _next_string(p: _parser) -> Token:
     start_index = p.index
-    start_position = Position(p.position.line, p.position.column)
+    start_position = _mark(p)
     quote = _advance(p)
     terminated = False
 
-    while p.index < len(p.source_file.content):
-        rune = _peek(p)
+    while p.index < p.length:
+        rune = p.content[p.index]
         if rune == '\\':
-            escape_position = Position(p.position.line, p.position.column)
+            escape_position = _mark(p)
             _advance(p)
-            if p.index < len(p.source_file.content):
-                escaped = _advance(p)
-                if escaped in ('u', 'U'):
-                    digits = 4 if escaped == 'u' else 8
-                    codepoint = 0
-                    for _ in range(digits):
-                        digit = _peek(p)
-                        if not digit or digit not in "0123456789abcdefABCDEF":
-                            raise_compile_error(
-                                p.source_file,
-                                "Invalid Unicode escape sequence",
-                                escape_position,
-                            )
-                        codepoint = codepoint * 16 + int(digit, 16)
-                        _advance(p)
-                    if escaped == 'U' and codepoint > 0x10FFFF:
+            if p.index >= p.length or p.content[p.index] == '\n':
+                break  # unterminated: reported below
+            escaped = _advance(p)
+            if escaped in ('u', 'U'):
+                digits = 4 if escaped == 'u' else 8
+                codepoint = 0
+                for _ in range(digits):
+                    digit = _peek(p)
+                    if not digit or digit not in _HEX_DIGITS:
                         raise_compile_error(
                             p.source_file,
-                            "Unicode escape is outside the valid code point range",
+                            "Invalid Unicode escape sequence",
                             escape_position,
                         )
+                    codepoint = codepoint * 16 + int(digit, 16)
+                    _advance(p)
+                if codepoint > 0x10FFFF:
+                    raise_compile_error(
+                        p.source_file,
+                        "Unicode escape is outside the valid code point range",
+                        escape_position,
+                    )
+            elif escaped not in _ESCAPES:
+                raise_compile_error(
+                    p.source_file,
+                    f"Invalid escape sequence '\\{escaped}'",
+                    escape_position,
+                )
         elif rune == quote:
             _advance(p)
             terminated = True
@@ -190,14 +236,15 @@ def _next_string(p: _parser) -> Token:
     if not terminated:
         raise_compile_error(p.source_file, "Unterminated string literal", start_position)
 
-    value = p.source_file.content[start_index:p.index]
+    value = p.content[start_index:p.index]
     return Token(TokenType.STR, value, start_position)
 
 #[private]
 def _next_operator(p: _parser) -> Token:
-    start_position = Position(p.position.line, p.position.column)
-    for op in _OPERATORS:
-        if p.source_file.content.startswith(op, p.index):
+    start_position = _mark(p)
+    for size in range(min(_MAX_OPERATOR_LENGTH, p.length - p.index), 0, -1):
+        op = p.content[p.index:p.index + size]
+        if op in _OPERATOR_SET:
             for _ in op:
                 _advance(p)
             return Token(TokenType.SYM, op, start_position)
@@ -208,10 +255,10 @@ def _next_operator(p: _parser) -> Token:
 def _next_token(p: _parser) -> Token:
     _skip_trivia(p)
 
-    if p.index >= len(p.source_file.content):
-        return Token(TokenType.EOF, "", Position(p.position.line, p.position.column))
+    if p.index >= p.length:
+        return Token(TokenType.EOF, "", _mark(p))
 
-    rune = _peek(p)
+    rune = p.content[p.index]
     if _is_identifier_start(rune):
         return _next_identifier(p)
     if _is_numeric(rune):
@@ -221,7 +268,7 @@ def _next_token(p: _parser) -> Token:
     return _next_operator(p)
 
 #[private]
-def _tokenize(p: _parser) -> list:
+def _tokenize(p: _parser) -> list[Token]:
     """Convenience: run the tokenizer to completion (EOF token included)."""
     tokens = []
     while True:
@@ -240,7 +287,8 @@ def _check(p: _parser, expected: TokenType | str) -> bool:
         (p.lookahead.ttype == TokenType.SYM or p.lookahead.ttype == TokenType.KEY)
     )
 
-def _check_multiple(p: _parser, expected: list[TokenType | str]) -> bool:
+#[private]
+def _check_multiple(p: _parser, expected: tuple[TokenType | str, ...]) -> bool:
     return any(_check(p, e) for e in expected)
 
 #[private]
@@ -248,7 +296,8 @@ def _expect(p: _parser, expected: TokenType | str):
     if _check(p, expected):
         p.lookahead = _next_token(p)
         return
-    raise_compile_error(p.source_file, f"Expected {expected}", p.position)
+    # Report where the offending token starts, not where the scanner stopped.
+    raise_compile_error(p.source_file, f"Expected {expected}", p.lookahead.position)
 
 _OPERATOR_AST_TYPES: dict[str, AstType] = {
     "*": AstType.BINMUL,
@@ -303,49 +352,62 @@ def _parse_binary(
 
     while _check_multiple(p, operator):
         opt = p.lookahead.value
+        opt_position = p.lookahead.position
         _expect(p, opt)
 
         rhs = right_callback(p)
         if rhs is None:
-            raise_compile_error(p.source_file, f"missing right-hand operand after {opt}", p.position)
+            raise_compile_error(p.source_file, f"missing right-hand operand after {opt}", p.lookahead.position)
 
         lhs = ast_binary(
             _get_ast_type_by_opt(opt),
-            p.position,
+            opt_position,
             left=lhs,
             right=rhs
         )
 
+        # Right associative operators recurse through right_callback, which has
+        # already consumed the whole chain, so looping again would be redundant.
+        if assoc == "rtl":
+            break
+
     return lhs
-    
+
 
 #[private]
-def _parse_terminal(p: _parser) -> Ast:
+def _parse_terminal(p: _parser) -> Optional[Ast]:
+    token = p.lookahead
     node = None
     if _check(p, TokenType.IDN):
-        node = ast_terminal(AstType.IDN, p.position, p.lookahead.value)
+        node = ast_terminal(AstType.IDN, token.position, token.value)
         _expect(p, TokenType.IDN)
     elif _check(p, TokenType.INT):
-        node = ast_terminal(AstType.INT, p.position, p.lookahead.value)
+        node = ast_terminal(AstType.INT, token.position, token.value)
         _expect(p, TokenType.INT)
     elif _check(p, TokenType.NUM):
-        node = ast_terminal(AstType.NUM, p.position, p.lookahead.value)
+        node = ast_terminal(AstType.NUM, token.position, token.value)
         _expect(p, TokenType.NUM)
     elif _check(p, TokenType.STR):
-        node = ast_terminal(AstType.STR, p.position, p.lookahead.value)
+        node = ast_terminal(AstType.STR, token.position, token.value)
         _expect(p, TokenType.STR)
     elif _check(p, TokenType.KEY):
-        if p.lookahead.value == KEY_TRUE or p.lookahead.value == KEY_FALSE:
-            node = ast_terminal(AstType.BOOL, p.position, p.lookahead.value)
+        if token.value == KEY_TRUE or token.value == KEY_FALSE:
+            node = ast_terminal(AstType.BOOL, token.position, token.value)
             _expect(p, TokenType.KEY)
-        elif p.lookahead.value == KEY_NULL:
-            node = ast_terminal(AstType.NULL, p.position, p.lookahead.value)
+        elif token.value == KEY_NULL:
+            node = ast_terminal(AstType.NULL, token.position, token.value)
             _expect(p, TokenType.KEY)
-  
+    elif _check(p, "("):
+        _expect(p, "(")
+        node = _parse_expression(p)
+        if node is None:
+            raise_compile_error(p.source_file, "Expected expression after (", p.lookahead.position)
+        _expect(p, ")")
+
     return node
 
 #[private]
-def _parse_multiplicative(p: _parser) -> Ast:
+def _parse_multiplicative(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("*", "/", "%"),
@@ -355,7 +417,7 @@ def _parse_multiplicative(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_additive(p: _parser) -> Ast:
+def _parse_additive(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("+", "-"),
@@ -365,7 +427,7 @@ def _parse_additive(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_shift(p: _parser) -> Ast:
+def _parse_shift(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("<<", ">>"),
@@ -375,7 +437,7 @@ def _parse_shift(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_relational(p: _parser) -> Ast:
+def _parse_relational(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("<", "<=", ">", ">="),
@@ -385,7 +447,7 @@ def _parse_relational(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_equality(p: _parser) -> Ast:
+def _parse_equality(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("==", "!="),
@@ -395,7 +457,7 @@ def _parse_equality(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_bitwise_and(p: _parser) -> Ast:
+def _parse_bitwise_and(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("&",),
@@ -405,37 +467,37 @@ def _parse_bitwise_and(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_bitwise_or(p: _parser) -> Ast:
+def _parse_bitwise_xor(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
-        operator=("|",),
+        operator=("^",),
         left_callback=_parse_bitwise_and,
         right_callback=_parse_bitwise_and,
         assoc="ltr"
     )
 
 #[private]
-def _parse_bitwise_xor(p: _parser) -> Ast:
+def _parse_bitwise_or(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
-        operator=("^",),
-        left_callback=_parse_bitwise_or,
-        right_callback=_parse_bitwise_or,
-        assoc="ltr"
-    )
-
-#[private]
-def _parse_logical_and(p: _parser) -> Ast:
-    return _parse_binary(
-        p,
-        operator=("&&",),
+        operator=("|",),
         left_callback=_parse_bitwise_xor,
         right_callback=_parse_bitwise_xor,
         assoc="ltr"
     )
 
 #[private]
-def _parse_logical_or(p: _parser) -> Ast:
+def _parse_logical_and(p: _parser) -> Optional[Ast]:
+    return _parse_binary(
+        p,
+        operator=("&&",),
+        left_callback=_parse_bitwise_or,
+        right_callback=_parse_bitwise_or,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_logical_or(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("||",),
@@ -445,61 +507,31 @@ def _parse_logical_or(p: _parser) -> Ast:
     )
 
 #[private]
-def _parse_assignment(p: _parser) -> Ast:
+def _parse_assignment(p: _parser) -> Optional[Ast]:
+    # All assignment operators share one precedence level and are right associative.
     return _parse_binary(
         p,
-        operator=("=",),
+        operator=("=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "|=", "^="),
         left_callback=_parse_logical_or,
         right_callback=_parse_assignment,
         assoc="rtl"
     )
 
 #[private]
-def _parse_multiplicative_assignment(p: _parser) -> Ast:
-    return _parse_binary(
-        p,
-        operator=("*=", "/=", "%="),
-        left_callback=_parse_assignment,
-        right_callback=_parse_multiplicative_assignment,
-        assoc="rtl"
-    )
-
-#[private]
-def _parse_additive_assignment(p: _parser) -> Ast:
-    return _parse_binary(
-        p,
-        operator=("+=", "-="),
-        left_callback=_parse_multiplicative_assignment,
-        right_callback=_parse_additive_assignment,
-        assoc="rtl"
-    )
-
-#[private]
-def _parse_shift_assignment(p: _parser) -> Ast:
-    return _parse_binary(
-        p,
-        operator=("<<=", ">>="),
-        left_callback=_parse_additive_assignment,
-        right_callback=_parse_shift_assignment,
-        assoc="rtl"
-    )
-
-#[private]
-def _parse_bitwise_assignment(p: _parser) -> Ast:
-    return _parse_binary(
-        p,
-        operator=("&=", "|=", "^="),
-        left_callback=_parse_shift_assignment,
-        right_callback=_parse_bitwise_assignment,
-        assoc="rtl"
-    )
-
-#[private]
-def _parse_expression(p: _parser) -> Ast:
-    return _parse_logical_or(p)
+def _parse_expression(p: _parser) -> Optional[Ast]:
+    return _parse_assignment(p)
 
 #[public]
 def parse(source_file: SourceFile) -> Ast:
     p = _parser(source_file)
     p.lookahead = _next_token(p)
-    return _parse_expression(p)
+
+    node = _parse_expression(p)
+    if node is None:
+        raise_compile_error(p.source_file, "Expected expression", p.lookahead.position)
+
+    # Reject trailing garbage instead of silently ignoring it.
+    if not _check(p, TokenType.EOF):
+        raise_compile_error(p.source_file, "Unexpected token after expression", p.lookahead.position)
+
+    return node
