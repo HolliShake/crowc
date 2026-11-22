@@ -31,6 +31,17 @@ fn add(a: i32, b:i32): i32 {
     while (3 > 2) ;;
     do;;;while(3 < 2);
 
+    switch (x) {
+        default:
+            2+2;
+        case 1,2,3,4:
+            w+2;
+            if(3>2): true;
+        case good: {
+            ofk;
+        }
+    }
+
     return a + b;
 }
 

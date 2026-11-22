@@ -1,8 +1,8 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_FOR, KEY_WHILE, KEY_DO, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -896,6 +896,8 @@ def _parse_block_level_statement(p: _parser) -> Optional[Ast]:
         return _parse_variable_declaration(p, p.lookahead.value)
     elif _check(p, KEY_IF):
         return _parse_if_statement(p)
+    elif _check(p, KEY_SWITCH):
+        return _parse_switch_statement(p)
     elif _check(p, KEY_FOR):
         return _parse_for_statement(p)
     elif _check(p, KEY_WHILE):
@@ -950,6 +952,43 @@ def _parse_if_statement(p: _parser) -> Ast:
         if else_branch is None:
             raise_compile_error(p.source_file, "expected statement after else", p.lookahead.position)
     return ast_if_statement(pos, condition, then_branch, else_branch)
+
+#[private]
+def _parse_switch_statement(p: _parser) -> Ast:
+    pos = p.lookahead.position
+    _expect(p, KEY_SWITCH)
+    _expect(p, "(")
+    expression = _parse_expression(p, optional=False)
+    _expect(p, ")")
+    _expect(p, "{")
+    cases_head = None
+    cases_tail = None
+    default_case = None
+    has_default = False
+    while True:
+        if _check(p, KEY_CASE):
+            case_pos = p.lookahead.position
+            _expect(p, KEY_CASE)
+            case_expr = _parse_list(p, lambda p: _parse_expression(p, optional=False), delimiter=",")
+            _expect(p, ":")
+            case_body = _parse_list(p, _parse_block_level_statement)
+            if cases_head is None:
+                cases_head = ast_switch_case(case_pos, case_expr, case_body)
+                cases_tail = cases_head
+            else:
+                cases_tail.next = ast_switch_case(case_pos, case_expr, case_body)
+                cases_tail = cases_tail.next
+        elif _check(p, KEY_DEFAULT):
+            if has_default:
+                raise_compile_error(p.source_file, "duplicate default case", p.lookahead.position)
+            _expect(p, KEY_DEFAULT)
+            _expect(p, ":")
+            default_case = _parse_list(p, _parse_block_level_statement)
+            has_default = True
+        else:
+            break
+    _expect(p, "}")
+    return ast_switch_statement(pos, expression, cases_head, default_case)
 
 #[private]
 def _parse_for_statement(p: _parser) -> Ast:

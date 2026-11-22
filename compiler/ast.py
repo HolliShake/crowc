@@ -79,6 +79,8 @@ class AstType(enum.Enum):
     # Statement
     BLOCK_STATEMENT       = enum.auto()
     IF_STATEMENT          = enum.auto()
+    SWITCH_STATEMENT      = enum.auto()
+    SWITCH_CASE           = enum.auto()
     FOR_STATEMENT         = enum.auto()
     WHILE_STATEMENT       = enum.auto()
     DO_WHILE_STATEMENT    = enum.auto()
@@ -351,6 +353,19 @@ def ast_if_statement(
     node.a = condition
     node.b = then_branch
     node.c = else_branch
+    return node
+
+def ast_switch_statement(position: Position, expression: Ast, cases: Ast | None, default_case: Ast | None) -> Ast:
+    node = Ast(AstType.SWITCH_STATEMENT, position)
+    node.a = expression
+    node.b = cases
+    node.c = default_case
+    return node
+
+def ast_switch_case(position: Position, case_head: Ast, case_body: Ast) -> Ast:
+    node = Ast(AstType.SWITCH_CASE, position)
+    node.a = case_head
+    node.b = case_body
     return node
 
 def ast_for_statement(
