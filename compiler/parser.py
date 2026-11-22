@@ -703,7 +703,11 @@ def _parse_type(p: _parser) -> Ast:
 
 #[private]
 def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
-    if _check(p, KEY_STRUCT):
+    if _check(p, KEY_PUB):
+        _expect(p, KEY_PUB)
+        if _check(p, KEY_STRUCT) or _check(p, KEY_UNION) or _check(p, KEY_FN) or _check(p, KEY_VAR) or _check(p, KEY_CONST):
+            return ast_public_modifier(p.lookahead.position, _parse_top_level_statement(p))
+    elif _check(p, KEY_STRUCT):
         return _parse_struct_declaration(p)
     elif _check(p, KEY_UNION):
         return _parse_union_declaration(p)

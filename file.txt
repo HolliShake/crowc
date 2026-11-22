@@ -1,6 +1,6 @@
 
 
-struct Dog {
+pub struct Dog {
 
     pub name: str;
     age: i32;
