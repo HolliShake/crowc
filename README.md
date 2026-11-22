@@ -25,6 +25,16 @@ pub fn add(left: i32, right: i32): i32 {
 }
 ```
 
+Top-level imports use an identifier as the module name, with an optional
+identifier alias:
+
+```text
+import math;
+import collections as collections;
+```
+
+Imports are parsed into the AST, but module resolution is not implemented yet.
+
 Top-level declarations include `struct`, `union`, `fn`, `var`, and `const`.
 `pub` can mark top-level declarations and struct/union members. Structs support
 fields and methods; unions support fields only. Fields end in semicolons.
@@ -122,5 +132,5 @@ initializer, condition, and mutation may be omitted. `while` loops use
 
 ## Roadmap
 
-- [ ] Add import statements and module resolution.
+- [ ] Resolve imported modules.
 - [ ] Implement the compiler/transpiler backend, including C code generation.

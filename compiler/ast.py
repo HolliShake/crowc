@@ -68,6 +68,7 @@ class AstType(enum.Enum):
     POINTER_TYPE          = enum.auto()
     ARRAY_TYPE            = enum.auto()
     # Top-level
+    IMPORT_DECLARATION   = enum.auto()
     STRUCT_DECLARATION    = enum.auto()
     UNION_DECLARATION     = enum.auto()
     FN_DECLARATION        = enum.auto()
@@ -293,6 +294,12 @@ def ast_variable_initializer(position: Position, name: Ast, vtype: Ast, value: A
 def ast_variable_declaration(ast_type: AstType, position: Position, head: Ast) -> Ast:
     node = Ast(ast_type, position)
     node.a = head
+    return node
+
+def ast_import_statement(position: Position, module_name: Ast, alias: Ast | None) -> Ast:
+    node = Ast(AstType.IMPORT_DECLARATION, position)
+    node.a = module_name
+    node.b = alias
     return node
 
 def ast_pointer_type(position: Position, depth: int, pointee_type: Ast) -> Ast:
