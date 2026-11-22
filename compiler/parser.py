@@ -1,8 +1,8 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_postfix, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement,  ast_program, ast_unary
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_FALSE, KEY_NULL, KEY_TRUE, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_RETURN, KEY_RETURN, KEY_RETURN, KEY_NULL, KEY_TRUE, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -655,9 +655,94 @@ def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
         raise_compile_error(p.source_file, "expected expression", p.lookahead.position)
     return node
 
+#[private]
+def _parse_type(p: _parser) -> Ast:
+    # For simplicity, assume types are represented by identifiers
+    return _parse_identifier(p)
 
-def _parse_expression_statement(p: _parser) -> Ast:
+#[private]
+def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
+    if _check(p, KEY_VAR) or _check(p, KEY_CONST):
+        return _parse_variable_declaration(p, p.lookahead.value)
+
+    return _parse_expression_statement(p)
+
+#[private]
+def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
     pos = p.position
+    _expect(p, keyword)
+
+    ast_type = AstType.VAR_DECLARATION if keyword == KEY_VAR else \
+        (AstType.LET_DECLARATION if keyword == KEY_LET else AstType.CONST_DECLARATION)
+
+    #[internal_helper]
+    def parse_initializer(p: _parser) -> Ast:
+        vname = _parse_identifier(p)
+        _expect(p, ":")
+        vtype = _parse_type(p)
+        value = None
+        if _check(p, "="):
+            _expect(p, "=")
+            value = _parse_expression(p, optional=False)
+        return ast_variable_initializer (pos, vname, vtype, value)
+
+    initializers = _parse_list(p, parse_initializer, delimiter=",")
+    _expect(p, ";")
+    return ast_variable_declaration(ast_type, pos, initializers)
+
+#[private]
+def _parse_block_level_statement(p: _parser) -> Optional[Ast]:
+    if _check(p, "{"):
+        return _parse_block_statement(p)
+    elif _check(p, KEY_LET) or _check(p, KEY_CONST):
+        return _parse_variable_declaration(p, p.lookahead.value)
+    elif _check(p, KEY_CONTINUE):
+        return _parse_continue_statement(p)
+    elif _check(p, KEY_BREAK):
+        return _parse_break_statement(p)
+    elif _check(p, KEY_RETURN):
+        return _parse_return_statement(p)
+
+    return _parse_expression_statement(p)
+
+#[private]
+def _parse_block_statement(p: _parser) -> Ast:
+    pos = p.position
+    _expect(p, "{")
+    head = _parse_list(p, _parse_block_level_statement)
+    _expect(p, "}")
+    return ast_block_statement(pos, head)
+
+
+#[private]
+def _parse_continue_statement(p: _parser) -> Ast:
+    pos = p.position
+    _expect(p, KEY_CONTINUE)
+    _expect(p, ";")
+    return ast_continue_statement(pos)
+
+#[private]
+def _parse_break_statement(p: _parser) -> Ast:
+    pos = p.position
+    _expect(p, KEY_BREAK)
+    _expect(p, ";")
+    return ast_break_statement(pos)
+
+#[private]
+def _parse_return_statement(p: _parser) -> Ast:
+    pos = p.position
+    _expect(p, KEY_RETURN)
+    expr = _parse_expression(p, optional=True)
+    _expect(p, ";")
+    return ast_return_statement(pos, expr)
+
+#[private]
+def _parse_expression_statement(p: _parser) -> Optional[Ast]:
+    pos = p.position
+    if _check(p, ";"):
+        _expect(p, ";")
+        return ast_empty_statement(pos)
+
     expr = _parse_expression(p, optional=True)
     if expr is None:
         return None
@@ -667,7 +752,7 @@ def _parse_expression_statement(p: _parser) -> Ast:
 #[private]
 def _parse_program(p: _parser) -> Ast:
     pos = p.position
-    head = _parse_list(p, _parse_expression_statement)
+    head = _parse_list(p, _parse_top_level_statement)
     _expect(p, TokenType.EOF)
     return ast_program(pos, head)
 

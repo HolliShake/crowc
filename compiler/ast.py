@@ -54,7 +54,19 @@ class AstType(enum.Enum):
     ASSAND               = enum.auto()
     ASSOR                = enum.auto()
     ASSXOR               = enum.auto()
+    # Top-level
+    STRUCT_DECLARATION    = enum.auto()
+    FN_DECLARATION        = enum.auto()
+    VARIABLE_INITIALIZER  = enum.auto()
+    VAR_DECLARATION       = enum.auto()
+    LET_DECLARATION       = enum.auto()
+    CONST_DECLARATION     = enum.auto()
     # Statement
+    BLOCK_STATEMENT       = enum.auto()
+    CONTINUE_STATEMENT    = enum.auto()
+    BREAK_STATEMENT       = enum.auto()
+    RETURN_STATEMENT      = enum.auto()
+    EMPTY_STATEMENT       = enum.auto()
     EXPRESSION_STATEMENT = enum.auto()
     # Program
     PROGRAM              = enum.auto()
@@ -67,6 +79,21 @@ def is_terminal_expression(ast_type: AstType) -> bool:
         AstType.STR,
         AstType.BOOL,
         AstType.NULL,
+    }
+
+def is_postfix_expression(ast_type: AstType) -> bool:
+    return ast_type in {
+        AstType.POSTINC,
+        AstType.POSTDEC
+    }
+
+def is_unary_expression(ast_type: AstType) -> bool:
+    return ast_type in {
+        AstType.UNARYNOT,
+        AstType.UNARYPLUS,
+        AstType.UNARYMINUS,
+        AstType.UNARYPLUS2,
+        AstType.UNARYMINUS2,
     }
 
 def is_binary_expression(ast_type: AstType) -> bool:
@@ -109,6 +136,13 @@ def is_binary_assignment(ast_type: AstType) -> bool:
 def get_operator_by_type(ast_type: AstType) -> str:
     assert is_binary_expression(ast_type) or is_binary_assignment(ast_type), f"Unknown operator for AST type: {ast_type}"
     return {
+        AstType.POSTINC: "++",
+        AstType.POSTDEC: "--",
+        AstType.UNARYNOT: "!",
+        AstType.UNARYPLUS: "+",
+        AstType.UNARYMINUS: "-",
+        AstType.UNARYPLUS2: "++",
+        AstType.UNARYMINUS2: "--",
         AstType.BINMUL: "*",
         AstType.BINDIV: "/",
         AstType.BINMOD: "%",
@@ -155,6 +189,14 @@ class Ast:
     def __str__(self):
         if is_terminal_expression(self.ast_type):
             return f"({self.ast_type.name}: {self.value})"
+
+        if is_postfix_expression(self.ast_type):
+            opt = get_operator_by_type(self.ast_type)
+            return f"({opt}: {self.a.__str__()})"
+
+        if is_unary_expression(self.ast_type):
+            opt = get_operator_by_type(self.ast_type)
+            return f"({opt}: {self.a.__str__()})"
         
         if is_binary_expression(self.ast_type):
             opt = get_operator_by_type(self.ast_type)
@@ -207,6 +249,40 @@ def ast_binary(ast_type: AstType, position: Position, left: Ast, right: Ast) -> 
     node = Ast(ast_type, position)
     node.a = left
     node.b = right
+    return node
+
+def ast_variable_initializer(position: Position, name: Ast, vtype: Ast, value: Ast | None) -> Ast:
+    node = Ast(AstType.VARIABLE_INITIALIZER, position)
+    node.a = name
+    node.b = vtype
+    node.c = value
+    return node
+
+def ast_variable_declaration(ast_type: AstType, position: Position, head: Ast) -> Ast:
+    node = Ast(ast_type, position)
+    node.a = head
+    return node
+
+def ast_block_statement(position: Position, first: Ast) -> Ast:
+    node = Ast(AstType.BLOCK_STATEMENT, position)
+    node.a = first
+    return node
+
+def ast_continue_statement(position: Position) -> Ast:
+    node = Ast(AstType.CONTINUE_STATEMENT, position)
+    return node
+
+def ast_break_statement(position: Position) -> Ast:
+    node = Ast(AstType.BREAK_STATEMENT, position)
+    return node
+
+def ast_return_statement(position: Position, expr: Ast | None) -> Ast:
+    node = Ast(AstType.RETURN_STATEMENT, position)
+    node.a = expr
+    return node
+
+def ast_empty_statement(position: Position) -> Ast:
+    node = Ast(AstType.EMPTY_STATEMENT, position)
     return node
 
 def ast_expression_statement(position: Position, expr: Ast) -> Ast:
