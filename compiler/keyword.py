@@ -30,6 +30,7 @@ KEY_U64      = "u64"
 KEY_F32      = "f32"
 KEY_F64      = "f64"
 KEY_BOOL     = "bool"
+KEY_CHAR     = "char"
 KEY_STR      = "str"
 KEY_VOID     = "void"
 
@@ -39,5 +40,6 @@ def is_keyword(value: str) -> bool:
         KEY_STRUCT, KEY_UNION, KEY_FN, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST,
         KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE,
         KEY_DO, KEY_CONTINUE, KEY_BREAK, KEY_RETURN, KEY_TRUE, KEY_FALSE,
-        KEY_NULL,
+        KEY_NULL, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32,
+        KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID,
     }

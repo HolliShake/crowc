@@ -57,11 +57,12 @@ class AstType(enum.Enum):
     # Types
     SIGNED_INT            = enum.auto()
     UNSIGNED_INT          = enum.auto()
-    FLOAT                  = enum.auto()
-    DOUBLE                 = enum.auto()
-    BOOL                  = enum.auto()
+    FLOAT                 = enum.auto()
+    DOUBLE                = enum.auto()
     CHAR                  = enum.auto()
     VOID                  = enum.auto()
+    POINTER_TYPE          = enum.auto()
+    ARRAY_TYPE            = enum.auto()
     # Top-level
     STRUCT_DECLARATION    = enum.auto()
     UNION_DECLARATION     = enum.auto()
@@ -271,6 +272,18 @@ def ast_variable_initializer(position: Position, name: Ast, vtype: Ast, value: A
 def ast_variable_declaration(ast_type: AstType, position: Position, head: Ast) -> Ast:
     node = Ast(ast_type, position)
     node.a = head
+    return node
+
+def ast_pointer_type(position: Position, depth: int, pointee_type: Ast) -> Ast:
+    node = Ast(AstType.POINTER_TYPE, position)
+    node.value = depth
+    node.a = pointee_type
+    return node
+
+def ast_array_type(position: Position, size: Ast | None, element_type: Ast) -> Ast:
+    node = Ast(AstType.ARRAY_TYPE, position)
+    node.a = size
+    node.b = element_type
     return node
 
 def ast_struct_declaration(position: Position, name: Ast, fields: Ast | None) -> Ast:

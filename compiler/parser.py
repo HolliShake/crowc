@@ -1,8 +1,8 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -697,31 +697,41 @@ def _parse_type(p: _parser) -> Ast:
     def _basic_type(p: _parser) -> Ast:
         if _check(p, TokenType.IDN):
             return _parse_identifier(p, optional=False)
-        elif _check_multiple(p, KEY_I8, KEY_I16, KEY_I32, KEY_I64):
+        elif _check_multiple(p, (KEY_I8, KEY_I16, KEY_I32, KEY_I64)):
+            token = p.lookahead
             _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.SIGNED_INT, p.lookahead.position, p.lookahead.value)
-        elif _check_multiple(p, KEY_U8, KEY_U16, KEY_U32, KEY_U64):
+            return ast_terminal(AstType.SIGNED_INT, token.position, token.value)
+        elif _check_multiple(p, (KEY_U8, KEY_U16, KEY_U32, KEY_U64)):
+            token = p.lookahead
             _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.UNSIGNED_INT, p.lookahead.position, p.lookahead.value)
-        elif _check_multiple(p, KEY_F32, KEY_F64):
+            return ast_terminal(AstType.UNSIGNED_INT, token.position, token.value)
+        elif _check_multiple(p, (KEY_F32, KEY_F64)):
+            token = p.lookahead
             _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.FLOAT if p.lookahead.value == KEY_F32 else AstType.DOUBLE, p.lookahead.position, p.lookahead.value)
+            return ast_terminal(AstType.FLOAT if token.value == KEY_F32 else AstType.DOUBLE, token.position, token.value)
         elif _check(p, KEY_BOOL):
+            token = p.lookahead
             _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.BOOL, p.lookahead.position, p.lookahead.value)
+            return ast_terminal(AstType.BOOL, token.position, token.value)
+        elif _check(p, KEY_CHAR):
+            token = p.lookahead
+            _expect(p, TokenType.KEY)
+            return ast_terminal(AstType.CHAR, token.position, token.value)
         elif _check(p, KEY_STR):
+            token = p.lookahead
             _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.STR, p.lookahead.position, p.lookahead.value)
+            return ast_terminal(AstType.STR, token.position, token.value)
         elif _check(p, KEY_VOID):
+            token = p.lookahead
             _expect(p, TokenType.KEY)
-            return ast_terminal(AstType.VOID, p.lookahead.position, p.lookahead.value)
+            return ast_terminal(AstType.VOID, token.position, token.value)
 
         raise_compile_error(p.source_file, "expected type", p.lookahead.position)
 
 
     if _check(p, "*"):
         ptpos = p.lookahead.position
-        depth = 1
+        depth = 0
         while _check(p, "*"):
             depth += 1
             _expect(p, "*")
