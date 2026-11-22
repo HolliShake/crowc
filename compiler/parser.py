@@ -11,7 +11,7 @@ from compiler.token import Token, TokenType
 
 
 #[private]
-class _parser:
+class Parser:
     """
     Parser state: a cursor over the source content plus a single token of lookahead.
     The content and its length are cached to avoid repeated attribute lookups.
@@ -105,18 +105,18 @@ def _is_numeric(rune: str) -> bool:
 # ---------------------------------------------------------------------------
 
 #[private]
-def _mark(p: _parser) -> Position:
+def _mark(p: Parser) -> Position:
     """Snapshot the current position (Position is mutable, so never share it)."""
     return Position(p.position.line, p.position.column)
 
 #[private]
-def _peek(p: _parser, offset: int = 0) -> str:
+def _peek(p: Parser, offset: int = 0) -> str:
     """Return the rune at index + offset, or '' at end of input."""
     i = p.index + offset
     return p.content[i] if i < p.length else ""
 
 #[private]
-def _advance(p: _parser) -> str:
+def _advance(p: Parser) -> str:
     """Consume one rune, keeping line / column in sync."""
     rune = p.content[p.index]
     p.index += 1
@@ -128,7 +128,7 @@ def _advance(p: _parser) -> str:
     return rune
 
 #[private]
-def _advance_to(p: _parser, end: int) -> None:
+def _advance_to(p: Parser, end: int) -> None:
     """Consume everything up to (not including) `end` in one step, keeping line / column in sync."""
     if end <= p.index:
         return
@@ -142,7 +142,7 @@ def _advance_to(p: _parser, end: int) -> None:
     p.index = end
 
 #[private]
-def _skip_trivia(p: _parser) -> None:
+def _skip_trivia(p: Parser) -> None:
     """Skip whitespace, // line comments and /* block comments */."""
     while p.index < p.length:
         whitespace = _WHITESPACE_RUN.match(p.content, p.index)
@@ -172,7 +172,7 @@ def _skip_trivia(p: _parser) -> None:
 # ---------------------------------------------------------------------------
 
 #[private]
-def _next_identifier(p: _parser) -> Token:
+def _next_identifier(p: Parser) -> Token:
     start_index = p.index
     start_position = _mark(p)
     end = start_index
@@ -185,12 +185,12 @@ def _next_identifier(p: _parser) -> Token:
     return Token(TokenType.IDN, value, start_position)
 
 #[private]
-def _scan_digits(p: _parser) -> None:
+def _scan_digits(p: Parser) -> None:
     """Consume decimal digits and '_' separators."""
     _advance_to(p, _DIGIT_RUN.match(p.content, p.index).end())
 
 #[private]
-def _next_number(p: _parser) -> Token:
+def _next_number(p: Parser) -> Token:
     start_index = p.index
     start_position = _mark(p)
     is_float = False
@@ -238,7 +238,7 @@ def _next_number(p: _parser) -> Token:
     return Token(TokenType.NUM if is_float else TokenType.INT, value, start_position)
 
 #[private]
-def _next_string(p: _parser) -> Token:
+def _next_string(p: Parser) -> Token:
     start_index = p.index
     start_position = _mark(p)
     quote = _advance(p)
@@ -298,7 +298,7 @@ def _next_string(p: _parser) -> Token:
     return Token(TokenType.STR, value, start_position)
 
 #[private]
-def _next_operator(p: _parser) -> Token:
+def _next_operator(p: Parser) -> Token:
     start_position = _mark(p)
     for size in range(min(_MAX_OPERATOR_LENGTH, p.length - p.index), 0, -1):
         op = p.content[p.index:p.index + size]
@@ -309,7 +309,7 @@ def _next_operator(p: _parser) -> Token:
     raise_compile_error(p.source_file, f"unexpected character {rune!r}", start_position)
 
 #[private]
-def _next_token(p: _parser) -> Token:
+def _next_token(p: Parser) -> Token:
     _skip_trivia(p)
 
     if p.index >= p.length:
@@ -325,7 +325,7 @@ def _next_token(p: _parser) -> Token:
     return _next_operator(p)
 
 #[private]
-def _tokenize(p: _parser) -> list[Token]:
+def _tokenize(p: Parser) -> list[Token]:
     """Convenience: run the tokenizer to completion (EOF token included)."""
     tokens = []
     while True:
@@ -347,7 +347,7 @@ def _describe_token(token: Token) -> str:
     return f"'{token.value}'"
 
 #[private]
-def _raise_expected(p: _parser, what: str) -> NoReturn:
+def _raise_expected(p: Parser, what: str) -> NoReturn:
     """Report what was expected and what was found instead, at the offending token."""
     raise_compile_error(
         p.source_file,
@@ -356,7 +356,7 @@ def _raise_expected(p: _parser, what: str) -> NoReturn:
     )
 
 #[private]
-def _check(p: _parser, expected: TokenType | str) -> bool:
+def _check(p: Parser, expected: TokenType | str) -> bool:
     token = p.lookahead
     if isinstance(expected, TokenType):
         return token.ttype == expected
@@ -366,21 +366,21 @@ def _check(p: _parser, expected: TokenType | str) -> bool:
     )
 
 #[private]
-def _check_multiple(p: _parser, expected: tuple[TokenType | str, ...]) -> bool:
+def _check_multiple(p: Parser, expected: tuple[TokenType | str, ...]) -> bool:
     for e in expected:
         if _check(p, e):
             return True
     return False
 
 #[private]
-def _consume(p: _parser) -> Token:
+def _consume(p: Parser) -> Token:
     """Return the current lookahead token and move on to the next one."""
     token = p.lookahead
     p.lookahead = _next_token(p)
     return token
 
 #[private]
-def _expect(p: _parser, expected: TokenType | str) -> None:
+def _expect(p: Parser, expected: TokenType | str) -> None:
     if _check(p, expected):
         p.lookahead = _next_token(p)
         return
@@ -473,10 +473,10 @@ def _get_ast_type_by_opt(opt: str) -> AstType:
 #[private]
 #[template]
 def _parse_binary(
-    p: _parser,
+    p: Parser,
     operator: tuple[str, ...],
-    left_callback: Callable[[_parser], Optional[Ast]],
-    right_callback: Callable[[_parser], Optional[Ast]],
+    left_callback: Callable[[Parser], Optional[Ast]],
+    right_callback: Callable[[Parser], Optional[Ast]],
     assoc: Literal["ltr", "rtl"] = "ltr",
 ) -> Optional[Ast]:
     lhs = left_callback(p)
@@ -509,8 +509,8 @@ def _parse_binary(
 #[private]
 #[template]
 def _parse_list(
-    p: _parser,
-    element_callback: Callable[[_parser], Optional[Ast]],
+    p: Parser,
+    element_callback: Callable[[Parser], Optional[Ast]],
     delimiter: str | None = None,
     what: str = "element",
 ) -> Optional[Ast]:
@@ -543,7 +543,7 @@ def _parse_list(
 # ---------------------------------------------------------------------------
 
 #[private]
-def _parse_identifier(p: _parser, optional: bool = False) -> Optional[Ast]:
+def _parse_identifier(p: Parser, optional: bool = False) -> Optional[Ast]:
     if not _check(p, TokenType.IDN):
         if optional:
             return None
@@ -552,7 +552,7 @@ def _parse_identifier(p: _parser, optional: bool = False) -> Optional[Ast]:
     return ast_terminal(AstType.IDN, token.position, token.value)
 
 #[private]
-def _parse_string(p: _parser, optional: bool = False) -> Optional[Ast]:
+def _parse_string(p: Parser, optional: bool = False) -> Optional[Ast]:
     if not _check(p, TokenType.STR):
         if optional:
             return None
@@ -561,7 +561,7 @@ def _parse_string(p: _parser, optional: bool = False) -> Optional[Ast]:
     return ast_terminal(AstType.STR, token.position, token.value)
 
 #[private]
-def _parse_terminal(p: _parser) -> Optional[Ast]:
+def _parse_terminal(p: Parser) -> Optional[Ast]:
     token = p.lookahead
     ttype = token.ttype
 
@@ -584,7 +584,7 @@ def _parse_terminal(p: _parser) -> Optional[Ast]:
     return ast_terminal(ast_type, token.position, token.value)
 
 #[private]
-def _parse_primary(p: _parser) -> Optional[Ast]:
+def _parse_primary(p: Parser) -> Optional[Ast]:
     if _check(p, "("):
         return _parse_parentheses(p)
 
@@ -594,7 +594,7 @@ def _parse_primary(p: _parser) -> Optional[Ast]:
     return _parse_terminal(p)
 
 #[private]
-def _parse_parentheses(p: _parser) -> Ast:
+def _parse_parentheses(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, "(")
     expr = _parse_expression(p, optional=False)
@@ -602,7 +602,7 @@ def _parse_parentheses(p: _parser) -> Ast:
     return ast_parenthesized(pos, expr)
 
 #[private]
-def _parse_array(p: _parser) -> Ast:
+def _parse_array(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, "[")
     head = _parse_list(p, _parse_expression, delimiter=",", what="expression")
@@ -610,11 +610,11 @@ def _parse_array(p: _parser) -> Ast:
     return ast_array(pos, head)
 
 #[private]
-def _parse_argument(p: _parser) -> Optional[Ast]:
+def _parse_argument(p: Parser) -> Optional[Ast]:
     return _parse_expression(p, optional=True)
 
 #[private]
-def _parse_member_or_call(p: _parser) -> Optional[Ast]:
+def _parse_member_or_call(p: Parser) -> Optional[Ast]:
     node = _parse_primary(p)
     if node is None:
         return None
@@ -638,7 +638,7 @@ def _parse_member_or_call(p: _parser) -> Optional[Ast]:
     return node
 
 #[private]
-def _parse_postfix(p: _parser) -> Optional[Ast]:
+def _parse_postfix(p: Parser) -> Optional[Ast]:
     node = _parse_member_or_call(p)
     if node is None:
         return None
@@ -651,7 +651,7 @@ def _parse_postfix(p: _parser) -> Optional[Ast]:
     return node
 
 #[private]
-def _parse_unary(p: _parser) -> Optional[Ast]:
+def _parse_unary(p: Parser) -> Optional[Ast]:
     if _check_multiple(p, _UNARY_OPERATORS):
         opt = p.lookahead.value
         opt_position = p.lookahead.position
@@ -664,7 +664,7 @@ def _parse_unary(p: _parser) -> Optional[Ast]:
     return _parse_postfix(p)
 
 #[private]
-def _parse_multiplicative(p: _parser) -> Optional[Ast]:
+def _parse_multiplicative(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("*", "/", "%"),
@@ -674,7 +674,7 @@ def _parse_multiplicative(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_additive(p: _parser) -> Optional[Ast]:
+def _parse_additive(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("+", "-"),
@@ -684,7 +684,7 @@ def _parse_additive(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_shift(p: _parser) -> Optional[Ast]:
+def _parse_shift(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("<<", ">>"),
@@ -694,7 +694,7 @@ def _parse_shift(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_relational(p: _parser) -> Optional[Ast]:
+def _parse_relational(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("<", "<=", ">", ">="),
@@ -704,7 +704,7 @@ def _parse_relational(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_equality(p: _parser) -> Optional[Ast]:
+def _parse_equality(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("==", "!="),
@@ -714,7 +714,7 @@ def _parse_equality(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_bitwise_and(p: _parser) -> Optional[Ast]:
+def _parse_bitwise_and(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("&",),
@@ -724,7 +724,7 @@ def _parse_bitwise_and(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_bitwise_xor(p: _parser) -> Optional[Ast]:
+def _parse_bitwise_xor(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("^",),
@@ -734,7 +734,7 @@ def _parse_bitwise_xor(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_bitwise_or(p: _parser) -> Optional[Ast]:
+def _parse_bitwise_or(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("|",),
@@ -744,7 +744,7 @@ def _parse_bitwise_or(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_logical_and(p: _parser) -> Optional[Ast]:
+def _parse_logical_and(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("&&",),
@@ -754,7 +754,7 @@ def _parse_logical_and(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_logical_or(p: _parser) -> Optional[Ast]:
+def _parse_logical_or(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("||",),
@@ -764,7 +764,7 @@ def _parse_logical_or(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_assignment(p: _parser) -> Optional[Ast]:
+def _parse_assignment(p: Parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "|=", "^="),
@@ -774,20 +774,20 @@ def _parse_assignment(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
+def _parse_expression(p: Parser, optional: bool = True) -> Optional[Ast]:
     node = _parse_assignment(p)
     if not optional and node is None:
         _raise_expected(p, "expression")
     return node
 
 #[private]
-def _parse_required_expression(p: _parser) -> Ast:
+def _parse_required_expression(p: Parser) -> Ast:
     return _parse_expression(p, optional=False)
 
 #[private]
-def _parse_type(p: _parser) -> Ast:
+def _parse_type(p: Parser) -> Ast:
     #[internal_helper]
-    def _basic_type(p: _parser) -> Ast:
+    def _basic_type(p: Parser) -> Ast:
         token = p.lookahead
         if token.ttype == TokenType.IDN:
             return _parse_identifier(p, optional=False)
@@ -823,7 +823,7 @@ def _parse_type(p: _parser) -> Ast:
 # ---------------------------------------------------------------------------
 
 #[private]
-def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
+def _parse_top_level_statement(p: Parser) -> Optional[Ast]:
     if _check(p, KEY_IMPORT):
         return _parse_import_statement(p)
     elif _check(p, KEY_PUB):
@@ -844,7 +844,7 @@ def _parse_top_level_statement(p: _parser) -> Optional[Ast]:
     return _parse_expression_statement(p)
 
 #[private]
-def _parse_import_statement(p: _parser) -> Ast:
+def _parse_import_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_IMPORT)
     module_name = _parse_identifier(p, optional=False)
@@ -856,7 +856,7 @@ def _parse_import_statement(p: _parser) -> Ast:
     return ast_import_statement(pos, module_name, alias)
 
 #[private]
-def _parse_field_declaration(p: _parser, modifier_position: Optional[Position]) -> Ast:
+def _parse_field_declaration(p: Parser, modifier_position: Optional[Position]) -> Ast:
     """Parse `name: type;` and wrap it in a public modifier when `pub` was seen."""
     field_pos = p.lookahead.position
     field_name = _parse_identifier(p, optional=False)
@@ -867,9 +867,9 @@ def _parse_field_declaration(p: _parser, modifier_position: Optional[Position]) 
     return ast_public_modifier(modifier_position, field) if modifier_position is not None else field
 
 #[private]
-def _parse_struct_declaration(p: _parser) -> Ast:
+def _parse_struct_declaration(p: Parser) -> Ast:
     #[internal_helper]
-    def _parse_struct_field(p: _parser) -> Optional[Ast]:
+    def _parse_struct_field(p: Parser) -> Optional[Ast]:
         modifier_position = p.lookahead.position if _check(p, KEY_PUB) else None
         if modifier_position is not None:
             _expect(p, KEY_PUB)
@@ -896,9 +896,9 @@ def _parse_struct_declaration(p: _parser) -> Ast:
     return ast_struct_declaration(pos, struct_sname, struct_field)
 
 #[private]
-def _parse_union_declaration(p: _parser) -> Ast:
+def _parse_union_declaration(p: Parser) -> Ast:
     #[internal_helper]
-    def _parse_union_field(p: _parser) -> Optional[Ast]:
+    def _parse_union_field(p: Parser) -> Optional[Ast]:
         modifier_position = p.lookahead.position if _check(p, KEY_PUB) else None
         if modifier_position is not None:
             _expect(p, KEY_PUB)
@@ -923,11 +923,11 @@ def _parse_union_declaration(p: _parser) -> Ast:
     return ast_union_declaration(pos, union_uname, union_field)
 
 #[private]
-def _parse_function_declaration(p: _parser) -> Ast:
+def _parse_function_declaration(p: Parser) -> Ast:
     pos = p.lookahead.position
 
     #[internal_helper]
-    def _parse_function_parameter(p: _parser) -> Optional[Ast]:
+    def _parse_function_parameter(p: Parser) -> Optional[Ast]:
         pos = p.lookahead.position
         # optional: an absent name simply ends the (possibly empty) parameter list.
         name = _parse_identifier(p, optional=True)
@@ -950,14 +950,14 @@ def _parse_function_declaration(p: _parser) -> Ast:
     return ast_function_declaration(pos, fname, params, ret_type, body)
 
 #[private]
-def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
+def _parse_variable_declaration(p: Parser, keyword: str) -> Ast:
     pos = p.lookahead.position
     _expect(p, keyword)
 
     ast_type = _DECLARATION_AST_TYPES[keyword]
 
     #[internal_helper]
-    def parse_initializer(p: _parser) -> Ast:
+    def parse_initializer(p: Parser) -> Ast:
         # Declarations always need at least one name, and a name after every ',',
         # so a missing identifier is an error here rather than the end of the list.
         initializer_pos = p.lookahead.position
@@ -975,7 +975,7 @@ def _parse_variable_declaration(p: _parser, keyword: str) -> Ast:
     return ast_variable_declaration(ast_type, pos, initializers)
 
 #[private]
-def _parse_block_level_statement(p: _parser) -> Optional[Ast]:
+def _parse_block_level_statement(p: Parser) -> Optional[Ast]:
     if _check(p, "{"):
         return _parse_block_statement(p)
     elif _check(p, KEY_LET) or _check(p, KEY_CONST):
@@ -1000,7 +1000,7 @@ def _parse_block_level_statement(p: _parser) -> Optional[Ast]:
     return _parse_expression_statement(p)
 
 #[private]
-def _parse_block_statement(p: _parser) -> Ast:
+def _parse_block_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, "{")
     head = _parse_list(p, _parse_block_level_statement)
@@ -1008,9 +1008,9 @@ def _parse_block_statement(p: _parser) -> Ast:
     return ast_block_statement(pos, head)
 
 #[private]
-def _parse_if_statement(p: _parser) -> Ast:
+def _parse_if_statement(p: Parser) -> Ast:
     #[internal_helper]
-    def _parse_if_branch(p: _parser) -> Optional[Ast]:
+    def _parse_if_branch(p: Parser) -> Optional[Ast]:
         if _check(p, ":"):
             _expect(p, ":")
             node = _parse_list(p, _parse_required_expression, delimiter=",", what="expression")
@@ -1035,7 +1035,7 @@ def _parse_if_statement(p: _parser) -> Ast:
     return ast_if_statement(pos, condition, then_branch, else_branch)
 
 #[private]
-def _parse_switch_statement(p: _parser) -> Ast:
+def _parse_switch_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_SWITCH)
     _expect(p, "(")
@@ -1074,9 +1074,9 @@ def _parse_switch_statement(p: _parser) -> Ast:
     return ast_switch_statement(pos, expression, cases_head, default_case)
 
 #[private]
-def _parse_for_statement(p: _parser) -> Ast:
+def _parse_for_statement(p: Parser) -> Ast:
     #[internal_helper]
-    def _parse_for_init(p: _parser) -> Optional[Ast]:
+    def _parse_for_init(p: Parser) -> Optional[Ast]:
         if _check(p, KEY_VAR) or _check(p, KEY_LET) or _check(p, KEY_CONST):
             return _parse_variable_declaration(p, p.lookahead.value)
         expr = _parse_expression(p, optional=True)
@@ -1097,7 +1097,7 @@ def _parse_for_statement(p: _parser) -> Ast:
     return ast_for_statement(pos, init, cond, mutt, body)
 
 #[private]
-def _parse_while_statement(p: _parser) -> Ast:
+def _parse_while_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_WHILE)
     _expect(p, "(")
@@ -1109,7 +1109,7 @@ def _parse_while_statement(p: _parser) -> Ast:
     return ast_while_statement(pos, condition, body)
 
 #[private]
-def _parse_do_while_statement(p: _parser) -> Ast:
+def _parse_do_while_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_DO)
     body = _parse_block_level_statement(p)
@@ -1123,21 +1123,21 @@ def _parse_do_while_statement(p: _parser) -> Ast:
     return ast_do_while_statement(pos, body, condition)
 
 #[private]
-def _parse_continue_statement(p: _parser) -> Ast:
+def _parse_continue_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_CONTINUE)
     _expect(p, ";")
     return ast_continue_statement(pos)
 
 #[private]
-def _parse_break_statement(p: _parser) -> Ast:
+def _parse_break_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_BREAK)
     _expect(p, ";")
     return ast_break_statement(pos)
 
 #[private]
-def _parse_return_statement(p: _parser) -> Ast:
+def _parse_return_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_RETURN)
     expr = _parse_expression(p, optional=True)
@@ -1145,7 +1145,7 @@ def _parse_return_statement(p: _parser) -> Ast:
     return ast_return_statement(pos, expr)
 
 #[private]
-def _parse_expression_statement(p: _parser) -> Optional[Ast]:
+def _parse_expression_statement(p: Parser) -> Optional[Ast]:
     pos = p.lookahead.position
     if _check(p, ";"):
         while _check(p, ";"): _expect(p, ";")
@@ -1158,14 +1158,18 @@ def _parse_expression_statement(p: _parser) -> Optional[Ast]:
     return ast_expression_statement(pos, expr)
 
 #[private]
-def _parse_program(p: _parser) -> Ast:
+def _parse_program(p: Parser) -> Ast:
     pos = Position(0, 0)
     head = _parse_list(p, _parse_top_level_statement)
     _expect(p, TokenType.EOF)
     return ast_program(pos, head)
 
 #[public]
-def parse(source_file: SourceFile) -> Ast:
-    p = _parser(source_file)
+def parser(source_file: SourceFile) -> Parser:
+    p = Parser(source_file)
     p.lookahead = _next_token(p)
-    return _parse_program(p)
+    return p
+
+#[public]
+def parse(parser: Parser) -> Ast:
+    return _parse_program(parser)
