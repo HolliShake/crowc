@@ -1,7 +1,5 @@
 
 
-
-
 pub struct Dog {
     pub name: str;
     age: i32;
@@ -10,7 +8,6 @@ pub struct Dog {
         println("ArF!!");
     }
 }
-
 
 union Cat {
     pub name: str;
