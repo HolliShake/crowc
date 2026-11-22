@@ -79,6 +79,7 @@ class AstType(enum.Enum):
     # Statement
     BLOCK_STATEMENT       = enum.auto()
     IF_STATEMENT          = enum.auto()
+    FOR_STATEMENT         = enum.auto()
     CONTINUE_STATEMENT    = enum.auto()
     BREAK_STATEMENT       = enum.auto()
     RETURN_STATEMENT      = enum.auto()
@@ -348,6 +349,20 @@ def ast_if_statement(
     node.a = condition
     node.b = then_branch
     node.c = else_branch
+    return node
+
+def ast_for_statement(
+    position: Position,
+    init: Ast | None,
+    condition: Ast | None,
+    mutation: Ast | None,
+    body: Ast,
+) -> Ast:
+    node = Ast(AstType.FOR_STATEMENT, position)
+    node.a = init
+    node.b = condition
+    node.c = mutation
+    node.d = body
     return node
 
 def ast_continue_statement(position: Position) -> Ast:
