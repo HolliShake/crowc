@@ -4,5 +4,13 @@
 
 
 
+pub struct X {
+    pub name: string;
+
+    pub fn getName(): str {
+        return self.name;
+    }
+}
 
 2 + 2 * 3 - 1 / 2;
+2 + 6;

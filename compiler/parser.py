@@ -1,6 +1,6 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_terminal
+from compiler.ast import Ast, AstType, ast_binary, ast_terminal, ast_program
 from compiler.error import raise_compile_error
 from compiler.keyword import KEY_FALSE, KEY_NULL, KEY_TRUE, is_keyword
 from compiler.position import Position
@@ -117,7 +117,7 @@ def _skip_trivia(p: _parser) -> None:
             while p.index < p.length and not (p.content[p.index] == '*' and _peek(p, 1) == '/'):
                 _advance(p)
             if p.index >= p.length:
-                raise_compile_error(p.source_file, "Unterminated block comment", start_position)
+                raise_compile_error(p.source_file, "unterminated block comment", start_position)
             _advance(p)  # consume closing */
             _advance(p)
         else:
@@ -160,7 +160,7 @@ def _next_number(p: _parser) -> Token:
         while _peek(p) and _peek(p) in allowed:
             _advance(p)
         if not p.content[digits_start:p.index].strip('_'):
-            raise_compile_error(p.source_file, "Missing digits after numeric prefix", start_position)
+            raise_compile_error(p.source_file, "missing digits after numeric prefix", start_position)
     else:
         _scan_digits(p)
         # fractional part: only if a digit follows the dot (so `1..2` and `1.foo` work)
@@ -179,7 +179,7 @@ def _next_number(p: _parser) -> Token:
 
     # A literal such as `12abc` or `0x1g` is malformed, not two adjacent tokens.
     if _is_identifier_part(_peek(p)):
-        raise_compile_error(p.source_file, "Invalid numeric literal", start_position)
+        raise_compile_error(p.source_file, "invalid numeric literal", start_position)
 
     value = p.content[start_index:p.index]
     return Token(TokenType.NUM if is_float else TokenType.INT, value, start_position)
@@ -207,7 +207,7 @@ def _next_string(p: _parser) -> Token:
                     if not digit or digit not in _HEX_DIGITS:
                         raise_compile_error(
                             p.source_file,
-                            "Invalid Unicode escape sequence",
+                            "invalid Unicode escape sequence",
                             escape_position,
                         )
                     codepoint = codepoint * 16 + int(digit, 16)
@@ -215,13 +215,13 @@ def _next_string(p: _parser) -> Token:
                 if codepoint > 0x10FFFF:
                     raise_compile_error(
                         p.source_file,
-                        "Unicode escape is outside the valid code point range",
+                        "unicode escape is outside the valid code point range",
                         escape_position,
                     )
             elif escaped not in _ESCAPES:
                 raise_compile_error(
                     p.source_file,
-                    f"Invalid escape sequence '\\{escaped}'",
+                    f"invalid escape sequence '\\{escaped}'",
                     escape_position,
                 )
         elif rune == quote:
@@ -234,7 +234,7 @@ def _next_string(p: _parser) -> Token:
             _advance(p)
 
     if not terminated:
-        raise_compile_error(p.source_file, "Unterminated string literal", start_position)
+        raise_compile_error(p.source_file, "unterminated string literal", start_position)
 
     value = p.content[start_index:p.index]
     return Token(TokenType.STR, value, start_position)
@@ -249,7 +249,7 @@ def _next_operator(p: _parser) -> Token:
                 _advance(p)
             return Token(TokenType.SYM, op, start_position)
     rune = _peek(p)
-    raise_compile_error(p.source_file, f"Unexpected character {rune!r}", start_position)
+    raise_compile_error(p.source_file, f"unexpected character {rune!r}", start_position)
 
 #[private]
 def _next_token(p: _parser) -> Token:
@@ -297,7 +297,8 @@ def _expect(p: _parser, expected: TokenType | str):
         p.lookahead = _next_token(p)
         return
     # Report where the offending token starts, not where the scanner stopped.
-    raise_compile_error(p.source_file, f"Expected {expected}", p.lookahead.position)
+    expected_text = expected.name.lower() if isinstance(expected, TokenType) else expected
+    raise_compile_error(p.source_file, f"expected {expected_text}", p.lookahead.position)
 
 _OPERATOR_AST_TYPES: dict[str, AstType] = {
     "*": AstType.BINMUL,
@@ -334,7 +335,7 @@ _OPERATOR_AST_TYPES: dict[str, AstType] = {
 #[private]
 def _get_ast_type_by_opt(opt: str) -> AstType:
     if opt not in _OPERATOR_AST_TYPES:
-        raise ValueError(f"Unknown operator: {opt}")
+        raise ValueError(f"unknown operator: {opt}")
     return _OPERATOR_AST_TYPES[opt]
 
 #[private]
@@ -372,6 +373,26 @@ def _parse_binary(
             break
 
     return lhs
+
+#[private]
+#[template]
+def _parse_list(p: _parser, element_callback: Callable[[_parser], Optional[Ast]], delimeter: str | None = None) -> Optional[list[Ast]]:
+    head = None
+    tail = head
+    while True:
+        item = element_callback(p)
+        if item is None:
+            break
+        if head is None:
+            head = item
+            tail = item
+        else:
+            tail.next = item
+            tail = item
+        if delimeter is None or not _check(p, delimeter):
+            break
+        _expect(p, delimeter)
+    return head
 
 
 #[private]
@@ -506,16 +527,21 @@ def _parse_assignment(p: _parser) -> Optional[Ast]:
     )
 
 #[private]
-def _parse_expression(p: _parser) -> Optional[Ast]:
-    return _parse_assignment(p)
+def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
+    node = _parse_assignment(p)
+    if not optional and node is None:
+        raise_compile_error(p.source_file, "expected expression", p.lookahead.position)
+    return node
+
+#[private]
+def _parse_program(p: _parser) -> Ast:
+    pos = p.position
+    head = _parse_list(p, _parse_expression)
+    _expect(p, TokenType.EOF)
+    return ast_program(pos, head)
 
 #[public]
 def parse(source_file: SourceFile) -> Ast:
     p = _parser(source_file)
     p.lookahead = _next_token(p)
-
-    node = _parse_expression(p)
-    if node is None:
-        raise_compile_error(p.source_file, "Expected expression", p.lookahead.position)
-
-    return node
+    return _parse_program(p)

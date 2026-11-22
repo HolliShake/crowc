@@ -41,6 +41,8 @@ class AstType(enum.Enum):
     ASSAND   = enum.auto()
     ASSOR    = enum.auto()
     ASSXOR   = enum.auto()
+    # Program
+    PROGRAM   = enum.auto()
 
 def is_terminal_expression(ast_type: AstType) -> bool:
     return ast_type in {
@@ -138,9 +140,18 @@ class Ast:
     def __str__(self):
         if is_terminal_expression(self.ast_type):
             return f"({self.ast_type.name}: {self.value})"
+        
         if is_binary_expression(self.ast_type):
             opt = get_operator_by_type(self.ast_type)
             return f"({opt}: {self.a.__str__()}, {self.b.__str__()})"
+
+        if self.ast_type == AstType.PROGRAM:
+            buffer = []
+            current = self.a
+            while current is not None:
+                buffer.append(current.__str__())
+                current = current.next
+            return f"(PROGRAM: {','.join(buffer)})"
         
         return super().__str__()
 
@@ -153,4 +164,9 @@ def ast_binary(ast_type: AstType, position: Position, left: Ast, right: Ast) -> 
     node = Ast(ast_type, position)
     node.a = left
     node.b = right
+    return node
+
+def ast_program(position: Position, first: Ast) -> Ast:
+    node = Ast(AstType.PROGRAM, position)
+    node.a = first
     return node

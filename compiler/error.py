@@ -24,7 +24,7 @@ def raise_compile_error(file: SourceFile, message: str, position: Position):
 
     output = StringIO()
     print(
-        f"[{file.path}:{position.line + 1}:{position.column + 1}]::Error: {message}",
+        f"[{file.path}:{position.line + 1}:{position.column + 1}]::error: {message}",
         file=output,
     )
     for line_index in range(start_line, end_line):
