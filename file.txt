@@ -31,6 +31,9 @@ fn add(a: i32, b:i32): i32 {
         2;
     }
 
+    while (3 > 2) ;;
+    do;;;while(3 < 2);
+
     return a + b;
 }
 

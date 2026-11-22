@@ -1,8 +1,8 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_FOR, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_FOR, KEY_WHILE, KEY_DO, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -898,6 +898,10 @@ def _parse_block_level_statement(p: _parser) -> Optional[Ast]:
         return _parse_if_statement(p)
     elif _check(p, KEY_FOR):
         return _parse_for_statement(p)
+    elif _check(p, KEY_WHILE):
+        return _parse_while_statement(p)
+    elif _check(p, KEY_DO):
+        return _parse_do_while_statement(p)
     elif _check(p, KEY_CONTINUE):
         return _parse_continue_statement(p)
     elif _check(p, KEY_BREAK):
@@ -971,6 +975,32 @@ def _parse_for_statement(p: _parser) -> Ast:
     return ast_for_statement(pos, init, cond, mutt, body)
 
 #[private]
+def _parse_while_statement(p: _parser) -> Ast:
+    pos = p.lookahead.position
+    _expect(p, KEY_WHILE)
+    _expect(p, "(")
+    condition = _parse_expression(p, optional=False)
+    _expect(p, ")")
+    body = _parse_block_level_statement(p)
+    if body is None:
+        raise_compile_error(p.source_file, "expected statement after while condition", p.lookahead.position)
+    return ast_while_statement(pos, condition, body)
+
+#[private]
+def _parse_do_while_statement(p: _parser) -> Ast:
+    pos = p.lookahead.position
+    _expect(p, KEY_DO)
+    body = _parse_block_level_statement(p)
+    if body is None:
+        raise_compile_error(p.source_file, "expected statement after do", p.lookahead.position)
+    _expect(p, KEY_WHILE)
+    _expect(p, "(")
+    condition = _parse_expression(p, optional=False)
+    _expect(p, ")")
+    _expect(p, ";")
+    return ast_do_while_statement(pos, body, condition)
+
+#[private]
 def _parse_continue_statement(p: _parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_CONTINUE)
@@ -996,7 +1026,7 @@ def _parse_return_statement(p: _parser) -> Ast:
 def _parse_expression_statement(p: _parser) -> Optional[Ast]:
     pos = p.lookahead.position
     if _check(p, ";"):
-        _expect(p, ";")
+        while _check(p, ";"): _expect(p, ";")
         return ast_empty_statement(pos)
 
     expr = _parse_expression(p, optional=True)

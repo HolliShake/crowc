@@ -80,6 +80,8 @@ class AstType(enum.Enum):
     BLOCK_STATEMENT       = enum.auto()
     IF_STATEMENT          = enum.auto()
     FOR_STATEMENT         = enum.auto()
+    WHILE_STATEMENT       = enum.auto()
+    DO_WHILE_STATEMENT    = enum.auto()
     CONTINUE_STATEMENT    = enum.auto()
     BREAK_STATEMENT       = enum.auto()
     RETURN_STATEMENT      = enum.auto()
@@ -363,6 +365,18 @@ def ast_for_statement(
     node.b = condition
     node.c = mutation
     node.d = body
+    return node
+
+def ast_while_statement(position: Position, condition: Ast, body: Ast) -> Ast:
+    node = Ast(AstType.WHILE_STATEMENT, position)
+    node.a = condition
+    node.b = body
+    return node
+
+def ast_do_while_statement(position: Position, body: Ast, condition: Ast) -> Ast:
+    node = Ast(AstType.DO_WHILE_STATEMENT, position)
+    node.a = body
+    node.b = condition
     return node
 
 def ast_continue_statement(position: Position) -> Ast:
