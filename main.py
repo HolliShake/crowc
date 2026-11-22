@@ -8,4 +8,4 @@ with open(file_path, "r", encoding="utf-8") as file:
     file_data = file.read()
 
 file = SourceFile(file_path, file_data)
-parse(file)
+print(parse(file))

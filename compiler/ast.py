@@ -4,17 +4,153 @@ import enum
 from compiler.position import Position
 
 class AstType(enum.Enum):
-    IDN  = enum.auto()
-    INT  = enum.auto()
-    NUM  = enum.auto()
-    STR  = enum.auto()
-    BOOL = enum.auto()
-    NULL = enum.auto()
+    IDN      = enum.auto()
+    INT      = enum.auto()
+    NUM      = enum.auto()
+    STR      = enum.auto()
+    BOOL     = enum.auto()
+    NULL     = enum.auto()
+    # Binary
+    BINMUL   = enum.auto()
+    BINDIV   = enum.auto()
+    BINMOD   = enum.auto()
+    BINADD   = enum.auto()
+    BINSUB   = enum.auto()
+    BINLSHFT = enum.auto()
+    BINRSHFT = enum.auto()
+    BINLT    = enum.auto()
+    BINLTE   = enum.auto()
+    BINGT    = enum.auto()
+    BINGTE   = enum.auto()
+    BINEQ    = enum.auto()
+    BINNEQ   = enum.auto()
+    BINAND   = enum.auto()
+    BINOR    = enum.auto()
+    BINXOR   = enum.auto()
+    LOGAND   = enum.auto()
+    LOGOR    = enum.auto()
+    # Assignment
+    ASSSIM   = enum.auto()
+    ASSMUL   = enum.auto()
+    ASSDIV   = enum.auto()
+    ASSMOD   = enum.auto()
+    ASSADD   = enum.auto()
+    ASSSUB   = enum.auto()
+    ASSLSHFT = enum.auto()
+    ASSRSHFT = enum.auto()
+    ASSAND   = enum.auto()
+    ASSOR    = enum.auto()
+    ASSXOR   = enum.auto()
 
+def is_terminal_expression(ast_type: AstType) -> bool:
+    return ast_type in {
+        AstType.IDN,
+        AstType.INT,
+        AstType.NUM,
+        AstType.STR,
+        AstType.BOOL,
+        AstType.NULL,
+    }
 
-import enum
+def is_binary_expression(ast_type: AstType) -> bool:
+    return ast_type in {
+        AstType.BINMUL,
+        AstType.BINDIV,
+        AstType.BINMOD,
+        AstType.BINADD,
+        AstType.BINSUB,
+        AstType.BINLSHFT,
+        AstType.BINRSHFT,
+        AstType.BINLT,
+        AstType.BINLTE,
+        AstType.BINGT,
+        AstType.BINGTE,
+        AstType.BINEQ,
+        AstType.BINNEQ,
+        AstType.BINAND,
+        AstType.BINOR,
+        AstType.BINXOR,
+        AstType.LOGAND,
+        AstType.LOGOR,
+    }
+
+def is_binary_assignment(ast_type: AstType) -> bool:
+    return ast_type in {
+        AstType.ASSSIM,
+        AstType.ASSMUL,
+        AstType.ASSDIV,
+        AstType.ASSMOD,
+        AstType.ASSADD,
+        AstType.ASSSUB,
+        AstType.ASSLSHFT,
+        AstType.ASSRSHFT,
+        AstType.ASSAND,
+        AstType.ASSOR,
+        AstType.ASSXOR,
+    }
+
+def get_operator_by_type(ast_type: AstType) -> str:
+    assert is_binary_expression(ast_type) or is_binary_assignment(ast_type), f"Unknown operator for AST type: {ast_type}"
+    return {
+        AstType.BINMUL: "*",
+        AstType.BINDIV: "/",
+        AstType.BINMOD: "%",
+        AstType.BINADD: "+",
+        AstType.BINSUB: "-",
+        AstType.BINLSHFT: "<<",
+        AstType.BINRSHFT: ">>",
+        AstType.BINLT: "<",
+        AstType.BINLTE: "<=",
+        AstType.BINGT: ">",
+        AstType.BINGTE: ">=",
+        AstType.BINEQ: "==",
+        AstType.BINNEQ: "!=",
+        AstType.BINAND: "&",
+        AstType.BINOR: "|",
+        AstType.BINXOR: "^",
+        AstType.LOGAND: "&&",
+        AstType.LOGOR: "||",
+        AstType.ASSSIM: "=",
+        AstType.ASSMUL: "*=",
+        AstType.ASSDIV: "/=",
+        AstType.ASSMOD: "%=",
+        AstType.ASSADD: "+=",
+        AstType.ASSSUB: "-=",
+        AstType.ASSLSHFT: "<<=",
+        AstType.ASSRSHFT: ">>=",
+        AstType.ASSAND: "&=",
+        AstType.ASSOR: "|=",
+        AstType.ASSXOR: "^=",
+    }[ast_type]
 
 class Ast:
+
     def __init__(self, ast_type: AstType, position: Position):
         self.ast_type = ast_type
         self.position = position
+        self.value: int | float | str | None = None
+        self.a: Ast | None = None
+        self.b: Ast | None = None
+        self.c: Ast | None = None
+        self.d: Ast | None = None
+        self.next: Ast | None = None
+
+    def __str__(self):
+        if is_terminal_expression(self.ast_type):
+            return f"({self.ast_type.name}: {self.value})"
+        if is_binary_expression(self.ast_type):
+            opt = get_operator_by_type(self.ast_type)
+            return f"({opt}: {self.a.__str__()}, {self.b.__str__()})"
+        
+        return super().__str__()
+
+def ast_terminal(ast_type: AstType, position: Position, value: int | float | str | None) -> Ast:
+    node = Ast(ast_type, position)
+    node.value = value
+    return node
+
+def ast_binary(ast_type: AstType, position: Position, left: Ast, right: Ast) -> Ast:
+    node = Ast(ast_type, position)
+    node.a = left
+    node.b = right
+    return node

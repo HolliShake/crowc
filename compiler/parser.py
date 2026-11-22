@@ -1,8 +1,8 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast
+from compiler.ast import Ast, AstType, ast_binary, ast_terminal
 from compiler.error import raise_compile_error
-from compiler.keyword import is_keyword
+from compiler.keyword import KEY_FALSE, KEY_NULL, KEY_TRUE, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -240,6 +240,9 @@ def _check(p: _parser, expected: TokenType | str) -> bool:
         (p.lookahead.ttype == TokenType.SYM or p.lookahead.ttype == TokenType.KEY)
     )
 
+def _check_multiple(p: _parser, expected: list[TokenType | str]) -> bool:
+    return any(_check(p, e) for e in expected)
+
 #[private]
 def _expect(p: _parser, expected: TokenType | str):
     if _check(p, expected):
@@ -247,6 +250,43 @@ def _expect(p: _parser, expected: TokenType | str):
         return
     raise_compile_error(p.source_file, f"Expected {expected}", p.position)
 
+_OPERATOR_AST_TYPES: dict[str, AstType] = {
+    "*": AstType.BINMUL,
+    "/": AstType.BINDIV,
+    "%": AstType.BINMOD,
+    "+": AstType.BINADD,
+    "-": AstType.BINSUB,
+    "<<": AstType.BINLSHFT,
+    ">>": AstType.BINRSHFT,
+    "<": AstType.BINLT,
+    "<=": AstType.BINLTE,
+    ">": AstType.BINGT,
+    ">=": AstType.BINGTE,
+    "==": AstType.BINEQ,
+    "!=": AstType.BINNEQ,
+    "&": AstType.BINAND,
+    "|": AstType.BINOR,
+    "^": AstType.BINXOR,
+    "&&": AstType.LOGAND,
+    "||": AstType.LOGOR,
+    "=": AstType.ASSSIM,
+    "*=": AstType.ASSMUL,
+    "/=": AstType.ASSDIV,
+    "%=": AstType.ASSMOD,
+    "+=": AstType.ASSADD,
+    "-=": AstType.ASSSUB,
+    "<<=": AstType.ASSLSHFT,
+    ">>=": AstType.ASSRSHFT,
+    "&=": AstType.ASSAND,
+    "|=": AstType.ASSOR,
+    "^=": AstType.ASSXOR,
+}
+
+#[private]
+def _get_ast_type_by_opt(opt: str) -> AstType:
+    if opt not in _OPERATOR_AST_TYPES:
+        raise ValueError(f"Unknown operator: {opt}")
+    return _OPERATOR_AST_TYPES[opt]
 
 #[private]
 #[template]
@@ -257,42 +297,158 @@ def _parse_binary(
     right_callback: Callable[[_parser], Optional[Ast]],
     assoc: Literal["ltr", "rtl"] = "ltr",
 ) -> Optional[Ast]:
-    # Implement the binary expression parsing logic here
     lhs = left_callback(p)
     if lhs is None:
         return None
 
-#[private]
-def _parse_terminal(p: _parser) -> Ast:
-    # Implement the terminal parsing logic here
-    _tokenize(p)
+    while _check_multiple(p, operator):
+        opt = p.lookahead.value
+        _expect(p, opt)
+
+        rhs = right_callback(p)
+        if rhs is None:
+            raise_compile_error(p.source_file, f"missing right-hand operand after {opt}", p.position)
+
+        lhs = ast_binary(
+            _get_ast_type_by_opt(opt),
+            p.position,
+            left=lhs,
+            right=rhs
+        )
+
+    return lhs
+    
 
 #[private]
-def _parse_additive(p: _parser) -> Ast:
-    # Implement the additive expression parsing logic here
+def _parse_terminal(p: _parser) -> Ast:
+    node = None
+    
+    if _check(p, TokenType.IDN):
+        node = ast_terminal(AstType.IDN, p.position, p.lookahead.value)
+        _expect(p, TokenType.IDN)
+    elif _check(p, TokenType.INT):
+        node = ast_terminal(AstType.INT, p.position, p.lookahead.value)
+        _expect(p, TokenType.INT)
+    elif _check(p, TokenType.NUM):
+        node = ast_terminal(AstType.NUM, p.position, p.lookahead.value)
+        _expect(p, TokenType.NUM)
+    elif _check(p, TokenType.STR):
+        node = ast_terminal(AstType.STR, p.position, p.lookahead.value)
+        _expect(p, TokenType.STR)
+    elif _check(p, TokenType.KEY):
+        if p.lookahead.value == KEY_TRUE or p.lookahead.value == KEY_FALSE:
+            node = ast_terminal(AstType.BOOL, p.position, p.lookahead.value)
+            _expect(p, TokenType.KEY)
+        elif p.lookahead.value == KEY_NULL:
+            node = ast_terminal(AstType.NULL, p.position, p.lookahead.value)
+            _expect(p, TokenType.KEY)
+  
+    return node
+
+#[private]
+def _parse_multiplicative(p: _parser) -> Ast:
     return _parse_binary(
         p,
-        operator=("+", "-"),
+        operator=("*", "/", "%"),
         left_callback=_parse_terminal,
         right_callback=_parse_terminal,
         assoc="ltr"
     )
 
+
 #[private]
-def _parse_multiplicative(p: _parser) -> Ast:
-    # Implement the multiplicative expression parsing logic here
+def _parse_additive(p: _parser) -> Ast:
     return _parse_binary(
         p,
-        operator=("*", "/", "%"),
+        operator=("+", "-"),
+        left_callback=_parse_multiplicative,
+        right_callback=_parse_multiplicative,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_shift(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("<<", ">>"),
         left_callback=_parse_additive,
         right_callback=_parse_additive,
         assoc="ltr"
     )
 
 #[private]
+def _parse_relational(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("<", "<=", ">", ">="),
+        left_callback=_parse_shift,
+        right_callback=_parse_shift,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_equality(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("==", "!="),
+        left_callback=_parse_relational,
+        right_callback=_parse_relational,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_bitwise_and(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("&",),
+        left_callback=_parse_equality,
+        right_callback=_parse_equality,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_bitwise_or(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("|",),
+        left_callback=_parse_bitwise_and,
+        right_callback=_parse_bitwise_and,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_bitwise_xor(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("^",),
+        left_callback=_parse_bitwise_or,
+        right_callback=_parse_bitwise_or,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_logical_and(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("&&",),
+        left_callback=_parse_bitwise_xor,
+        right_callback=_parse_bitwise_xor,
+        assoc="ltr"
+    )
+
+#[private]
+def _parse_logical_or(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("||",),
+        left_callback=_parse_logical_and,
+        right_callback=_parse_logical_and,
+        assoc="ltr"
+    )
+
+#[private]
 def _parse_expression(p: _parser) -> Ast:
-    # Implement the expression parsing logic here
-    return _parse_multiplicative(p)
+    return _parse_logical_or(p)
 
 #[public]
 def parse(source_file: SourceFile) -> Ast:
