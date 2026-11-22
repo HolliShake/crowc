@@ -1,6 +1,6 @@
 from typing import Callable, Literal, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_terminal, ast_program
+from compiler.ast import Ast, AstType, ast_binary, ast_postfix, ast_terminal, ast_member, ast_index, ast_call, ast_expression_statement,  ast_program, ast_unary
 from compiler.error import raise_compile_error
 from compiler.keyword import KEY_FALSE, KEY_NULL, KEY_TRUE, is_keyword
 from compiler.position import Position
@@ -376,37 +376,66 @@ def _parse_binary(
 
 #[private]
 #[template]
-def _parse_list(p: _parser, element_callback: Callable[[_parser], Optional[Ast]], delimeter: str | None = None) -> Optional[list[Ast]]:
-    head = None
-    tail = head
+def _parse_list(
+    p: _parser,
+    element_callback: Callable[[_parser], Optional[Ast]],
+    delimiter: str | None = None,
+) -> Optional[Ast]:
+    head: Optional[Ast] = None
+    tail: Optional[Ast] = None
+    expecting_element = False
     while True:
         item = element_callback(p)
         if item is None:
+            if expecting_element:
+                raise_compile_error(
+                    p.source_file,
+                    f"expected element after '{delimiter}'",
+                    p.lookahead.position,
+                )
             break
-        if head is None:
+        if tail is None:
             head = item
-            tail = item
         else:
             tail.next = item
-            tail = item
-        if delimeter is None or not _check(p, delimeter):
-            break
-        _expect(p, delimeter)
+
+        tail = item
+
+        if delimiter is not None:
+            if not _check(p, delimiter):
+                break
+            _expect(p, delimiter)
+            expecting_element = True
     return head
 
+#[private]
+def _parse_identifier(p: _parser, optional: bool = False) -> Optional[Ast]:
+    if not optional and not _check(p, TokenType.IDN):
+        return None
+    node = ast_terminal(AstType.IDN, p.lookahead.position, p.lookahead.value)
+    _expect(p, TokenType.IDN)
+    return node
+
+#[private]
+def _parse_string(p: _parser, optional: bool = False) -> Optional[Ast]:
+    if not optional and not _check(p, TokenType.STR):
+        return None
+    node = ast_terminal(AstType.STR, p.lookahead.position, p.lookahead.value)
+    _expect(p, TokenType.STR)
+    return node
 
 #[private]
 def _parse_terminal(p: _parser) -> Optional[Ast]:
     token = p.lookahead
     node = None
     if _check(p, TokenType.IDN):
-        node = ast_terminal(AstType.IDN, token.position, token.value)
+        return _parse_identifier(p, optional=False)
     elif _check(p, TokenType.INT):
         node = ast_terminal(AstType.INT, token.position, token.value)
     elif _check(p, TokenType.NUM):
         node = ast_terminal(AstType.NUM, token.position, token.value)
     elif _check(p, TokenType.STR):
-        node = ast_terminal(AstType.STR, token.position, token.value)
+        return _parse_string(p, optional=False)
     elif _check(p, TokenType.KEY):
         node = ast_terminal(AstType.BOOL, token.position, token.value) \
             if token.value == KEY_TRUE or token.value == KEY_FALSE \
@@ -417,12 +446,105 @@ def _parse_terminal(p: _parser) -> Optional[Ast]:
     return node
 
 #[private]
+def _parse_primary(p: _parser) -> Optional[Ast]:
+    if _check(p, "("):
+        return _parse_parentheses(p)
+    
+    if _check(p, "["):
+        return _parse_array(p)
+    
+    return _parse_terminal(p)
+
+#[private]
+def _parse_parentheses(p: _parser) -> Optional[Ast]:
+    _expect(p, "(")
+    expr = _parse_expression(p)
+    _expect(p, ")")
+    return expr
+
+#[private]
+def _parse_array(p: _parser) -> Optional[Ast]:
+    _expect(p, "[")
+    head = _parse_list(p, _parse_expression, delimiter=",")
+    _expect(p, "]")
+    return head
+
+#[private]
+def _parse_member_or_call(p: _parser) -> Optional[Ast]:
+    node = _parse_primary(p)
+    if node is None:
+        return None
+    
+    while _check_multiple(p, expected=(".", "[", "(")):
+        if _check(p, "."):
+            _expect(p, ".")
+            if not _check(p, TokenType.IDN):
+                raise_compile_error(p.source_file, "expected identifier", p.lookahead.position)
+            member = _parse_identifier(p, optional=False)
+            node = ast_member(node, member)
+        elif _check(p, "["):
+            _expect(p, "[")
+            index = _parse_expression(p, optional=False)
+            _expect(p, "]")
+            node = ast_index(node, index)
+        elif _check(p, "("):
+            _expect(p, "(")
+            args = _parse_list(p, lambda p: _parse_expression(p, optional=True), delimiter=",")
+            _expect(p, ")")
+            node = ast_call(node, args)
+        
+    return node
+
+def _parse_postfix(p: _parser) -> Optional[Ast]:
+    node = _parse_member_or_call(p)
+    if node is None:
+        return None
+
+    if _check(p, "++"):
+        _expect(p, "++")
+        node = ast_postfix(AstType.POSTINC, node.position, node)
+        if node is None:
+            raise_compile_error(p.source_file, "expected operand before '++'", p.lookahead.position)
+
+    elif _check(p, "--"):
+        _expect(p, "--")
+        node = ast_postfix(AstType.POSTDEC, node.position, node)
+        if node is None:
+            raise_compile_error(p.source_file, "expected operand before '--'", p.lookahead.position)
+
+    return node
+
+def _parse_unary(p: _parser) -> Optional[Ast]:
+    if _check(p, "!"):
+        _expect(p, "!")
+        operand = _parse_unary(p)
+        if operand is None:
+            raise_compile_error(p.source_file, "expected operand after '!'", p.lookahead.position)
+        return ast_unary(AstType.UNARYNOT, operand.position, operand)
+    
+    elif _check(p, "+"):
+        _expect(p, "+")
+        operand = _parse_unary(p)
+        if operand is None:
+            raise_compile_error(p.source_file, "expected operand after '+'", p.lookahead.position)
+        return ast_unary(AstType.UNARYPLUS, operand.position, operand)
+    
+    elif _check(p, "-"):
+        _expect(p, "-")
+        operand = _parse_unary(p)
+        if operand is None:
+            raise_compile_error(p.source_file, "expected operand after '-'", p.lookahead.position)
+        return ast_unary(AstType.UNARYMINUS, operand.position, operand)
+    
+    return _parse_postfix(p)
+
+#[private]
 def _parse_multiplicative(p: _parser) -> Optional[Ast]:
     return _parse_binary(
         p,
         operator=("*", "/", "%"),
-        left_callback=_parse_terminal,
-        right_callback=_parse_terminal,
+        left_callback=_parse_postfix,
+        right_callback=_parse_postfix,
         assoc="ltr"
     )
 
@@ -533,10 +655,19 @@ def _parse_expression(p: _parser, optional: bool = True) -> Optional[Ast]:
         raise_compile_error(p.source_file, "expected expression", p.lookahead.position)
     return node
 
+
+def _parse_expression_statement(p: _parser) -> Ast:
+    pos = p.position
+    expr = _parse_expression(p, optional=True)
+    if expr is None:
+        return None
+    _expect(p, ";")
+    return ast_expression_statement(pos, expr)
+
 #[private]
 def _parse_program(p: _parser) -> Ast:
     pos = p.position
-    head = _parse_list(p, _parse_expression)
+    head = _parse_list(p, _parse_expression_statement)
     _expect(p, TokenType.EOF)
     return ast_program(pos, head)
 

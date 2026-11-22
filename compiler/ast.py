@@ -4,45 +4,60 @@ import enum
 from compiler.position import Position
 
 class AstType(enum.Enum):
-    IDN      = enum.auto()
-    INT      = enum.auto()
-    NUM      = enum.auto()
-    STR      = enum.auto()
-    BOOL     = enum.auto()
-    NULL     = enum.auto()
+    IDN                  = enum.auto()
+    INT                  = enum.auto()
+    NUM                  = enum.auto()
+    STR                  = enum.auto()
+    BOOL                 = enum.auto()
+    NULL                 = enum.auto()
+    # Member, Index, Call
+    MEMBER               = enum.auto()
+    INDEX                = enum.auto()
+    CALL                 = enum.auto()
+    # Postfix
+    POSTINC              = enum.auto()
+    POSTDEC              = enum.auto()
+    # Unary
+    UNARYNOT             = enum.auto()
+    UNARYPLUS            = enum.auto()
+    UNARYMINUS           = enum.auto()
+    UNARYPLUS2           = enum.auto()
+    UNARYMINUS2          = enum.auto()
     # Binary
-    BINMUL   = enum.auto()
-    BINDIV   = enum.auto()
-    BINMOD   = enum.auto()
-    BINADD   = enum.auto()
-    BINSUB   = enum.auto()
-    BINLSHFT = enum.auto()
-    BINRSHFT = enum.auto()
-    BINLT    = enum.auto()
-    BINLTE   = enum.auto()
-    BINGT    = enum.auto()
-    BINGTE   = enum.auto()
-    BINEQ    = enum.auto()
-    BINNEQ   = enum.auto()
-    BINAND   = enum.auto()
-    BINOR    = enum.auto()
-    BINXOR   = enum.auto()
-    LOGAND   = enum.auto()
-    LOGOR    = enum.auto()
+    BINMUL               = enum.auto()
+    BINDIV               = enum.auto()
+    BINMOD               = enum.auto()
+    BINADD               = enum.auto()
+    BINSUB               = enum.auto()
+    BINLSHFT             = enum.auto()
+    BINRSHFT             = enum.auto()
+    BINLT                = enum.auto()
+    BINLTE               = enum.auto()
+    BINGT                = enum.auto()
+    BINGTE               = enum.auto()
+    BINEQ                = enum.auto()
+    BINNEQ               = enum.auto()
+    BINAND               = enum.auto()
+    BINOR                = enum.auto()
+    BINXOR               = enum.auto()
+    LOGAND               = enum.auto()
+    LOGOR                = enum.auto()
     # Assignment
-    ASSSIM   = enum.auto()
-    ASSMUL   = enum.auto()
-    ASSDIV   = enum.auto()
-    ASSMOD   = enum.auto()
-    ASSADD   = enum.auto()
-    ASSSUB   = enum.auto()
-    ASSLSHFT = enum.auto()
-    ASSRSHFT = enum.auto()
-    ASSAND   = enum.auto()
-    ASSOR    = enum.auto()
-    ASSXOR   = enum.auto()
+    ASSSIM               = enum.auto()
+    ASSMUL               = enum.auto()
+    ASSDIV               = enum.auto()
+    ASSMOD               = enum.auto()
+    ASSADD               = enum.auto()
+    ASSSUB               = enum.auto()
+    ASSLSHFT             = enum.auto()
+    ASSRSHFT             = enum.auto()
+    ASSAND               = enum.auto()
+    ASSOR                = enum.auto()
+    ASSXOR               = enum.auto()
+    # Statement
+    EXPRESSION_STATEMENT = enum.auto()
     # Program
-    PROGRAM   = enum.auto()
+    PROGRAM              = enum.auto()
 
 def is_terminal_expression(ast_type: AstType) -> bool:
     return ast_type in {
@@ -160,10 +175,43 @@ def ast_terminal(ast_type: AstType, position: Position, value: int | float | str
     node.value = value
     return node
 
+def ast_member(obj: Ast, member: Ast) -> Ast:
+    node = Ast(AstType.MEMBER, obj.position)
+    node.a = obj
+    node.b = member
+    return node
+
+def ast_index(obj: Ast, index: Ast) -> Ast:
+    node = Ast(AstType.INDEX, obj.position)
+    node.a = obj
+    node.b = index
+    return node
+
+def ast_call(callee: Ast, args: Ast) -> Ast:
+    node = Ast(AstType.CALL, callee.position)
+    node.a = callee
+    node.b = args
+    return node
+
+def ast_postfix(ast_type: AstType, position: Position, operand: Ast) -> Ast:
+    node = Ast(ast_type, position)
+    node.a = operand
+    return node
+
+def ast_unary(ast_type: AstType, position: Position, operand: Ast) -> Ast:
+    node = Ast(ast_type, position)
+    node.a = operand
+    return node
+
 def ast_binary(ast_type: AstType, position: Position, left: Ast, right: Ast) -> Ast:
     node = Ast(ast_type, position)
     node.a = left
     node.b = right
+    return node
+
+def ast_expression_statement(position: Position, expr: Ast) -> Ast:
+    node = Ast(AstType.EXPRESSION_STATEMENT, position)
+    node.a = expr
     return node
 
 def ast_program(position: Position, first: Ast) -> Ast:
