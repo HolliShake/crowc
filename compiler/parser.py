@@ -301,6 +301,9 @@ def _parse_binary(
     if lhs is None:
         return None
 
+    if assoc == "rtl":
+        right_callback = left_callback
+
     while _check_multiple(p, operator):
         opt = p.lookahead.value
         _expect(p, opt)
