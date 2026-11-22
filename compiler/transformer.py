@@ -1,7 +1,10 @@
+from pathlib import PurePosixPath
+
 from compiler.ast import Ast, AstType
 from compiler.parser import Parser, parse
 from compiler.scope import ScopeType, Scope, Variable
 from compiler.error import raise_compile_error
+from compiler.keyword import is_keyword
 from compiler.scope import Scope
 
 
@@ -12,15 +15,43 @@ class Transformer:
     def __init__(self):
         pass
 
+def _get_module_name(p: Parser) -> str:
+    path = p.source_file.path.replace("\\", "/")
+    name = PurePosixPath(path).stem
+    if not name:
+        return "module"
+
+    if not name[0].isidentifier() and ("a" + name[0]).isidentifier():
+        name = "_" + name
+
+    identifier = "".join(
+        char if (char.isidentifier() if index == 0 else ("a" + char).isidentifier()) else "_"
+        for index, char in enumerate(name)
+    )
+    if is_keyword(identifier):
+        identifier = "_" + identifier
+    return identifier
 
 def _transform_program(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     scope = Scope(ScopeType.GLOBAL)
+    current = ast.a
+    while current is not None:
+        Transformer.visitor(p, t, scope, current)
+        current = current.next
+    return ast
+
+def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    scope = Scope(ScopeType.STRUCT, s) 
+    ast.value = _get_module_name(p) + "_" + ast.value
     return ast
 
 def _visit(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     if ast.ast_type == AstType.PROGRAM:
         # Program creates a dedicated scope internally
         return _transform_program(p, t, s, ast)
+    
+    elif ast.ast_type == AstType.STRUCT_DECLARATION:
+        return _transform_struct_declaration(p, t, s, ast)
 
     raise_compile_error(p.source_file, "unsupported AST type", ast.position)
 
