@@ -301,9 +301,6 @@ def _parse_binary(
     if lhs is None:
         return None
 
-    if assoc == "rtl":
-        right_callback = left_callback
-
     while _check_multiple(p, operator):
         opt = p.lookahead.value
         _expect(p, opt)
@@ -325,7 +322,6 @@ def _parse_binary(
 #[private]
 def _parse_terminal(p: _parser) -> Ast:
     node = None
-    
     if _check(p, TokenType.IDN):
         node = ast_terminal(AstType.IDN, p.position, p.lookahead.value)
         _expect(p, TokenType.IDN)
@@ -357,7 +353,6 @@ def _parse_multiplicative(p: _parser) -> Ast:
         right_callback=_parse_terminal,
         assoc="ltr"
     )
-
 
 #[private]
 def _parse_additive(p: _parser) -> Ast:
@@ -447,6 +442,56 @@ def _parse_logical_or(p: _parser) -> Ast:
         left_callback=_parse_logical_and,
         right_callback=_parse_logical_and,
         assoc="ltr"
+    )
+
+#[private]
+def _parse_assignment(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("=",),
+        left_callback=_parse_logical_or,
+        right_callback=_parse_assignment,
+        assoc="rtl"
+    )
+
+#[private]
+def _parse_multiplicative_assignment(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("*=", "/=", "%="),
+        left_callback=_parse_assignment,
+        right_callback=_parse_multiplicative_assignment,
+        assoc="rtl"
+    )
+
+#[private]
+def _parse_additive_assignment(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("+=", "-="),
+        left_callback=_parse_multiplicative_assignment,
+        right_callback=_parse_additive_assignment,
+        assoc="rtl"
+    )
+
+#[private]
+def _parse_shift_assignment(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("<<=", ">>="),
+        left_callback=_parse_additive_assignment,
+        right_callback=_parse_shift_assignment,
+        assoc="rtl"
+    )
+
+#[private]
+def _parse_bitwise_assignment(p: _parser) -> Ast:
+    return _parse_binary(
+        p,
+        operator=("&=", "|=", "^="),
+        left_callback=_parse_shift_assignment,
+        right_callback=_parse_bitwise_assignment,
+        assoc="rtl"
     )
 
 #[private]
