@@ -6,6 +6,7 @@ from compiler.scope import ScopeType, Scope, Variable
 from compiler.error import raise_compile_error
 from compiler.keyword import is_keyword
 from compiler.scope import Scope
+from compiler.typetag import StructType, TypeTag
 
 
 class Transformer:
@@ -32,6 +33,12 @@ def _get_module_name(p: Parser) -> str:
         identifier = "_" + identifier
     return identifier
 
+def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
+    ...
+
+def _register_struct():
+    ...
+
 def _transform_program(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     scope = Scope(ScopeType.GLOBAL)
     current = ast.a
@@ -42,7 +49,18 @@ def _transform_program(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
 def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     scope = Scope(ScopeType.STRUCT, s) 
-    ast.value = _get_module_name(p) + "_" + ast.value
+    ast.value = _get_module_name(p) + "_" + ast.a.value
+
+    # Fields
+    fields: list[StructType.StructField] = []
+
+    current = ast.b
+    while current is not None:
+        name_node = current.a
+        type_node = current.b
+        fields.append(StructType.StructField(name_node.value, _get_datatype(p, t, scope, type_node)))
+        current = current.next
+
     return ast
 
 def _visit(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:

@@ -64,4 +64,15 @@ class Void(TypeTag):
     def __init__(self):
         super().__init__("void", "void")
 
-        
+class StructType(TypeTag):
+
+    class StructField:
+        def __init__(self, name: str, type_tag: TypeTag):
+            self.name: str = name
+            self.type_tag: TypeTag = type_tag
+
+    def __init__(self, module_name: str, name: str, fields: list[StructField]):
+        super().__init__(name, module_name + "_" + name)
+        self.fields: list[StructType.StructField] = fields
+
+    
