@@ -15,7 +15,7 @@ from compiler.ast import Ast, AstType
 from compiler.error import raise_compile_error
 from compiler.parser import Parser
 from compiler.typetag import TypeTag
-from compiler.transformer import transform
+from compiler.transformer import _get_module_name, transform
 
 _INDENT = "    "
 
@@ -96,6 +96,31 @@ def _struct_definition(
 
     return "\n".join([f"struct {name} {{", *fields, "};"])
 
+def _union_definition(
+    p: Parser, node: Ast, name: str, functions: list[Ast]
+) -> str:
+    """Generate a union, moving its methods into `functions`."""
+    fields: list[str] = []
+
+    for member in _iter_nodes(node.b):
+        if member.ast_type == AstType.FN_DECLARATION:
+            functions.append(member)
+        else:
+            field_name = _name(p, member.a, member.position)
+            fields.append(f"{_INDENT}{member.b.data_type.C()} {field_name};")
+
+    # Standard C does not allow an empty union.
+    if not fields:
+        fields.append(f"{_INDENT}char _unused;")
+
+    return "\n".join([f"union {name} {{", *fields, "};"])
+
+
+def _wrap_module(module_name: str, body: str) -> str:
+    """Wrap a module's code in an include guard."""
+    guard = f"MODULE_{module_name}"
+    return f"#ifndef {guard}\n#define {guard}\n\n{body}\n\n#endif\n"
+
 
 def generate_program(p: Parser, program: Ast) -> str:
     """Generate C source from an already transformed program."""
@@ -104,25 +129,33 @@ def generate_program(p: Parser, program: Ast) -> str:
     functions: list[Ast] = []
 
     for node in _iter_nodes(program.a):
-        if node.ast_type != AstType.STRUCT_DECLARATION:
-            raise_compile_error(
-                p.source_file, "unsupported declaration", node.position
-            )
+        if node.ast_type == AstType.STRUCT_DECLARATION:
+            name = _name(p, node.a, node.position)
+            typedefs.append(f"typedef struct {name} {name};")
+            structs.append(_struct_definition(p, node, name, functions))
+            continue
+        elif node.ast_type == AstType.UNION_DECLARATION:
+            name = _name(p, node.a, node.position)
+            typedefs.append(f"typedef union {name} {name};")
+            structs.append(_union_definition(p, node, name, functions))
+            continue
 
-        name = _name(p, node.a, node.position)
-        typedefs.append(f"typedef struct {name} {name};")
-        structs.append(_struct_definition(p, node, name, functions))
+        raise_compile_error(
+            p.source_file, "unsupported declaration", node.position
+        )
 
-    # Order matters in C: types, then prototypes, then definitions.
+
+    # Prototypes may name structs that are only typedef'd so far, even by value.
     sections = [
         "#include <stdbool.h>\n#include <stdint.h>",
         "\n".join(typedefs),
-        "\n\n".join(structs),
         "\n".join(f"{_signature(p, f)};" for f in functions),
+        "\n\n".join(structs),
         "\n\n".join(_function_definition(p, f) for f in functions),
     ]
+    body = "\n\n".join(filter(None, sections))
 
-    return "\n\n".join(filter(None, sections)) + "\n"
+    return _wrap_module(_get_module_name(p), body)
 
 
 def generate(p: Parser) -> str:

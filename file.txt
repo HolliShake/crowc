@@ -1,7 +1,11 @@
 struct Dog {
     age:i32;
-
+    
     fn bark(a:i32):i32 {
 
     }
+}
+
+union Value {
+    intt: i32;
 }

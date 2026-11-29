@@ -109,6 +109,17 @@ class StructType(TypeTag):
         super().__init__(name, module_name + "_" + name)
         self.fields: list[StructType.StructField] = fields
 
+class UnionType(TypeTag):
+
+    class UnionField:
+        def __init__(self, name: str, type_tag: TypeTag):
+            self.name: str = name
+            self.type_tag: TypeTag = type_tag
+
+    def __init__(self, module_name: str, name: str, fields: list[UnionField]):
+        super().__init__(name, module_name + "_" + name)
+        self.fields: list[UnionType.UnionField] = fields
+
 
 class PointerType(TypeTag):
 

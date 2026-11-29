@@ -9,6 +9,7 @@ from compiler.ast import (
     AstType,
     ast_function_declaration,
     ast_struct_declaration,
+    ast_union_declaration,
     ast_terminal,
     ast_variable_initializer,
 )
@@ -30,6 +31,7 @@ from compiler.typetag import (
     FunctionType,
     PointerType,
     StructType,
+    UnionType,
     TypeDef,
     TypeTag,
 )
@@ -108,6 +110,13 @@ def _prepend_module_name(p: Parser, name: str) -> str:
 def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
     data_type = None
     if ast.ast_type == AstType.IDN:
+        if not s.exists(ast.value, recurse=False):
+            raise_compile_error(
+                p.source_file,
+                f"variable '{ast.value}' not found in scope",
+                ast.position,
+            )
+
         variable: Variable = s.retrieve(ast.value)
         if type(variable.type_tag) is not TypeDef:
             raise_compile_error(
@@ -185,6 +194,37 @@ def _forward_struct_declaration(
         )
     )
 
+def _forward_union_declaration(
+    p: Parser, t: Transformer, s: Scope, ast: Ast
+) -> None:
+    """Register a union type in scope before the transform pass."""
+    union_name = ast.a.value
+    if s.exists(union_name, recurse=False):
+        raise_compile_error(
+            p.source_file,
+            f"union '{union_name}' already exists in scope",
+            ast.a.position,
+        )
+
+    union_scope = Scope(ScopeType.UNION, s)
+    module_name = _get_module_name(p)
+    fields = []
+    union_type = UnionType(module_name, union_name, fields)
+
+    for member in _iter_nodes(ast.b):
+        field_type = _get_datatype(p, t, union_scope, member.b)
+        fields.append(UnionType.UnionField(member.a.value, field_type))
+
+    s.add_variable(
+        Variable(
+            file_name=module_name,
+            name=union_name,
+            type_tag=TypeDef(union_name, union_type),
+            is_const=True,
+            position=ast.position,
+        )
+    )
+
 
 def _transform_method(
     p: Parser,
@@ -243,6 +283,25 @@ def _transform_struct_declaration(p: Parser, s: Scope, ast: Ast) -> Ast:
         fields=_link_nodes(members),
     )
 
+def _transform_union_declaration(p: Parser, s: Scope, ast: Ast) -> Ast:
+    union_name = ast.a.value
+    union_type = s.retrieve(union_name).type_tag.type_tag
+
+    members = []
+    for member, info in zip(_iter_nodes(ast.b), union_type.fields):
+        member.b.data_type = info.type_tag
+        members.append(member)
+
+    return ast_union_declaration(
+        position=ast.position,
+        name=ast_terminal(
+            ast_type=AstType.IDN,
+            position=ast.a.position,
+            value=_prepend_module_name(p, union_name),
+        ),
+        fields=_link_nodes(members),
+    )
+
 
 # ---------------------------------------------------------------------------
 # Program and dispatch
@@ -257,6 +316,8 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     for node in declarations:
         if node.ast_type == AstType.STRUCT_DECLARATION:
             _forward_struct_declaration(p, t, scope, node)
+        elif node.ast_type == AstType.UNION_DECLARATION:
+            _forward_union_declaration(p, t, scope, node)
 
     # Pass 2: transform, keeping the returned nodes.
     transformed = [Transformer.visitor(p, t, scope, node) for node in declarations]
@@ -272,6 +333,8 @@ def _visit(p: Parser, t: Transformer, s: Scope | None, ast: Ast) -> Ast:
 
     if ast.ast_type == AstType.STRUCT_DECLARATION:
         return _transform_struct_declaration(p, s, ast)
+    elif ast.ast_type == AstType.UNION_DECLARATION:
+        return _transform_union_declaration(p, s, ast)
 
     raise_compile_error(p.source_file, "unsupported AST type", ast.position)
 

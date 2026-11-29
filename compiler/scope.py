@@ -23,7 +23,8 @@ class ScopeType(enum.Enum):
     GLOBAL   = enum.auto()
     LOCAL    = enum.auto()
     LOOP     = enum.auto()
-    STRUCT   = enum.auto() # for struct or union types
+    STRUCT   = enum.auto() # for struct
+    UNION    = enum.auto() # for union types
     FUNCTION = enum.auto()
 
 class Scope:
