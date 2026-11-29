@@ -2,6 +2,7 @@
 import enum
 
 from compiler.position import Position
+from compiler.typetag import TypeTag
 
 class AstType(enum.Enum):
     IDN                  = enum.auto()
@@ -202,6 +203,7 @@ class Ast:
         self.ast_type = ast_type
         self.position = position
         self.value: int | float | str | None = None
+        self.data_type: TypeTag | None = None
         self.a: Ast | None = None
         self.b: Ast | None = None
         self.c: Ast | None = None

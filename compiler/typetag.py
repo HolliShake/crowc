@@ -5,8 +5,18 @@
 class TypeTag:
 
     def __init__(self, name: str, c: str):
-        self.name = name
-        self.c = c
+        self.name:str = name
+        self.c:str = c
+
+        # TypeDef?
+        self.type_tag: TypeTag | None = None
+
+        # Struct | Union fields
+        self.fields: list[StructType.StructField] | None = None
+
+        # Function?
+        self.return_type: TypeTag | None = None
+        self.param_types: list[FunctionType.FunctionParam] | None = None
 
     def C(self) -> str:
         return self.c
@@ -64,12 +74,33 @@ class Void(TypeTag):
     def __init__(self):
         super().__init__("void", "void")
 
+
+class FunctionType(TypeTag):
+
+    class FunctionParam:
+        def __init__(self, name: str, type_tag: TypeTag):
+            self.name: str = name
+            self.type_tag: TypeTag = type_tag
+
+    def __init__(self, return_type: TypeTag, param_types: list[FunctionParam]):
+        super().__init__("fn", "fn")
+        self.return_type: TypeTag = return_type
+        self.param_types: list[FunctionType.FunctionParam] = param_types
+
+
+class TypeDef(TypeTag):
+
+    def __init__(self, name: str, type_tag: TypeTag):
+        super().__init__(name, name)
+        self.type_tag: TypeTag = type_tag
+
 class StructType(TypeTag):
 
     class StructField:
         def __init__(self, name: str, type_tag: TypeTag):
             self.name: str = name
             self.type_tag: TypeTag = type_tag
+
 
     def __init__(self, module_name: str, name: str, fields: list[StructField]):
         super().__init__(name, module_name + "_" + name)

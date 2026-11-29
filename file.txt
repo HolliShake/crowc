@@ -1,54 +1,7 @@
-
-
 struct Dog {
-    pub name: str;
-    age: i32;
+    age:i32;
 
-    pub fn bark():void {
-        println("ArF!!");
+    fn bark(a:i32):i32 {
+
     }
 }
-
-union Cat {
-    pub name: str;
-    age: i32;
-}
-
-fn add(a: i32, b:i32): i32 {
-
-    if (3 > 2): [1,2,3], 2;
-    else:       4,5,6;
-
-
-    for (var x:i32 = 0;i < 2; i++) {
-
-    }
-
-    for (;;) {
-        2;
-    }
-
-    while (3 > 2) ;;
-    do;;;while(3 < 2);
-
-    switch (x) {
-        default:
-            2+2;
-        case 1,2,3,4:
-            w+2;
-            if(3>2): true;
-        case good: {
-            ofk;
-        }
-    }
-
-    return a + b;
-}
-
-var x:int = 2, y:f32 = 2.0;
-
-2 + 2 * 3 - 1 / 2;
-2 + 6;
-
-"Hello"(1,2,3,4);
-
