@@ -23,7 +23,12 @@ from compiler.typetag import (
     I16,
     I32,
     I64,
+    U8,
+    U16,
+    U32,
+    U64,
     FunctionType,
+    PointerType,
     StructType,
     TypeDef,
     TypeTag,
@@ -36,12 +41,11 @@ _SIGNED_INT_TYPES: dict[str, TypeTag] = {
     "i64": I64(),
 }
 
-# NOTE: unsigned types currently map to the signed type tags.
 _UNSIGNED_INT_TYPES: dict[str, TypeTag] = {
-    "u8": I8(),
-    "u16": I16(),
-    "u32": I32(),
-    "u64": I64(),
+    "u8": U8(),
+    "u16": U16(),
+    "u32": U32(),
+    "u64": U64(),
 }
 
 
@@ -111,7 +115,8 @@ def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
                 f"variable '{ast.value}' is not a type definition",
                 ast.position,
             )
-        data_type = variable.type_tag
+        # Unwrap the TypeDef: only the StructType has the prefixed C name.
+        data_type = variable.type_tag.type_tag
 
     elif ast.ast_type == AstType.SIGNED_INT:
         data_type = _SIGNED_INT_TYPES.get(ast.value)
@@ -136,7 +141,7 @@ def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
 def _resolve_method_type(
     p: Parser, t: Transformer, s: Scope, struct_type: StructType, node: Ast
 ) -> FunctionType:
-    params = [FunctionType.FunctionParam("self", struct_type)]
+    params = [FunctionType.FunctionParam("self", PointerType(struct_type))]
     params.extend(
         FunctionType.FunctionParam(param.a.value, _get_datatype(p, t, s, param.b))
         for param in _iter_nodes(node.b)
@@ -184,7 +189,6 @@ def _forward_struct_declaration(
 def _transform_method(
     p: Parser,
     struct_name: str,
-    struct_type: StructType,
     method_type: FunctionType,
     node: Ast,
 ) -> Ast:
@@ -196,7 +200,7 @@ def _transform_method(
             position=node.position,
             value="self",
         ),
-        vtype=struct_type,
+        vtype=method_type.param_types[0].type_tag,  # PointerType
         value=None,
     )
 
@@ -221,14 +225,13 @@ def _transform_struct_declaration(p: Parser, s: Scope, ast: Ast) -> Ast:
     struct_name = ast.a.value
     struct_type = s.retrieve(struct_name).type_tag.type_tag
 
-    members = [
-        _transform_method(
-            p, struct_name, struct_type, struct_type.fields[index], member
-        )
-        if member.ast_type == AstType.FN_DECLARATION
-        else member
-        for index, member in enumerate(_iter_nodes(ast.b))
-    ]
+    members = []
+    for member, info in zip(_iter_nodes(ast.b), struct_type.fields):
+        if member.ast_type == AstType.FN_DECLARATION:
+            members.append(_transform_method(p, struct_name, info, member))
+        else:
+            member.b.data_type = info.type_tag
+            members.append(member)
 
     return ast_struct_declaration(
         position=ast.position,

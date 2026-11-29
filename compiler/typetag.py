@@ -18,6 +18,9 @@ class TypeTag:
         self.return_type: TypeTag | None = None
         self.param_types: list[FunctionType.FunctionParam] | None = None
 
+        # Array | Pointer
+        self.element_type: TypeTag | None = None
+
     def C(self) -> str:
         return self.c
 
@@ -106,4 +109,9 @@ class StructType(TypeTag):
         super().__init__(name, module_name + "_" + name)
         self.fields: list[StructType.StructField] = fields
 
-    
+
+class PointerType(TypeTag):
+
+    def __init__(self, element_type: TypeTag):
+        super().__init__("ptr", element_type.C() + "*")
+        self.element_type: TypeTag = element_type

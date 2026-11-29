@@ -11,29 +11,13 @@ Assumed node layout (matching how transformer.py reads parser nodes):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from compiler.ast import Ast, AstType
 from compiler.error import raise_compile_error
 from compiler.parser import Parser
-from compiler.typetag import StructType
-from compiler.transformer import _prepend_module_name, transform
+from compiler.typetag import TypeTag
+from compiler.transformer import transform
 
 _INDENT = "    "
-
-_SIGNED_C_TYPES = {
-    "i8": "int8_t",
-    "i16": "int16_t",
-    "i32": "int32_t",
-    "i64": "int64_t",
-}
-
-_UNSIGNED_C_TYPES = {
-    "u8": "uint8_t",
-    "u16": "uint16_t",
-    "u32": "uint32_t",
-    "u64": "uint64_t",
-}
 
 _C_KEYWORDS = frozenset(
     """
@@ -46,12 +30,6 @@ _C_KEYWORDS = frozenset(
     true typeof typeof_unqual
     """.split()
 )
-
-
-@dataclass
-class _Function:
-    node: Ast
-    owner: str  # C name of the struct that declared the method
 
 
 def _iter_nodes(node: Ast | None):
@@ -71,41 +49,16 @@ def _name(p: Parser, node: Ast | str, position) -> str:
     return name
 
 
-def _c_type(p: Parser, node: Ast) -> str:
-    # Use the AST node, not its type tag: the tag loses signedness.
-    c_type = None
-
-    if node.ast_type == AstType.IDN:
-        # A struct name: the transformer has already checked that it is a type.
-        c_type = _prepend_module_name(p, node.value)
-    elif node.ast_type == AstType.SIGNED_INT:
-        c_type = _SIGNED_C_TYPES.get(node.value)
-    elif node.ast_type == AstType.UNSIGNED_INT:
-        c_type = _UNSIGNED_C_TYPES.get(node.value)
-    elif node.ast_type == AstType.FLOAT:
-        c_type = "float"
-    elif node.ast_type == AstType.DOUBLE:
-        c_type = "double"
-
-    if c_type is None:
-        raise_compile_error(p.source_file, "unsupported data type", node.position)
-
-    return c_type
+def _parameter(p: Parser, param: Ast) -> str:
+    # `self` holds its type tag directly; other parameters hold a type node.
+    type_tag = param.b if isinstance(param.b, TypeTag) else param.b.data_type
+    return f"{type_tag.C()} {_name(p, param.a, param.position)}"
 
 
-def _parameter(p: Parser, param: Ast, owner: str) -> str:
-    # The generated `self` parameter holds a StructType instead of a type node.
-    c_type = owner if isinstance(param.b, StructType) else _c_type(p, param.b)
-    return f"{c_type} {_name(p, param.a, param.position)}"
-
-
-def _signature(p: Parser, function: _Function) -> str:
-    node = function.node
-    params = ", ".join(
-        _parameter(p, param, function.owner) for param in _iter_nodes(node.b)
-    )
+def _signature(p: Parser, node: Ast) -> str:
+    params = ", ".join(_parameter(p, param) for param in _iter_nodes(node.b))
     name = _name(p, node.a, node.position)
-    return f"{_c_type(p, node.c)} {name}({params or 'void'})"
+    return f"{node.c.data_type.C()} {name}({params or 'void'})"
 
 
 def _statement(p: Parser, node: Ast) -> str:
@@ -115,27 +68,27 @@ def _statement(p: Parser, node: Ast) -> str:
     )
 
 
-def _function_definition(p: Parser, function: _Function) -> str:
-    lines = [f"{_signature(p, function)} {{"]
+def _function_definition(p: Parser, node: Ast) -> str:
+    lines = [f"{_signature(p, node)} {{"]
     lines.extend(
-        f"{_INDENT}{_statement(p, node)}" for node in _iter_nodes(function.node.d)
+        f"{_INDENT}{_statement(p, node)}" for node in _iter_nodes(node.d)
     )
     lines.append("}")
     return "\n".join(lines)
 
 
 def _struct_definition(
-    p: Parser, node: Ast, name: str, functions: list[_Function]
+    p: Parser, node: Ast, name: str, functions: list[Ast]
 ) -> str:
     """Generate a struct, moving its methods into `functions`."""
     fields: list[str] = []
 
     for member in _iter_nodes(node.b):
         if member.ast_type == AstType.FN_DECLARATION:
-            functions.append(_Function(member, name))
+            functions.append(member)
         else:
             field_name = _name(p, member.a, member.position)
-            fields.append(f"{_INDENT}{_c_type(p, member.b)} {field_name};")
+            fields.append(f"{_INDENT}{member.b.data_type.C()} {field_name};")
 
     # Standard C does not allow an empty struct.
     if not fields:
@@ -148,7 +101,7 @@ def generate_program(p: Parser, program: Ast) -> str:
     """Generate C source from an already transformed program."""
     typedefs: list[str] = []
     structs: list[str] = []
-    functions: list[_Function] = []
+    functions: list[Ast] = []
 
     for node in _iter_nodes(program.a):
         if node.ast_type != AstType.STRUCT_DECLARATION:
@@ -162,7 +115,7 @@ def generate_program(p: Parser, program: Ast) -> str:
 
     # Order matters in C: types, then prototypes, then definitions.
     sections = [
-        "#include <stdint.h>",
+        "#include <stdbool.h>\n#include <stdint.h>",
         "\n".join(typedefs),
         "\n\n".join(structs),
         "\n".join(f"{_signature(p, f)};" for f in functions),
