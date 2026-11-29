@@ -6,7 +6,7 @@ from compiler.scope import ScopeType, Scope, Variable
 from compiler.error import raise_compile_error
 from compiler.keyword import is_keyword
 from compiler.scope import Scope
-from compiler.typetag import StructType, TypeTag
+from compiler.typetag import F32, F64, I32, I8, I16, I64, StructType, TypeTag
 
 
 class Transformer:
@@ -33,8 +33,31 @@ def _get_module_name(p: Parser) -> str:
         identifier = "_" + identifier
     return identifier
 
+_SIGNED_INT_TYPES = {
+    "i8": I8(),
+    "i16": I16(),
+    "i32": I32  (),
+    "i64": I64(),
+}
+
+_UNSIGNED_INT_TYPES = {
+    "u8": I8(),
+    "u16": I16(),
+    "u32": I32(),
+    "u64": I64(),
+}
+
 def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
-    ...
+    if ast.ast_type == AstType.SIGNED_INT:
+        return _SIGNED_INT_TYPES[ast.value]
+    if ast.ast_type == AstType.UNSIGNED_INT:
+        return _UNSIGNED_INT_TYPES[ast.value]
+    if ast.ast_type == AstType.FLOAT:
+        return F32()
+    if ast.ast_type == AstType.DOUBLE:
+        return F64()
+
+    raise_compile_error(p.source_file, "unsupported data type", ast.position)
 
 def _register_struct():
     ...
