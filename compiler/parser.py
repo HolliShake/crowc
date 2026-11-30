@@ -899,7 +899,8 @@ def _parse_top_level_statement(p: Parser) -> Optional[Ast]:
     elif _check(p, KEY_VAR) or _check(p, KEY_CONST):
         return _parse_variable_declaration(p, p.lookahead.value)
 
-    return _parse_expression_statement(p)
+    # Any other statement, including `let`, blocks, `if` and loops.
+    return _parse_block_level_statement(p)
 
 #[private]
 def _parse_import_statement(p: Parser) -> Ast:

@@ -64,6 +64,18 @@ _SOURCE_ESCAPES = {
     '"': '"',
 }
 
+# Statements that may appear at the top level. C only allows them in a function.
+_TOP_LEVEL_STATEMENTS = (
+    AstType.EXPRESSION_STATEMENT,
+    AstType.EMPTY_STATEMENT,
+    AstType.BLOCK_STATEMENT,
+    AstType.IF_STATEMENT,
+    AstType.SWITCH_STATEMENT,
+    AstType.FOR_STATEMENT,
+    AstType.WHILE_STATEMENT,
+    AstType.DO_WHILE_STATEMENT,
+)
+
 _C_KEYWORDS = frozenset(
     """
     auto break case char const continue default do double else enum extern
@@ -116,13 +128,43 @@ def _number_literal(value: int | float | str) -> str:
     return text
 
 
+def _integer_literal(node: Ast) -> str:
+    """Spell an integer, keeping the C type of a folded result."""
+    if not getattr(node, "folded", False):
+        return _number_literal(node.value)
+
+    value = node.value
+    # e.g. `int64_t` -> `INT64_C`, a standard macro from <stdint.h>.
+    c_type = node.data_type.C()
+    bits = int("".join(char for char in c_type if char.isdigit()))
+    unsigned = c_type.startswith("u")
+
+    def spell(magnitude: int) -> str:
+        if bits < 32 or (bits == 32 and not unsigned):
+            return str(magnitude)
+        return f"{'U' if unsigned else ''}INT{bits}_C({magnitude})"
+
+    # The smallest signed value cannot be written as a single literal.
+    if not unsigned and value == -(2 ** (bits - 1)):
+        return f"(-{spell(-(value + 1))} - 1)"
+    if value < 0:
+        return f"-{spell(-value)}"
+    return spell(value)
+
+
 def _constant_expression(p: Parser, node: Ast) -> str:
     """Generate an expression that C accepts as a global initializer."""
-    if node.ast_type in (AstType.INT, AstType.NUM):
+    if node.ast_type == AstType.INT:
+        return _integer_literal(node)
+
+    if node.ast_type == AstType.NUM:
         return _number_literal(node.value)
 
     if node.ast_type == AstType.NULL:
         return "NULL"
+
+    if node.ast_type == AstType.STR:
+        return _string_literal(node.value)
 
     if node.ast_type == AstType.BOOL:
         return str(node.value).lower()
@@ -184,17 +226,39 @@ def _variables(
     return lines
 
 
-def _needs_runtime(node: Ast | None) -> bool:
-    """Return True if a value uses `new`, which C cannot run for a global."""
-    if node is None:
-        return False
-    if node.ast_type == AstType.NEW:
+def _is_c_constant(node: Ast) -> bool:
+    """Return True if C accepts the value as a global initial value.
+
+    Anything else, such as a call, `new`, another variable or `++`, needs code.
+    """
+    ast_type = node.ast_type
+
+    if ast_type in (
+        AstType.INT,
+        AstType.NUM,
+        AstType.BOOL,
+        AstType.STR,
+        AstType.NULL,
+    ):
         return True
-    # Only these can contain `new` inside a supported initial value.
-    if node.ast_type in (AstType.STRUCT_LITERAL, AstType.FIELD_INITIALIZER):
-        return any(_needs_runtime(item) for item in _iter_nodes(node.b))
-    if node.ast_type == AstType.PARENTHESIZED:
-        return _needs_runtime(node.a)
+
+    if ast_type == AstType.PARENTHESIZED:
+        if getattr(node, "address_of", False):
+            return False
+        return _is_c_constant(node.a)
+
+    if ast_type in _UNARY_OPERATORS:
+        return _is_c_constant(node.a)
+
+    if is_binary_expression(ast_type):
+        # Arithmetic on `null` is not a constant in standard C.
+        return not isinstance(node.data_type, PointerType) and all(
+            _is_c_constant(child) for child in (node.a, node.b)
+        )
+
+    if ast_type == AstType.STRUCT_LITERAL:
+        return all(_is_c_constant(field.b) for field in _iter_nodes(node.b))
+
     return False
 
 
@@ -208,7 +272,7 @@ def _global_declarations(
         data_type = initializer.b.data_type
         c_type = data_type.C()
         name = _name(p, initializer.a, initializer.position)
-        deferred = _needs_runtime(initializer.c)
+        deferred = initializer.c is not None and not _is_c_constant(initializer.c)
 
         # A deferred value is assigned later, so C cannot declare it `const`.
         # The transformer still rejects assignments to it.
@@ -227,7 +291,7 @@ def _global_declarations(
 
 
 def _module_init(name: str, statements: list[str]) -> str:
-    """Generate the function that sets globals created with `new`."""
+    """Generate the function that runs the code C forbids at global scope."""
     lines = [
         f"void {name}(void) {{",
         f"{_INDENT}static bool initialized = false;",
@@ -318,7 +382,10 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
     if ast_type == AstType.IDN:
         return _name(p, node, node.position)
 
-    if ast_type in (AstType.INT, AstType.NUM):
+    if ast_type == AstType.INT:
+        return _integer_literal(node)
+
+    if ast_type == AstType.NUM:
         return _number_literal(node.value)
 
     if ast_type == AstType.STR:
@@ -561,7 +628,7 @@ def generate_program(p: Parser, program: Ast) -> str:
     typedefs: list[str] = []
     definitions: list[str] = []
     variables: list[str] = []
-    runtime: list[str] = []  # global values that need code to run
+    runtime: list[str] = []  # code for the initializer, in source order
     functions: list[Ast] = []
 
     for node in _iter_nodes(program.a):
@@ -571,6 +638,11 @@ def generate_program(p: Parser, program: Ast) -> str:
 
         if node.ast_type == AstType.FN_DECLARATION:
             functions.append(node)
+            continue
+
+        if node.ast_type in _TOP_LEVEL_STATEMENTS:
+            if node.ast_type != AstType.EMPTY_STATEMENT:
+                runtime.extend(_statement(p, node))
             continue
 
         if node.ast_type == AstType.STRUCT_DECLARATION:
@@ -587,7 +659,7 @@ def generate_program(p: Parser, program: Ast) -> str:
         definitions.append(_type_definition(p, keyword, node, name, functions))
 
     module_name = _get_module_name(p)
-    init_name = f"{module_name}__init"
+    init_name = f"{module_name}_initializer"
     prototypes = [f"{_signature(p, f)};" for f in functions]
     definitions_of_functions = [_function_definition(p, f) for f in functions]
 

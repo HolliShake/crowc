@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import operator
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -436,6 +438,187 @@ def _array_type(p: Parser, ast: Ast) -> TypeTag:
 
 
 # ---------------------------------------------------------------------------
+# Constant folding
+# ---------------------------------------------------------------------------
+
+_ARITHMETIC = {
+    AstType.BINADD: operator.add,
+    AstType.BINSUB: operator.sub,
+    AstType.BINMUL: operator.mul,
+    AstType.BINAND: operator.and_,
+    AstType.BINOR: operator.or_,
+    AstType.BINXOR: operator.xor,
+}
+
+_RELATIONS = {
+    AstType.BINEQ: operator.eq,
+    AstType.BINNEQ: operator.ne,
+    AstType.BINLT: operator.lt,
+    AstType.BINLTE: operator.le,
+    AstType.BINGT: operator.gt,
+    AstType.BINGTE: operator.ge,
+}
+
+
+def _integer_range(data_type: TypeTag) -> tuple[int, int]:
+    """Return the smallest and largest value of an integer type."""
+    bits, signed = _INTEGER_INFO[type(data_type)]
+    if signed:
+        return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+    return 0, 2**bits - 1
+
+
+def _convert(value: int | float, data_type: TypeTag) -> int | float:
+    """Convert an operand to the type in which C performs the operation."""
+    if not _is_integer(data_type):
+        return float(value)
+
+    bits, signed = _INTEGER_INFO[type(data_type)]
+    # Unsigned conversion wraps. A signed common type always holds the value.
+    return value if signed else value % 2**bits
+
+
+def _constant_value(p: Parser, node: Ast) -> bool | int | float | None:
+    """Return the value of a constant operand, or None if it is not constant."""
+    ast_type = node.ast_type
+
+    if ast_type == AstType.INT:
+        return _integer_value(p, node)
+    if ast_type == AstType.NUM:
+        return float(str(node.value).replace("_", ""))
+    if ast_type == AstType.BOOL:
+        return str(node.value).lower() == "true"
+
+    if ast_type not in (
+        AstType.PARENTHESIZED,
+        AstType.UNARYPLUS,
+        AstType.UNARYMINUS,
+        AstType.UNARYNOT,
+    ) or getattr(node, "address_of", False):
+        return None
+
+    value = _constant_value(p, node.a)
+    if value is None or ast_type == AstType.PARENTHESIZED:
+        return value
+    if ast_type == AstType.UNARYNOT:
+        return not value
+
+    value = _convert(value, node.data_type)
+    if ast_type == AstType.UNARYPLUS:
+        return value
+    return _fit(p, node, -value, node.data_type)
+
+
+def _fit(
+    p: Parser, node: Ast, value: int | float, data_type: TypeTag
+) -> int | float:
+    """Bring a result into its type: unsigned wraps, signed may not overflow."""
+    if not _is_integer(data_type):
+        return value
+
+    low, high = _integer_range(data_type)
+    if not _INTEGER_INFO[type(data_type)][1]:
+        return value % (high + 1)
+
+    if not low <= value <= high:
+        _type_error(p, node, f"constant overflows '{data_type.name}'")
+    return value
+
+
+def _truncated_quotient(left: int, right: int) -> int:
+    """C integer division rounds toward zero; Python's `//` rounds down."""
+    quotient = abs(left) // abs(right)
+    return quotient if (left < 0) == (right < 0) else -quotient
+
+
+def _evaluate(
+    p: Parser, ast: Ast, left: int | float, right: int | float
+) -> bool | int | float | None:
+    """Compute a binary operation as C would. None means: leave it unfolded."""
+    op = ast.ast_type
+
+    if op == AstType.LOGAND:
+        return bool(left) and bool(right)
+    if op == AstType.LOGOR:
+        return bool(left) or bool(right)
+
+    left_type, right_type = ast.a.data_type, ast.b.data_type
+
+    if op in (AstType.BINLSHFT, AstType.BINRSHFT):
+        result_type = ast.data_type
+        left = _convert(left, result_type)
+        bits, signed = _INTEGER_INFO[type(result_type)]
+
+        if not 0 <= right < bits:
+            _type_error(p, ast, f"shift count must be from 0 to {bits - 1}")
+        if signed and left < 0:
+            if op == AstType.BINLSHFT:
+                _type_error(p, ast, "cannot shift a negative value left")
+            return None  # right shift of a negative value depends on the target
+
+        shifted = left << right if op == AstType.BINLSHFT else left >> right
+        return _fit(p, ast, shifted, result_type)
+
+    # Bool is only compared with Bool; other operands are numbers.
+    if not isinstance(left_type, Bool):
+        common = _common_type(left_type, right_type)
+        left, right = _convert(left, common), _convert(right, common)
+
+    if op in _RELATIONS:
+        return _RELATIONS[op](left, right)
+
+    if op in (AstType.BINDIV, AstType.BINMOD):
+        if right == 0:
+            if _is_integer(ast.data_type):
+                _type_error(p, ast, "division by zero")
+            return None
+
+        if not _is_integer(ast.data_type):
+            return left / right
+
+        quotient = _truncated_quotient(left, right)
+        # `MIN % -1` is also invalid in C, because `MIN / -1` overflows.
+        _fit(p, ast, quotient, ast.data_type)
+        result = quotient if op == AstType.BINDIV else left - right * quotient
+    else:
+        result = _ARITHMETIC[op](left, right)
+
+    return _fit(p, ast, result, ast.data_type)
+
+
+def _fold_binary(p: Parser, ast: Ast) -> Ast:
+    """Replace a binary operation on two constants with its value.
+
+    The node is changed in place, so its position and list links are kept.
+    """
+    left = _constant_value(p, ast.a)
+    right = _constant_value(p, ast.b)
+    if left is None or right is None:
+        return ast
+
+    result = _evaluate(p, ast, left, right)
+    if result is None:
+        return ast
+
+    if isinstance(ast.data_type, Bool):
+        ast.ast_type = AstType.BOOL
+        ast.value = "true" if result else "false"
+    elif _is_integer(ast.data_type):
+        ast.ast_type = AstType.INT
+        ast.value = result
+    else:
+        # C has no literal for infinity or NaN.
+        if not math.isfinite(result):
+            return ast
+        ast.ast_type = AstType.NUM
+        ast.value = result
+
+    ast.a = ast.b = None
+    ast.folded = True  # cgen spells the C type of folded integers
+    return ast
+
+
+# ---------------------------------------------------------------------------
 # Struct and union literals
 # ---------------------------------------------------------------------------
 
@@ -759,6 +942,7 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
         ast.a = visit(ast.a)
         ast.b = visit(ast.b)
         ast.data_type = _binary_type(p, ast)
+        return _fold_binary(p, ast)
 
     elif is_binary_assignment(ast_type):
         ast.a = visit(ast.a)
@@ -916,6 +1100,9 @@ def _visit_for_clause(
 
 
 def _visit_return(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+    if t.return_type is None:
+        _type_error(p, ast, "'return' is only allowed inside a function")
+
     if isinstance(t.return_type, Void):
         if ast.a is not None:
             _type_error(p, ast, "a void function cannot return a value")
@@ -1438,6 +1625,53 @@ def _transform_variable_declaration(
 
 
 # ---------------------------------------------------------------------------
+# Top-level statements
+# ---------------------------------------------------------------------------
+
+# cgen runs these inside `<module>_initializer()`.
+_TOP_LEVEL_STATEMENTS = (
+    AstType.EXPRESSION_STATEMENT,
+    AstType.EMPTY_STATEMENT,
+    AstType.BLOCK_STATEMENT,
+    AstType.IF_STATEMENT,
+    AstType.SWITCH_STATEMENT,
+    AstType.FOR_STATEMENT,
+    AstType.WHILE_STATEMENT,
+    AstType.DO_WHILE_STATEMENT,
+    AstType.CONTINUE_STATEMENT,
+    AstType.BREAK_STATEMENT,
+    AstType.RETURN_STATEMENT,
+)
+
+
+def _transform_top_level_statement(
+    p: Parser, t: Transformer, s: Scope, ast: Ast
+) -> Ast:
+    # Forget the last function body: there is no function or loop here.
+    t.return_type, t.loop_depth = None, 0
+    return Transformer.statement_visitor(p, t, s, ast)
+
+
+def _check_reserved_global_names(p: Parser, declarations: list[Ast]) -> None:
+    """`initializer` would clash with the generated `<module>_initializer`."""
+    for node in declarations:
+        if node.ast_type in _VARIABLE_DECLARATIONS:
+            names = [item.a for item in _iter_nodes(node.a)]
+        elif node.ast_type in (
+            AstType.STRUCT_DECLARATION,
+            AstType.UNION_DECLARATION,
+            AstType.FN_DECLARATION,
+        ):
+            names = [node.a]
+        else:
+            names = []
+
+        for name in names:
+            if name.value == "initializer":
+                _type_error(p, name, "'initializer' is reserved by the compiler")
+
+
+# ---------------------------------------------------------------------------
 # Program and dispatch
 # ---------------------------------------------------------------------------
 
@@ -1448,6 +1682,7 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
 
     scope = Scope(ScopeType.GLOBAL)
     declarations = list(_iter_nodes(ast.a))
+    _check_reserved_global_names(p, declarations)
 
     # Pass 1: register all struct and union types.
     for node in declarations:
@@ -1481,6 +1716,8 @@ def _visit(p: Parser, t: Transformer, s: Scope | None, ast: Ast) -> Ast:
         return _transform_function_declaration(p, t, s, ast)
     elif ast.ast_type in _VARIABLE_DECLARATIONS:
         return _transform_variable_declaration(p, t, s, ast)
+    elif ast.ast_type in _TOP_LEVEL_STATEMENTS:
+        return _transform_top_level_statement(p, t, s, ast)
 
     raise_compile_error(p.source_file, "unsupported AST type", ast.position)
 
