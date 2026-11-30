@@ -11,8 +11,6 @@ Assumed node layout (matching how transformer.py reads parser nodes):
 
 from __future__ import annotations
 
-import re
-
 from compiler.ast import (
     Ast,
     AstType,
@@ -22,8 +20,18 @@ from compiler.ast import (
 )
 from compiler.error import raise_compile_error
 from compiler.parser import Parser
-from compiler.typetag import PointerType, StructType, UnionType, Void
-from compiler.transformer import _get_module_name, transform
+from compiler.typetag import (
+    ArrayType,
+    Char,
+    FunctionType,
+    PointerType,
+    Str,
+    StructType,
+    TypeTag,
+    UnionType,
+    Void,
+)
+from compiler.transformer import _decode_string, _get_module_name, transform
 
 _INDENT = "    "
 
@@ -51,18 +59,9 @@ _POSTFIX_OPERATORS = {
     AstType.POSTDEC: "--",
 }
 
-_STRING_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
-
-# Escape sequences of the source language (`\u` and `\U` are handled apart).
-_SOURCE_ESCAPES = {
-    "n": "\n",
-    "t": "\t",
-    "r": "\r",
-    "0": "\0",
-    "\\": "\\",
-    "'": "'",
-    '"': '"',
-}
+_COMMON_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_STRING_ESCAPES = {**_COMMON_ESCAPES, '"': '\\"'}
+_CHAR_ESCAPES = {**_COMMON_ESCAPES, "'": "\\'"}
 
 # Statements that may appear at the top level. C only allows them in a function.
 _TOP_LEVEL_STATEMENTS = (
@@ -164,7 +163,7 @@ def _constant_expression(p: Parser, node: Ast) -> str:
         return "NULL"
 
     if node.ast_type == AstType.STR:
-        return _string_literal(node.value)
+        return _text_literal(node)
 
     if node.ast_type == AstType.BOOL:
         return str(node.value).lower()
@@ -172,9 +171,16 @@ def _constant_expression(p: Parser, node: Ast) -> str:
     if node.ast_type == AstType.STRUCT_LITERAL:
         return _literal_fields(p, node, _constant_expression)
 
+    if node.ast_type == AstType.ARRAY:
+        return _array_items(p, node, _constant_expression)
+
     if node.ast_type == AstType.PARENTHESIZED:
         # Braces cannot be wrapped in parentheses.
-        if node.a.ast_type in (AstType.STRUCT_LITERAL, AstType.PARENTHESIZED):
+        if node.a.ast_type in (
+            AstType.STRUCT_LITERAL,
+            AstType.ARRAY,
+            AstType.PARENTHESIZED,
+        ):
             return _constant_expression(p, node.a)
         return f"({_constant_expression(p, node.a)})"
 
@@ -194,10 +200,41 @@ def _constant_expression(p: Parser, node: Ast) -> str:
 
 
 def _const_type(data_type) -> str:
-    # For a pointer, the variable itself is what must be constant.
-    if isinstance(data_type, PointerType):
+    # For a pointer or `str`, the variable itself is what must be constant.
+    if isinstance(data_type, (PointerType, Str)):
         return f"{data_type.C()} const"
     return f"const {data_type.C()}"
+
+
+def _default_value(data_type: TypeTag) -> str | None:
+    """Return the initial value of a type that holds arrays, or None.
+
+    Zero-filling is not enough for these: each array needs its `capacity`.
+    A union is left zeroed, because its members share storage.
+    """
+    if isinstance(data_type, ArrayType):
+        element = _default_value(data_type.element_type)
+        elements = [] if element is None else [element] * data_type.length
+        return _array_braces(data_type, elements, 0)
+
+    if isinstance(data_type, StructType):
+        fields = [
+            f".{field.name} = {value}"
+            for field in data_type.fields
+            if not isinstance(field, FunctionType)
+            and (value := _default_value(field.type_tag)) is not None
+        ]
+        return f"{{{', '.join(fields)}}}" if fields else None
+
+    return None
+
+
+def _array_braces(array_type: ArrayType, elements: list[str], index: int) -> str:
+    """Generate the braces of an array: `elements`, `capacity` and `index`."""
+    fields = [f".capacity = {array_type.length}", f".index = {index}"]
+    if elements:
+        fields.insert(0, f".elements = {{{', '.join(elements)}}}")
+    return f"{{{', '.join(fields)}}}"
 
 
 def _variables(
@@ -217,9 +254,11 @@ def _variables(
         value = ""
         if initializer.c is not None:
             value = f" = {value_generator(p, initializer.c)}"
-        elif zero_fill and isinstance(data_type, (StructType, UnionType)):
+        elif zero_fill and isinstance(
+            data_type, (StructType, UnionType, ArrayType)
+        ):
             # A garbage `dynamic` flag would make `free` crash.
-            value = " = {0}"
+            value = f" = {_default_value(data_type) or '{0}'}"
 
         lines.append(f"{c_type} {name}{value};")
 
@@ -259,6 +298,9 @@ def _is_c_constant(node: Ast) -> bool:
     if ast_type == AstType.STRUCT_LITERAL:
         return all(_is_c_constant(field.b) for field in _iter_nodes(node.b))
 
+    if ast_type == AstType.ARRAY:
+        return all(_is_c_constant(item) for item in _iter_nodes(node.a))
+
     return False
 
 
@@ -279,11 +321,15 @@ def _global_declarations(
         if node.ast_type == AstType.CONST_DECLARATION and not deferred:
             c_type = _const_type(data_type)
 
-        value = ""
         if deferred:
             runtime.append(f"{name} = {_expression(p, initializer.c, True)};")
-        elif initializer.c is not None:
+
+        if initializer.c is not None and not deferred:
             value = f" = {_constant_expression(p, initializer.c)}"
+        else:
+            # Arrays are valid even before the initializer assigns them.
+            default = _default_value(data_type)
+            value = "" if default is None else f" = {default}"
 
         lines.append(f"{c_type} {name}{value};")
 
@@ -310,30 +356,22 @@ def _module_init(name: str, statements: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _decode_string(token: str) -> str:
-    """Return the text of a string token, which includes its quotes.
-
-    The parser has already validated the escape sequences.
-    """
-
-    def decode(match: re.Match) -> str:
-        body = match.group(1)
-        if body[0] in "uU":
-            return chr(int(body[1:], 16))
-        return _SOURCE_ESCAPES[body]
-
-    return re.sub(r"\\(u.{4}|U.{8}|.)", decode, token[1:-1])
+def _escape(char: str, escapes: dict[str, str]) -> str:
+    if char in escapes:
+        return escapes[char]
+    if ord(char) < 32 or ord(char) == 127:
+        return f"\\{ord(char):03o}"
+    return char
 
 
-def _string_literal(token: str) -> str:
-    """Convert a string token to a C string literal."""
-    value = _decode_string(token)
-    escaped = "".join(
-        _STRING_ESCAPES.get(char)
-        or (f"\\{ord(char):03o}" if ord(char) < 32 or ord(char) == 127 else char)
-        for char in value
-    )
-    return f'"{escaped}"'
+def _text_literal(node: Ast) -> str:
+    """Convert a string token to a C string or character literal."""
+    value = _decode_string(node.value)
+
+    if isinstance(node.data_type, Char):
+        return f"'{_escape(value, _CHAR_ESCAPES)}'"
+
+    return f'"{"".join(_escape(char, _STRING_ESCAPES) for char in value)}"'
 
 
 def _call(p: Parser, node: Ast) -> str:
@@ -348,8 +386,39 @@ def _literal_fields(p: Parser, node: Ast, value_generator) -> str:
         f".{_name(p, field.a, field.position)} = {value_generator(p, field.b)}"
         for field in _iter_nodes(node.b)
     ]
+
+    if isinstance(node.data_type, StructType):
+        given = {field.a.value for field in _iter_nodes(node.b)}
+        fields.extend(
+            f".{field.name} = {value}"
+            for field in node.data_type.fields
+            if not isinstance(field, FunctionType)
+            and field.name not in given
+            and (value := _default_value(field.type_tag)) is not None
+        )
+
     # Unnamed members are zeroed, including `dynamic`. C11 rejects `{}`.
     return f"{{{', '.join(fields) or '0'}}}"
+
+
+def _array_items(p: Parser, node: Ast, value_generator) -> str:
+    """Generate the braces of an array literal."""
+    if not isinstance(node.data_type, ArrayType):
+        raise_compile_error(
+            p.source_file,
+            "an array literal needs a known array type, such as a declaration",
+            node.position,
+        )
+    array_type = node.data_type
+    elements = [value_generator(p, item) for item in _iter_nodes(node.a)]
+    count = len(elements)
+
+    # Missing elements are zero, but nested arrays still need their `capacity`.
+    default = _default_value(array_type.element_type)
+    if default is not None:
+        elements.extend([default] * (array_type.length - count))
+
+    return _array_braces(array_type, elements, count)
 
 
 def _compound_literal(p: Parser, node: Ast) -> str:
@@ -389,7 +458,7 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         return _number_literal(node.value)
 
     if ast_type == AstType.STR:
-        return _string_literal(node.value)
+        return _text_literal(node)
 
     if ast_type == AstType.BOOL:
         return str(node.value).lower()
@@ -399,6 +468,10 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
 
     if ast_type == AstType.STRUCT_LITERAL:
         return f"{node.data_type.C()}__create({_compound_literal(p, node)})"
+
+    if ast_type == AstType.ARRAY:
+        items = _array_items(p, node, _expression_value)
+        return f"({node.data_type.C()}){items}"
 
     if ast_type == AstType.NEW:
         # `__new` makes its own copy, so `__create` is not needed here.
@@ -428,7 +501,10 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         return f"{_base_expression(p, node.a)}{operator}{field}"
 
     if ast_type == AstType.INDEX:
-        return f"{_base_expression(p, node.a)}[{_expression(p, node.b, True)}]"
+        base = _base_expression(p, node.a)
+        if isinstance(node.a.data_type, ArrayType):
+            base = f"{base}.elements"
+        return f"{base}[{_expression(p, node.b, True)}]"
 
     if ast_type == AstType.CALL:
         return _call(p, node)
@@ -487,6 +563,41 @@ def _for_statement(p: Parser, node: Ast) -> list[str]:
     return ["{", *_indent([*init, *loop]), "}"]
 
 
+def _case_block(p: Parser, labels: list[str], head: Ast | None) -> list[str]:
+    """Generate one case. It ends with `break`, so nothing falls through."""
+    statements = list(_iter_nodes(head))
+    body = [line for item in statements for line in _statement(p, item)]
+
+    jumps = (
+        AstType.BREAK_STATEMENT,
+        AstType.CONTINUE_STATEMENT,
+        AstType.RETURN_STATEMENT,
+    )
+    if not statements or statements[-1].ast_type not in jumps:
+        body.append("break;")
+
+    # Braces give each case its own scope, so it may declare variables.
+    *first, last = labels
+    return [*first, f"{last} {{", *_indent(body), "}"]
+
+
+def _switch_statement(p: Parser, node: Ast) -> list[str]:
+    lines: list[str] = []
+
+    for case in _iter_nodes(node.b):
+        labels = [
+            f"case {_constant_expression(p, value)}:"
+            for value in _iter_nodes(case.a)
+        ]
+        lines.extend(_case_block(p, labels, case.b))
+
+    if node.c is not None:
+        lines.extend(_case_block(p, ["default:"], node.c))
+
+    head = f"switch ({_expression(p, node.a, True)}) {{"
+    return [head, *_indent(lines), "}"]
+
+
 def _expression_value(p: Parser, node: Ast) -> str:
     return _expression(p, node, True)
 
@@ -511,6 +622,9 @@ def _statement(p: Parser, node: Ast) -> list[str]:
 
     if ast_type == AstType.IF_STATEMENT:
         return _if_statement(p, node)
+
+    if ast_type == AstType.SWITCH_STATEMENT:
+        return _switch_statement(p, node)
 
     if ast_type == AstType.WHILE_STATEMENT:
         head = f"while ({_expression(p, node.a, True)}) {{"
@@ -617,6 +731,52 @@ def _type_definition(
     return "\n".join([f"struct {name} {{", *fields, "};"])
 
 
+def _array_definition(array_type: ArrayType) -> str:
+    element = array_type.element_type.C()
+    return (
+        f"struct {array_type.C()} {{\n"
+        f"{_INDENT}{element} elements[{array_type.length}];\n"
+        f"{_INDENT}size_t capacity;\n"
+        f"{_INDENT}size_t index;\n"
+        "};"
+    )
+
+
+def _value_types(node: Ast) -> list[TypeTag]:
+    """Return the field types that a struct or union holds by value."""
+    return [
+        member.b.data_type
+        for member in _iter_nodes(node.b)
+        if member.ast_type != AstType.FN_DECLARATION
+    ]
+
+
+def _order_definitions(
+    definitions: dict[str, tuple[str, list[TypeTag]]]
+) -> list[str]:
+    """Order type definitions so each comes after the types it holds.
+
+    `definitions` maps a C name to (C code, types held by value). A pointer only
+    needs the typedef, so it adds no dependency.
+    """
+    ordered: list[str] = []
+    done: set[str] = set()
+
+    def add(name: str) -> None:
+        if name in done or name not in definitions:
+            return
+        done.add(name)
+        code, held = definitions[name]
+        for data_type in held:
+            add(data_type.C())
+        ordered.append(code)
+
+    for name in definitions:
+        add(name)
+
+    return ordered
+
+
 def _c_main(main_function: Ast, init_name: str | None) -> str:
     """Generate the C entry point, which calls the module's `main`."""
     call = f"{main_function.a.value}()"
@@ -644,7 +804,7 @@ def _wrap_module(module_name: str, body: str) -> str:
 def generate_program(p: Parser, program: Ast) -> str:
     """Generate C source from an already transformed program."""
     typedefs: list[str] = []
-    definitions: list[str] = []
+    definitions: dict[str, tuple[str, list[TypeTag]]] = {}
     variables: list[str] = []
     runtime: list[str] = []  # code for the initializer, in source order
     functions: list[Ast] = []
@@ -674,7 +834,13 @@ def generate_program(p: Parser, program: Ast) -> str:
 
         name = _name(p, node.a, node.position)
         typedefs.append(f"typedef struct {name} {name};")
-        definitions.append(_type_definition(p, keyword, node, name, functions))
+        code = _type_definition(p, keyword, node, name, functions)
+        definitions[name] = (code, _value_types(node))
+
+    for array_type in program.array_types:
+        name = array_type.C()
+        typedefs.append(f"typedef struct {name} {name};")
+        definitions[name] = (_array_definition(array_type), [array_type.element_type])
 
     module_name = _get_module_name(p)
     init_name = f"{module_name}_initializer"
@@ -695,11 +861,11 @@ def generate_program(p: Parser, program: Ast) -> str:
 
     # Prototypes may name types that are only typedef'd so far, even by value.
     sections = [
-        "#include <stdbool.h>\n#include <stdint.h>\n"
+        "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
         "#include <stdio.h>\n#include <stdlib.h>",
         "\n".join(typedefs),
         "\n".join(prototypes),
-        "\n\n".join(definitions),
+        "\n\n".join(_order_definitions(definitions)),
         "\n".join(variables),
         "\n\n".join(definitions_of_functions),
     ]

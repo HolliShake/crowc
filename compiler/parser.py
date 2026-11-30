@@ -424,7 +424,9 @@ _OPERATOR_AST_TYPES: dict[str, AstType] = {
 _UNARY_AST_TYPES: dict[str, AstType] = {
     "!": AstType.UNARYNOT,
     "+": AstType.UNARYPLUS,
+    "++": AstType.UNARYPLUS2,
     "-": AstType.UNARYMINUS,
+    "--": AstType.UNARYMINUS2,
 }
 
 _UNARY_OPERATORS = tuple(_UNARY_AST_TYPES)

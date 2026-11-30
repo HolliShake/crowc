@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import operator
+import re
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -37,6 +38,8 @@ from compiler.typetag import (
     U16,
     U32,
     U64,
+    ArrayType,
+    Char,
     FunctionType,
     PointerType,
     StructType,
@@ -52,6 +55,26 @@ _SIGNED_INT_TYPES: dict[str, TypeTag] = {
     "i16": I16(),
     "i32": I32(),
     "i64": I64(),
+}
+
+# These share their AstType with the literals, but here the node is a type.
+_NAMED_TYPES: dict[AstType, type[TypeTag]] = {
+    AstType.BOOL: Bool,
+    AstType.STR: Str,
+    AstType.CHAR: Char,
+    AstType.FLOAT: F32,
+    AstType.DOUBLE: F64,
+}
+
+# Escape sequences of the source language (`\u` and `\U` are handled apart).
+_SOURCE_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "0": "\0",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
 }
 
 _UNSIGNED_INT_TYPES: dict[str, TypeTag] = {
@@ -77,6 +100,9 @@ class Transformer:
         # State of the function body being transformed.
         self.return_type: TypeTag | None = None
         self.loop_depth: int = 0
+        self.switch_depth: int = 0
+        # Every array type used, by C name. Element types come first.
+        self.array_types: dict[str, ArrayType] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -165,9 +191,16 @@ def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
     data_type = None
 
     if ast.ast_type == AstType.POINTER_TYPE:
-        data_type = _get_datatype(p, t, s, ast.a)
+        # `void` is only a type of its own behind a pointer.
+        if ast.a.ast_type == AstType.VOID:
+            data_type = Void()
+        else:
+            data_type = _get_datatype(p, t, s, ast.a)
         for _ in range(ast.value):  # value is the pointer depth
             data_type = PointerType(data_type)
+
+    elif ast.ast_type == AstType.ARRAY_TYPE:
+        data_type = _get_array_type(p, t, s, ast)
 
     elif ast.ast_type == AstType.IDN:
         # Search parent scopes too: types are declared outside struct/union scopes.
@@ -192,15 +225,31 @@ def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
         data_type = _SIGNED_INT_TYPES.get(ast.value)
     elif ast.ast_type == AstType.UNSIGNED_INT:
         data_type = _UNSIGNED_INT_TYPES.get(ast.value)
-    elif ast.ast_type == AstType.FLOAT:
-        data_type = F32()
-    elif ast.ast_type == AstType.DOUBLE:
-        data_type = F64()
+    elif ast.ast_type in _NAMED_TYPES:
+        data_type = _NAMED_TYPES[ast.ast_type]()
 
     if data_type is None:
         raise_compile_error(p.source_file, "unsupported data type", ast.position)
 
     return data_type
+
+
+def _get_array_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> ArrayType:
+    """Resolve `[size]element`. The size must be a constant above zero."""
+    size = Transformer.expression_visitor(p, t, s, ast.a)
+    length = _constant_value(p, size)
+
+    if not _is_integer(size.data_type) or length is None or length <= 0:
+        _type_error(
+            p, size, "array size must be a constant integer greater than zero"
+        )
+
+    element_type = _get_datatype(p, t, s, ast.b)
+    ast.b.data_type = element_type
+
+    array_type = ArrayType(element_type, length)
+    t.array_types.setdefault(array_type.C(), array_type)
+    return array_type
 
 
 def _get_return_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
@@ -310,6 +359,13 @@ def _integer_literal_type(p: Parser, ast: Ast) -> TypeTag:
     _type_error(p, ast, f"integer '{ast.value}' is too large")
 
 
+def _is_steppable_pointer(data_type: TypeTag) -> bool:
+    """Return True for pointers that allow arithmetic. `*void` does not."""
+    return isinstance(data_type, PointerType) and not isinstance(
+        data_type.element_type, Void
+    )
+
+
 def _unary_type(p: Parser, ast: Ast) -> TypeTag:
     operand = ast.a.data_type
 
@@ -322,7 +378,7 @@ def _unary_type(p: Parser, ast: Ast) -> TypeTag:
         return _promote(operand)
 
     # Prefix and postfix `++` / `--` keep the operand type.
-    _require(p, ast, _is_number(operand) or isinstance(operand, PointerType))
+    _require(p, ast, _is_number(operand) or _is_steppable_pointer(operand))
     return operand
 
 
@@ -336,24 +392,26 @@ def _binary_type(p: Parser, ast: Ast) -> TypeTag:
         _require(p, ast, _is_scalar(left) and _is_scalar(right))
         return Bool()
 
+    chars = isinstance(left, Char) and isinstance(right, Char)
+
     if op in (AstType.BINEQ, AstType.BINNEQ):
         bools = isinstance(left, Bool) and isinstance(right, Bool)
-        _require(p, ast, numbers or pointers or bools)
+        _require(p, ast, numbers or pointers or bools or chars)
         return Bool()
 
     if op in _COMPARISONS:
-        _require(p, ast, numbers or pointers)
+        _require(p, ast, numbers or pointers or chars)
         return Bool()
 
     # Pointer arithmetic
     if op in (AstType.BINADD, AstType.BINSUB):
-        if isinstance(left, PointerType) and _is_integer(right):
+        if _is_steppable_pointer(left) and _is_integer(right):
             return left
         if op == AstType.BINADD and _is_integer(left):
-            if isinstance(right, PointerType):
+            if _is_steppable_pointer(right):
                 return right
         if op == AstType.BINSUB and pointers:
-            _require(p, ast, left.C() == right.C())
+            _require(p, ast, _is_steppable_pointer(left) and left.C() == right.C())
             return I64()
 
     if op in _INTEGER_ONLY:
@@ -416,25 +474,81 @@ def _member_type(p: Parser, ast: Ast) -> TypeTag:
 
 def _index_type(p: Parser, ast: Ast) -> TypeTag:
     container = ast.a.data_type
-    _require(p, ast, container.element_type is not None)
-    _require(p, ast, _is_integer(ast.b.data_type))
+    if not _is_integer(ast.b.data_type):
+        _type_error(p, ast.b, "an index must be an integer")
+
+    if isinstance(container, Str):
+        return Char()
+
+    if isinstance(container, ArrayType):
+        index = _constant_value(p, ast.b)
+        if index is not None and not 0 <= index < container.length:
+            _type_error(
+                p, ast.b, f"index {index} is out of range for '{container.name}'"
+            )
+    elif not _is_steppable_pointer(container):
+        _type_error(p, ast, f"cannot index '{container.name}'")
+
     return container.element_type
 
 
-def _array_type(p: Parser, ast: Ast) -> TypeTag:
-    item_types = [item.data_type for item in _iter_nodes(ast.a)]
-    element_type = item_types[0] if item_types else Void()
+def _array_literal_type() -> TypeTag:
+    """The type of `[...]` until a destination gives it a real one.
 
-    for item_type in item_types[1:]:
-        if _is_number(element_type) and _is_number(item_type):
-            element_type = _common_type(element_type, item_type)
-        elif element_type.C() != item_type.C():
-            _type_error(p, ast, "array items must have compatible types")
+    cgen rejects an array literal that never gets a destination.
+    """
+    return TypeTag("array literal", "<array literal>")
 
-    # typetag.py has no ArrayType class, so build the tag from the base class.
-    array_type = TypeTag("array", f"{element_type.C()}[]")
-    array_type.element_type = element_type
-    return array_type
+
+# ---------------------------------------------------------------------------
+# Character literals
+# ---------------------------------------------------------------------------
+
+
+def _decode_string(token: str) -> str:
+    """Return the text of a string token, which includes its quotes.
+
+    The parser has already validated the escape sequences.
+    """
+
+    def decode(match: re.Match) -> str:
+        body = match.group(1)
+        if body[0] in "uU":
+            return chr(int(body[1:], 16))
+        return _SOURCE_ESCAPES[body]
+
+    return re.sub(r"\\(u.{4}|U.{8}|.)", decode, token[1:-1])
+
+
+def _is_char_literal(node: Ast) -> bool:
+    """Return True for one ASCII character in single quotes, such as `'a'`.
+
+    The lexer reads both kinds of quotes as strings, so the destination decides.
+    """
+    while node.ast_type == AstType.PARENTHESIZED:
+        node = node.a
+
+    if node.ast_type != AstType.STR or not node.value.startswith("'"):
+        return False
+
+    text = _decode_string(node.value)
+    return len(text) == 1 and text.isascii()
+
+
+def _char_value(node: Ast) -> str | None:
+    """Return the character of a constant `char` operand, or None."""
+    while node.ast_type == AstType.PARENTHESIZED:
+        node = node.a
+    if node.ast_type == AstType.STR and isinstance(node.data_type, Char):
+        return _decode_string(node.value)
+    return None
+
+
+def _adapt_char_operands(p: Parser, ast: Ast) -> None:
+    """In `c == 'a'`, give the literal the type `char`."""
+    for operand, other in ((ast.a, ast.b), (ast.b, ast.a)):
+        if isinstance(other.data_type, Char):
+            _adapt_literal(p, other.data_type, operand)
 
 
 # ---------------------------------------------------------------------------
@@ -729,6 +843,16 @@ def _visit_method_call(
 # ---------------------------------------------------------------------------
 
 
+def _check_array_items(p: Parser, dst: ArrayType, ast: Ast) -> None:
+    """Check `[a, b, ...]` against an array type. Missing items become zero."""
+    items = list(_iter_nodes(ast.a))
+    if len(items) > dst.length:
+        _type_error(p, ast, f"too many items for '{dst.name}': got {len(items)}")
+
+    for item in items:
+        _check_store(p, dst.element_type, item)
+
+
 def _adapt_literal(
     p: Parser, dst: TypeTag, ast: Ast, negative: bool = False
 ) -> bool:
@@ -744,6 +868,13 @@ def _adapt_literal(
         if ast.ast_type == AstType.UNARYMINUS:
             negative = not negative
         adapted = _adapt_literal(p, dst, ast.a, negative)
+
+    elif ast.ast_type == AstType.ARRAY and isinstance(dst, ArrayType):
+        _check_array_items(p, dst, ast)
+        adapted = True
+
+    elif ast.ast_type == AstType.STR and isinstance(dst, Char):
+        adapted = _is_char_literal(ast)
 
     elif ast.ast_type == AstType.INT and _is_integer(dst):
         bits, signed = _INTEGER_INFO[type(dst)]
@@ -864,7 +995,14 @@ def _is_assignable(node: Ast) -> bool:
         # Through a pointer, a constant pointer does not make the field constant.
         return isinstance(node.a.data_type, PointerType) or _is_assignable(node.a)
 
-    return node.ast_type == AstType.INDEX
+    if node.ast_type == AstType.INDEX:
+        container = node.a.data_type
+        if isinstance(container, ArrayType):
+            return _is_assignable(node.a)  # items are part of the array
+        # Text is read-only; a pointer's target may be changed.
+        return isinstance(container, PointerType)
+
+    return False
 
 
 def _require_assignable(p: Parser, node: Ast) -> None:
@@ -876,7 +1014,7 @@ def _check_compound_assignment(p: Parser, ast: Ast) -> None:
     left, right = ast.a.data_type, ast.b.data_type
 
     if ast.ast_type in (AstType.ASSADD, AstType.ASSSUB):
-        if isinstance(left, PointerType) and _is_integer(right):
+        if _is_steppable_pointer(left) and _is_integer(right):
             return
 
     integer_only = ast.ast_type in (
@@ -941,6 +1079,7 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     elif is_binary_expression(ast_type):
         ast.a = visit(ast.a)
         ast.b = visit(ast.b)
+        _adapt_char_operands(p, ast)
         ast.data_type = _binary_type(p, ast)
         return _fold_binary(p, ast)
 
@@ -981,7 +1120,7 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
     elif ast_type == AstType.ARRAY:
         ast.a = _visit_expression_list(p, t, s, ast.a)
-        ast.data_type = _array_type(p, ast)
+        ast.data_type = _array_literal_type()
 
     else:
         raise_compile_error(p.source_file, "unsupported expression", ast.position)
@@ -1013,6 +1152,10 @@ def _declare_local(
     # Such a name could hide a global in the generated C.
     if name.startswith(f"{_get_module_name(p)}_"):
         _type_error(p, name_node, f"'{name}' cannot start with the module name")
+
+    # Such a name could hide a generated array type.
+    if name.startswith("Array_"):
+        _type_error(p, name_node, f"'{name}': 'Array_' is reserved by the compiler")
 
     if s.exists(name, recurse=False):
         _type_error(p, name_node, f"'{name}' already exists in scope")
@@ -1112,6 +1255,64 @@ def _visit_return(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
         ast.a = _visit_value(p, t, s, t.return_type, ast.a)
 
 
+def _visit_case_value(
+    p: Parser, t: Transformer, s: Scope, switch_type: TypeTag, value: Ast
+) -> tuple[Ast, int | str]:
+    """Check one `case` value. Return its node and the constant it stands for."""
+    value = Transformer.expression_visitor(p, t, s, value)
+
+    if isinstance(switch_type, Char):
+        _adapt_literal(p, switch_type, value)
+        constant = _char_value(value)
+        if constant is None:
+            _type_error(p, value, "a case value must be a character literal")
+        return value, constant
+
+    constant = _constant_value(p, value)
+    if constant is None or not _is_integer(value.data_type):
+        _type_error(p, value, "a case value must be a constant integer")
+
+    low, high = _integer_range(switch_type)
+    if not low <= constant <= high:
+        _type_error(
+            p, value, f"case value {constant} does not fit in '{switch_type.name}'"
+        )
+    return value, constant
+
+
+def _visit_case_body(p: Parser, t: Transformer, s: Scope, head: Ast | None) -> None:
+    """Each case has a scope of its own. `break` leaves the switch."""
+    scope = Scope(ScopeType.BLOCK, s)
+    t.switch_depth += 1
+    for statement in _iter_nodes(head):
+        Transformer.statement_visitor(p, t, scope, statement)
+    t.switch_depth -= 1
+
+
+def _visit_switch(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    switch_type = ast.a.data_type
+
+    if not _is_integer(switch_type) and not isinstance(switch_type, Char):
+        _type_error(p, ast.a, "'switch' needs an integer or a 'char'")
+
+    seen: set[int | str] = set()
+
+    for case in _iter_nodes(ast.b):
+        values = []
+        for node in _iter_nodes(case.a):
+            value, constant = _visit_case_value(p, t, s, switch_type, node)
+            if constant in seen:
+                _type_error(p, value, f"duplicate case value {constant!r}")
+            seen.add(constant)
+            values.append(value)
+
+        case.a = _link_nodes(values)
+        _visit_case_body(p, t, s, case.b)
+
+    _visit_case_body(p, t, s, ast.c)
+
+
 def _visit_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     """Check a statement. Nodes are updated in place, so lists stay linked."""
     ast_type = ast.ast_type
@@ -1159,9 +1360,16 @@ def _visit_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
         ast.c = _visit_for_clause(p, t, for_scope, ast.c)
         ast.d = _visit_loop_body(p, t, for_scope, ast.d)
 
-    elif ast_type in (AstType.BREAK_STATEMENT, AstType.CONTINUE_STATEMENT):
+    elif ast_type == AstType.SWITCH_STATEMENT:
+        _visit_switch(p, t, s, ast)
+
+    elif ast_type == AstType.BREAK_STATEMENT:
+        if t.loop_depth == 0 and t.switch_depth == 0:
+            _type_error(p, ast, "'break' needs a loop or a switch")
+
+    elif ast_type == AstType.CONTINUE_STATEMENT:
         if t.loop_depth == 0:
-            _type_error(p, ast, "'break' and 'continue' need a loop")
+            _type_error(p, ast, "'continue' needs a loop")
 
     elif ast_type != AstType.EMPTY_STATEMENT:
         _type_error(p, ast, "unsupported statement")
@@ -1170,6 +1378,29 @@ def _visit_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
 
 Transformer.statement_visitor = _visit_statement
+
+
+def _has_break(ast: Ast) -> bool:
+    """Return True if a `break` in `ast` leaves the surrounding switch."""
+    if ast.ast_type == AstType.BREAK_STATEMENT:
+        return True
+    if ast.ast_type == AstType.BLOCK_STATEMENT:
+        return any(_has_break(node) for node in _iter_nodes(ast.a))
+    if ast.ast_type == AstType.IF_STATEMENT:
+        return _has_break(ast.b) or (ast.c is not None and _has_break(ast.c))
+    # A `break` inside a nested loop or switch belongs to that statement.
+    return False
+
+
+def _switch_always_returns(ast: Ast) -> bool:
+    """Every case and a non-empty `default` must return without `break`."""
+    bodies = [case.b for case in _iter_nodes(ast.b)] + [ast.c]
+
+    return all(
+        any(_always_returns(node) for node in _iter_nodes(body))
+        and not any(_has_break(node) for node in _iter_nodes(body))
+        for body in bodies
+    )
 
 
 def _always_returns(ast: Ast) -> bool:
@@ -1184,6 +1415,8 @@ def _always_returns(ast: Ast) -> bool:
             and _always_returns(ast.b)
             and _always_returns(ast.c)
         )
+    if ast.ast_type == AstType.SWITCH_STATEMENT:
+        return _switch_always_returns(ast)
     return False
 
 
@@ -1210,7 +1443,8 @@ def _transform_body(
     for param, param_type in zip(params, param_types):
         _declare_local(p, scope, param.a, param_type.type_tag, False)
 
-    t.return_type, t.loop_depth = function_type.return_type, 0
+    t.return_type = function_type.return_type
+    t.loop_depth = t.switch_depth = 0
 
     for statement in _iter_nodes(node.d):
         Transformer.statement_visitor(p, t, scope, statement)
@@ -1448,7 +1682,9 @@ def _transform_struct_declaration(
             ):
                 param.c = _visit_value(p, t, s, param_type.type_tag, param.c)
             _transform_body(p, t, s, info, list(_iter_nodes(member.b)), member)
-            members.append(_transform_method(p, struct_name, info, member))
+            method = _transform_method(p, struct_name, info, member)
+            method.is_public = member.is_public
+            members.append(method)
         else:
             member.b.data_type = info.type_tag
             member.c = _visit_value(p, t, s, info.type_tag, member.c)
@@ -1648,7 +1884,8 @@ def _transform_top_level_statement(
     p: Parser, t: Transformer, s: Scope, ast: Ast
 ) -> Ast:
     # Forget the last function body: there is no function or loop here.
-    t.return_type, t.loop_depth = None, 0
+    t.return_type = None
+    t.loop_depth = t.switch_depth = 0
     return Transformer.statement_visitor(p, t, s, ast)
 
 
@@ -1700,6 +1937,30 @@ def _check_main_function(
 
 
 # ---------------------------------------------------------------------------
+# Modifiers and imports
+# ---------------------------------------------------------------------------
+
+
+def _unwrap_public(head: Ast | None) -> list[Ast]:
+    """Replace each `pub` wrapper with its declaration, marked `is_public`.
+
+    Visibility has no effect on the C output until imports are supported.
+    """
+    nodes = []
+    for node in list(_iter_nodes(head)):
+        is_public = node.ast_type == AstType.PUBLIC_MODIFIER
+        if is_public:
+            node = node.a
+        node.is_public = is_public
+        nodes.append(node)
+    return nodes
+
+
+def _reject_import(p: Parser, ast: Ast) -> None:
+    _type_error(p, ast, "'import' is not supported yet")
+
+
+# ---------------------------------------------------------------------------
 # Program and dispatch
 # ---------------------------------------------------------------------------
 
@@ -1707,9 +1968,21 @@ def _check_main_function(
 def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     # The module name is part of every generated name.
     _check_user_name(p, _get_module_name(p), ast.position)
+    if _get_module_name(p) == "Array":
+        _type_error(p, ast, "'Array' is reserved and cannot be a module name")
 
     scope = Scope(ScopeType.GLOBAL)
-    declarations = list(_iter_nodes(ast.a))
+
+    # Remove the `pub` wrappers first, so later passes only see declarations.
+    declarations = _unwrap_public(ast.a)
+    ast.a = _link_nodes(declarations)
+
+    for node in declarations:
+        if node.ast_type == AstType.IMPORT_DECLARATION:
+            _reject_import(p, node)
+        if node.ast_type in (AstType.STRUCT_DECLARATION, AstType.UNION_DECLARATION):
+            node.b = _link_nodes(_unwrap_public(node.b))
+
     _check_reserved_global_names(p, declarations)
 
     # Pass 1: register all struct and union types.
@@ -1727,8 +2000,14 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     _check_main_function(p, scope, ast, declarations)
 
     # Pass 2: transform, keeping the returned nodes.
-    transformed = [Transformer.visitor(p, t, scope, node) for node in declarations]
+    transformed = []
+    for node in declarations:
+        result = Transformer.visitor(p, t, scope, node)
+        result.is_public = node.is_public  # some results are new nodes
+        transformed.append(result)
+
     ast.a = _link_nodes(transformed)
+    ast.array_types = list(t.array_types.values())  # cgen defines them
 
     return ast
 
@@ -1748,6 +2027,8 @@ def _visit(p: Parser, t: Transformer, s: Scope | None, ast: Ast) -> Ast:
         return _transform_variable_declaration(p, t, s, ast)
     elif ast.ast_type in _TOP_LEVEL_STATEMENTS:
         return _transform_top_level_statement(p, t, s, ast)
+    elif ast.ast_type == AstType.IMPORT_DECLARATION:
+        _reject_import(p, ast)
 
     raise_compile_error(p.source_file, "unsupported AST type", ast.position)
 

@@ -9,6 +9,7 @@ constants for other targets, such as 32-bit ones.
 from __future__ import annotations
 
 POINTER_SIZE = 8
+SIZE_T_SIZE = 8
 BOOL_SIZE = 1
 
 
@@ -128,6 +129,12 @@ class Str(TypeTag):
 
     def __init__(self):
         super().__init__("str", "char*")
+
+class Char(TypeTag):
+    SIZE = 1
+
+    def __init__(self):
+        super().__init__("char", "char")
 
 class Void(TypeTag):
     def __init__(self):
@@ -255,6 +262,38 @@ class PointerType(TypeTag):
         self.element_type: TypeTag = element_type
 
 
+class ArrayType(TypeTag):
+    """A fixed-size array with value semantics, wrapped in a struct by cgen.
+
+    struct Array_<element>_<length> {
+        <element> elements[<length>];
+        size_t capacity;  // always <length>
+        size_t index;     // number of elements in use
+    };
+    """
+
+    def __init__(self, element_type: TypeTag, length: int):
+        # The size is part of the name because it changes the layout.
+        # `__` is reserved, so `__ptr` cannot clash with a user type.
+        element = element_type.C().replace("*", "__ptr")
+        super().__init__(
+            f"[{length}]{element_type.name}", f"Array_{element}_{length}"
+        )
+        self.element_type: TypeTag = element_type
+        self.length: int = length
+
+    def _layout(self) -> tuple[int, int]:
+        elements = (self.element_type.size() * self.length, self.element_type.align())
+        size_t = (SIZE_T_SIZE, SIZE_T_SIZE)
+        return _struct_layout([elements, size_t, size_t])  # capacity, index
+
+    def size(self) -> int:
+        return self._layout()[0]
+
+    def align(self) -> int:
+        return self._layout()[1]
+
+
 # ---------------------------------------------------------------------------
 # Compatibility
 # ---------------------------------------------------------------------------
@@ -287,8 +326,12 @@ def same_type(left: TypeTag, right: TypeTag) -> bool:
             )
         )
 
+    if isinstance(left, ArrayType):
+        return left.length == right.length and same_type(
+            left.element_type, right.element_type
+        )
+
     if left.element_type is not None or right.element_type is not None:
-        # Pointers, and the transformer's temporary array type.
         return (
             left.name == right.name
             and left.element_type is not None
