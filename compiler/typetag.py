@@ -1,12 +1,25 @@
+"""Type tags: C names, memory layout and assignment compatibility.
 
+Sizes and alignments are in bytes. They assume a typical 64-bit target:
+8-byte pointers, 1-byte `bool`, IEEE 754 `float` / `double`, and natural
+alignment. C leaves several of these to the implementation, so change the
+constants for other targets, such as 32-bit ones.
+"""
 
+from __future__ import annotations
+
+POINTER_SIZE = 8
+BOOL_SIZE = 1
 
 
 class TypeTag:
 
+    # Fixed layout of scalar types. None means the type has no fixed size.
+    SIZE: int | None = None
+
     def __init__(self, name: str, c: str):
-        self.name:str = name
-        self.c:str = c
+        self.name: str = name
+        self.c: str = c
 
         # TypeDef?
         self.type_tag: TypeTag | None = None
@@ -22,60 +35,108 @@ class TypeTag:
         self.element_type: TypeTag | None = None
 
     def C(self) -> str:
+        """The C spelling of the type. Do not use it to compare types."""
         return self.c
 
+    def size(self) -> int:
+        if self.SIZE is None:
+            raise TypeError(f"type '{self.name}' has no size")
+        return self.SIZE
 
-class I8(TypeTag):
+    def align(self) -> int:
+        # A scalar is aligned to its own size.
+        return self.size()
+
+
+# ---------------------------------------------------------------------------
+# Scalar types
+# ---------------------------------------------------------------------------
+
+
+class IntegerType(TypeTag):
+
+    SIGNED: bool = True
+
     def __init__(self):
-        super().__init__("i8", "int8_t")
+        bits = self.SIZE * 8
+        prefix = "i" if self.SIGNED else "u"
+        c_prefix = "int" if self.SIGNED else "uint"
+        super().__init__(f"{prefix}{bits}", f"{c_prefix}{bits}_t")
 
-class I16(TypeTag):
-    def __init__(self):
-        super().__init__("i16", "int16_t")
+    def value_bits(self) -> int:
+        """Bits that hold the magnitude, without the sign bit."""
+        return self.SIZE * 8 - (1 if self.SIGNED else 0)
 
-class I32(TypeTag):
-    def __init__(self):
-        super().__init__("i32", "int32_t")
 
-class I64(TypeTag):
-    def __init__(self):
-        super().__init__("i64", "int64_t")
+class I8(IntegerType):
+    SIZE = 1
 
-class U8(TypeTag):
-    def __init__(self):
-        super().__init__("u8", "uint8_t")
+class I16(IntegerType):
+    SIZE = 2
 
-class U16(TypeTag):
-    def __init__(self):
-        super().__init__("u16", "uint16_t")
+class I32(IntegerType):
+    SIZE = 4
 
-class U32(TypeTag):
-    def __init__(self):
-        super().__init__("u32", "uint32_t")
+class I64(IntegerType):
+    SIZE = 8
 
-class U64(TypeTag):
-    def __init__(self):
-        super().__init__("u64", "uint64_t")
+class U8(IntegerType):
+    SIZE = 1
+    SIGNED = False
 
-class F32(TypeTag):
+class U16(IntegerType):
+    SIZE = 2
+    SIGNED = False
+
+class U32(IntegerType):
+    SIZE = 4
+    SIGNED = False
+
+class U64(IntegerType):
+    SIZE = 8
+    SIGNED = False
+
+
+class FloatType(TypeTag):
+
+    # Integers with up to this many magnitude bits are stored exactly.
+    PRECISION: int
+
+
+class F32(FloatType):
+    SIZE = 4
+    PRECISION = 24
+
     def __init__(self):
         super().__init__("f32", "float")
 
-class F64(TypeTag):
+class F64(FloatType):
+    SIZE = 8
+    PRECISION = 53
+
     def __init__(self):
         super().__init__("f64", "double")
 
 class Bool(TypeTag):
+    SIZE = BOOL_SIZE
+
     def __init__(self):
         super().__init__("bool", "bool")
 
 class Str(TypeTag):
+    SIZE = POINTER_SIZE  # size of the `char*`, not of the text
+
     def __init__(self):
         super().__init__("str", "char*")
 
 class Void(TypeTag):
     def __init__(self):
         super().__init__("void", "void")
+
+
+# ---------------------------------------------------------------------------
+# Compound types
+# ---------------------------------------------------------------------------
 
 
 class FunctionType(TypeTag):
@@ -97,6 +158,37 @@ class TypeDef(TypeTag):
         super().__init__(name, name)
         self.type_tag: TypeTag = type_tag
 
+    def C(self) -> str:
+        # `name` has no module prefix, so use the C name of the real type.
+        return self.type_tag.C()
+
+    def size(self) -> int:
+        return self.type_tag.size()
+
+    def align(self) -> int:
+        return self.type_tag.align()
+
+
+def _round_up(offset: int, alignment: int) -> int:
+    return (offset + alignment - 1) // alignment * alignment
+
+
+def _struct_layout(members: list[tuple[int, int]]) -> tuple[int, int]:
+    """Return (size, alignment) for (size, alignment) members in order."""
+    offset, alignment = 0, 1
+
+    for size, member_alignment in members:
+        offset = _round_up(offset, member_alignment) + size
+        alignment = max(alignment, member_alignment)
+
+    # Trailing padding keeps array elements aligned.
+    return _round_up(offset, alignment), alignment
+
+
+# Hidden `bool dynamic` that cgen adds to every struct and union.
+_DYNAMIC_FLAG = (BOOL_SIZE, BOOL_SIZE)
+
+
 class StructType(TypeTag):
 
     class StructField:
@@ -109,6 +201,23 @@ class StructType(TypeTag):
         super().__init__(name, module_name + "_" + name)
         self.fields: list[StructType.StructField] = fields
 
+    def _layout(self) -> tuple[int, int]:
+        # Computed on demand: `fields` is filled after construction.
+        # Methods are stored in `fields` too, but take no space.
+        members = [
+            (field.type_tag.size(), field.type_tag.align())
+            for field in self.fields
+            if not isinstance(field, FunctionType)
+        ]
+        return _struct_layout([*members, _DYNAMIC_FLAG])
+
+    def size(self) -> int:
+        return self._layout()[0]
+
+    def align(self) -> int:
+        return self._layout()[1]
+
+
 class UnionType(TypeTag):
 
     class UnionField:
@@ -120,9 +229,106 @@ class UnionType(TypeTag):
         super().__init__(name, module_name + "_" + name)
         self.fields: list[UnionType.UnionField] = fields
 
+    def _layout(self) -> tuple[int, int]:
+        # C output: struct { union { fields }; bool dynamic; }
+        # An empty union holds a one-byte placeholder.
+        sizes = [field.type_tag.size() for field in self.fields] or [1]
+        alignments = [field.type_tag.align() for field in self.fields] or [1]
+
+        alignment = max(alignments)
+        union = (_round_up(max(sizes), alignment), alignment)
+        return _struct_layout([union, _DYNAMIC_FLAG])
+
+    def size(self) -> int:
+        return self._layout()[0]
+
+    def align(self) -> int:
+        return self._layout()[1]
+
 
 class PointerType(TypeTag):
+
+    SIZE = POINTER_SIZE
 
     def __init__(self, element_type: TypeTag):
         super().__init__("ptr", element_type.C() + "*")
         self.element_type: TypeTag = element_type
+
+
+# ---------------------------------------------------------------------------
+# Compatibility
+# ---------------------------------------------------------------------------
+
+
+def _unwrap(type_tag: TypeTag) -> TypeTag:
+    while isinstance(type_tag, TypeDef):
+        type_tag = type_tag.type_tag
+    return type_tag
+
+
+def same_type(left: TypeTag, right: TypeTag) -> bool:
+    """Return True if both tags describe exactly the same type."""
+    left, right = _unwrap(left), _unwrap(right)
+
+    if type(left) is not type(right):
+        return False
+
+    if isinstance(left, (StructType, UnionType)):
+        # The C name includes the module, so equal local names stay distinct.
+        return left.c == right.c
+
+    if isinstance(left, FunctionType):
+        return (
+            same_type(left.return_type, right.return_type)
+            and len(left.param_types) == len(right.param_types)
+            and all(
+                same_type(a.type_tag, b.type_tag)
+                for a, b in zip(left.param_types, right.param_types)
+            )
+        )
+
+    if left.element_type is not None or right.element_type is not None:
+        # Pointers, and the transformer's temporary array type.
+        return (
+            left.name == right.name
+            and left.element_type is not None
+            and right.element_type is not None
+            and same_type(left.element_type, right.element_type)
+        )
+
+    return left.name == right.name
+
+
+def can_store(dst: TypeTag, src: TypeTag) -> bool:
+    """Return True if every value of `src` can be stored in `dst` without loss.
+
+    This checks types only. Literals that fit a narrower type, and `null`,
+    must be adapted to the destination type before calling it.
+    """
+    dst, src = _unwrap(dst), _unwrap(src)
+
+    if isinstance(dst, Void) or isinstance(src, Void):
+        return False  # there is no value to store
+
+    if isinstance(dst, IntegerType):
+        if not isinstance(src, IntegerType):
+            return False
+        if src.SIGNED and not dst.SIGNED:
+            return False  # negative values would be lost
+        return src.value_bits() <= dst.value_bits()
+
+    if isinstance(dst, FloatType):
+        if isinstance(src, FloatType):
+            return src.size() <= dst.size()
+        if isinstance(src, IntegerType):
+            return src.value_bits() <= dst.PRECISION
+        return False
+
+    if isinstance(dst, PointerType):
+        # `*void` accepts any pointer, including a `str`.
+        if isinstance(_unwrap(dst.element_type), Void):
+            return isinstance(src, (PointerType, Str))
+        # Pointees must match exactly: widening them would misread memory.
+        return isinstance(src, PointerType) and same_type(dst, src)
+
+    return same_type(dst, src)

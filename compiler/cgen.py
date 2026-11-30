@@ -11,13 +11,58 @@ Assumed node layout (matching how transformer.py reads parser nodes):
 
 from __future__ import annotations
 
-from compiler.ast import Ast, AstType
+import re
+
+from compiler.ast import (
+    Ast,
+    AstType,
+    get_operator_by_type,
+    is_binary_assignment,
+    is_binary_expression,
+)
 from compiler.error import raise_compile_error
 from compiler.parser import Parser
-from compiler.typetag import TypeTag
+from compiler.typetag import PointerType, StructType, UnionType
 from compiler.transformer import _get_module_name, transform
 
 _INDENT = "    "
+
+_VARIABLE_DECLARATIONS = (
+    AstType.VAR_DECLARATION,
+    AstType.LET_DECLARATION,
+    AstType.CONST_DECLARATION,
+)
+
+# get_operator_by_type() rejects unary operators, so they are listed here.
+_UNARY_OPERATORS = {
+    AstType.UNARYNOT: "!",
+    AstType.UNARYPLUS: "+",
+    AstType.UNARYMINUS: "-",
+}
+
+_PREFIX_OPERATORS = {
+    **_UNARY_OPERATORS,
+    AstType.UNARYPLUS2: "++",
+    AstType.UNARYMINUS2: "--",
+}
+
+_POSTFIX_OPERATORS = {
+    AstType.POSTINC: "++",
+    AstType.POSTDEC: "--",
+}
+
+_STRING_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+# Escape sequences of the source language (`\u` and `\U` are handled apart).
+_SOURCE_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "0": "\0",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+}
 
 _C_KEYWORDS = frozenset(
     """
@@ -50,9 +95,7 @@ def _name(p: Parser, node: Ast | str, position) -> str:
 
 
 def _parameter(p: Parser, param: Ast) -> str:
-    # `self` holds its type tag directly; other parameters hold a type node.
-    type_tag = param.b if isinstance(param.b, TypeTag) else param.b.data_type
-    return f"{type_tag.C()} {_name(p, param.a, param.position)}"
+    return f"{param.b.data_type.C()} {_name(p, param.a, param.position)}"
 
 
 def _signature(p: Parser, node: Ast) -> str:
@@ -61,26 +104,426 @@ def _signature(p: Parser, node: Ast) -> str:
     return f"{node.c.data_type.C()} {name}({params or 'void'})"
 
 
-def _statement(p: Parser, node: Ast) -> str:
-    """Generate one statement. Add a branch here for each statement type."""
+def _number_literal(value: int | float | str) -> str:
+    """Convert a number token to a spelling that C accepts."""
+    text = str(value).replace("_", "")
+    prefix = text[:2].lower()
+
+    if prefix == "0b":  # binary literals are not standard C11
+        return str(int(text, 2))
+    if prefix == "0o":  # C spells octal with a leading zero
+        return f"0{text[2:]}"
+    return text
+
+
+def _constant_expression(p: Parser, node: Ast) -> str:
+    """Generate an expression that C accepts as a global initializer."""
+    if node.ast_type in (AstType.INT, AstType.NUM):
+        return _number_literal(node.value)
+
+    if node.ast_type == AstType.NULL:
+        return "NULL"
+
+    if node.ast_type == AstType.BOOL:
+        return str(node.value).lower()
+
+    if node.ast_type == AstType.STRUCT_LITERAL:
+        return _literal_fields(p, node, _constant_expression)
+
+    if node.ast_type == AstType.PARENTHESIZED:
+        # Braces cannot be wrapped in parentheses.
+        if node.a.ast_type in (AstType.STRUCT_LITERAL, AstType.PARENTHESIZED):
+            return _constant_expression(p, node.a)
+        return f"({_constant_expression(p, node.a)})"
+
+    if node.ast_type in _UNARY_OPERATORS:
+        operand = _constant_expression(p, node.a)
+        return f"{_UNARY_OPERATORS[node.ast_type]}({operand})"
+
+    if is_binary_expression(node.ast_type):
+        left = _constant_expression(p, node.a)
+        right = _constant_expression(p, node.b)
+        # Parentheses keep the grouping of the AST.
+        return f"({left} {get_operator_by_type(node.ast_type)} {right})"
+
+    raise_compile_error(
+        p.source_file, "unsupported global initializer", node.position
+    )
+
+
+def _const_type(data_type) -> str:
+    # For a pointer, the variable itself is what must be constant.
+    if isinstance(data_type, PointerType):
+        return f"{data_type.C()} const"
+    return f"const {data_type.C()}"
+
+
+def _variables(
+    p: Parser, node: Ast, value_generator, zero_fill: bool = False
+) -> list[str]:
+    """Generate one C definition for each initializer of a declaration."""
+    lines: list[str] = []
+
+    for initializer in _iter_nodes(node.a):
+        data_type = initializer.b.data_type
+        c_type = data_type.C()
+        name = _name(p, initializer.a, initializer.position)
+
+        if node.ast_type == AstType.CONST_DECLARATION:
+            c_type = _const_type(data_type)
+
+        value = ""
+        if initializer.c is not None:
+            value = f" = {value_generator(p, initializer.c)}"
+        elif zero_fill and isinstance(data_type, (StructType, UnionType)):
+            # A garbage `dynamic` flag would make `free` crash.
+            value = " = {0}"
+
+        lines.append(f"{c_type} {name}{value};")
+
+    return lines
+
+
+def _needs_runtime(node: Ast | None) -> bool:
+    """Return True if a value uses `new`, which C cannot run for a global."""
+    if node is None:
+        return False
+    if node.ast_type == AstType.NEW:
+        return True
+    # Only these can contain `new` inside a supported initial value.
+    if node.ast_type in (AstType.STRUCT_LITERAL, AstType.FIELD_INITIALIZER):
+        return any(_needs_runtime(item) for item in _iter_nodes(node.b))
+    if node.ast_type == AstType.PARENTHESIZED:
+        return _needs_runtime(node.a)
+    return False
+
+
+def _global_declarations(
+    p: Parser, node: Ast, runtime: list[str]
+) -> list[str]:
+    """Generate globals. Values that need code are appended to `runtime`."""
+    lines: list[str] = []
+
+    for initializer in _iter_nodes(node.a):
+        data_type = initializer.b.data_type
+        c_type = data_type.C()
+        name = _name(p, initializer.a, initializer.position)
+        deferred = _needs_runtime(initializer.c)
+
+        # A deferred value is assigned later, so C cannot declare it `const`.
+        # The transformer still rejects assignments to it.
+        if node.ast_type == AstType.CONST_DECLARATION and not deferred:
+            c_type = _const_type(data_type)
+
+        value = ""
+        if deferred:
+            runtime.append(f"{name} = {_expression(p, initializer.c, True)};")
+        elif initializer.c is not None:
+            value = f" = {_constant_expression(p, initializer.c)}"
+
+        lines.append(f"{c_type} {name}{value};")
+
+    return lines
+
+
+def _module_init(name: str, statements: list[str]) -> str:
+    """Generate the function that sets globals created with `new`."""
+    lines = [
+        f"void {name}(void) {{",
+        f"{_INDENT}static bool initialized = false;",
+        f"{_INDENT}if (initialized) {{",
+        f"{_INDENT * 2}return;",
+        f"{_INDENT}}}",
+        f"{_INDENT}initialized = true;",
+        *_indent(statements),
+        "}",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Expressions
+# ---------------------------------------------------------------------------
+
+
+def _decode_string(token: str) -> str:
+    """Return the text of a string token, which includes its quotes.
+
+    The parser has already validated the escape sequences.
+    """
+
+    def decode(match: re.Match) -> str:
+        body = match.group(1)
+        if body[0] in "uU":
+            return chr(int(body[1:], 16))
+        return _SOURCE_ESCAPES[body]
+
+    return re.sub(r"\\(u.{4}|U.{8}|.)", decode, token[1:-1])
+
+
+def _string_literal(token: str) -> str:
+    """Convert a string token to a C string literal."""
+    value = _decode_string(token)
+    escaped = "".join(
+        _STRING_ESCAPES.get(char)
+        or (f"\\{ord(char):03o}" if ord(char) < 32 or ord(char) == 127 else char)
+        for char in value
+    )
+    return f'"{escaped}"'
+
+
+def _call(p: Parser, node: Ast) -> str:
+    # The transformer has already lowered method calls to plain calls.
+    arguments = ", ".join(_expression(p, item, True) for item in _iter_nodes(node.b))
+    return f"{_expression(p, node.a)}({arguments})"
+
+
+def _literal_fields(p: Parser, node: Ast, value_generator) -> str:
+    """Generate the braces of a struct or union literal."""
+    fields = [
+        f".{_name(p, field.a, field.position)} = {value_generator(p, field.b)}"
+        for field in _iter_nodes(node.b)
+    ]
+    # Unnamed members are zeroed, including `dynamic`. C11 rejects `{}`.
+    return f"{{{', '.join(fields) or '0'}}}"
+
+
+def _compound_literal(p: Parser, node: Ast) -> str:
+    """Generate the argument of `__create` or `__new`."""
+    return f"({node.data_type.C()}){_literal_fields(p, node, _expression_value)}"
+
+
+def _base_expression(p: Parser, node: Ast) -> str:
+    """Generate the object of `.`, `->` or `[]`.
+
+    These bind tighter than `++`, `--` and unary operators, so such an object
+    needs parentheses: `++(p)->age` would mean `++(p->age)`.
+    """
+    inner = node
+    while inner.ast_type == AstType.PARENTHESIZED:
+        if getattr(inner, "address_of", False):
+            break
+        inner = inner.a
+
+    text = _expression(p, node)
+    if inner.ast_type in _PREFIX_OPERATORS or inner.ast_type in _POSTFIX_OPERATORS:
+        return f"({text})"
+    return text
+
+
+def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
+    """Generate an expression. `outer` means no extra parentheses are needed."""
+    ast_type = node.ast_type
+
+    if ast_type == AstType.IDN:
+        return _name(p, node, node.position)
+
+    if ast_type in (AstType.INT, AstType.NUM):
+        return _number_literal(node.value)
+
+    if ast_type == AstType.STR:
+        return _string_literal(node.value)
+
+    if ast_type == AstType.BOOL:
+        return str(node.value).lower()
+
+    if ast_type == AstType.NULL:
+        return "NULL"
+
+    if ast_type == AstType.STRUCT_LITERAL:
+        return f"{node.data_type.C()}__create({_compound_literal(p, node)})"
+
+    if ast_type == AstType.NEW:
+        # `__new` makes its own copy, so `__create` is not needed here.
+        literal = _compound_literal(p, node.a)
+        return f"{node.a.data_type.C()}__new({literal})"
+
+    if ast_type == AstType.PARENTHESIZED:
+        if getattr(node, "address_of", False):
+            return f"&({_expression(p, node.a, True)})"
+        # Operators add their own parentheses, so none are needed here.
+        return _expression(p, node.a, outer)
+
+    if ast_type in _PREFIX_OPERATORS:
+        return f"{_PREFIX_OPERATORS[ast_type]}({_expression(p, node.a, True)})"
+
+    if ast_type in _POSTFIX_OPERATORS:
+        return f"{_expression(p, node.a)}{_POSTFIX_OPERATORS[ast_type]}"
+
+    if is_binary_expression(ast_type) or is_binary_assignment(ast_type):
+        operator = get_operator_by_type(ast_type)
+        text = f"{_expression(p, node.a)} {operator} {_expression(p, node.b)}"
+        return text if outer else f"({text})"
+
+    if ast_type == AstType.MEMBER:
+        operator = "->" if isinstance(node.a.data_type, PointerType) else "."
+        field = _name(p, node.b, node.position)
+        return f"{_base_expression(p, node.a)}{operator}{field}"
+
+    if ast_type == AstType.INDEX:
+        return f"{_base_expression(p, node.a)}[{_expression(p, node.b, True)}]"
+
+    if ast_type == AstType.CALL:
+        return _call(p, node)
+
+    raise_compile_error(p.source_file, "unsupported expression", node.position)
+
+
+# ---------------------------------------------------------------------------
+# Statements
+# ---------------------------------------------------------------------------
+
+
+def _indent(lines: list[str]) -> list[str]:
+    return [f"{_INDENT}{line}" for line in lines]
+
+
+def _body(p: Parser, node: Ast) -> list[str]:
+    """Generate the inside of a braced body, whether or not it was a block."""
+    if node.ast_type == AstType.BLOCK_STATEMENT:
+        statements = _iter_nodes(node.a)
+    else:
+        statements = [node]
+
+    return _indent([line for item in statements for line in _statement(p, item)])
+
+
+def _if_statement(p: Parser, node: Ast) -> list[str]:
+    lines = [f"if ({_expression(p, node.a, True)}) {{", *_body(p, node.b)]
+
+    if node.c is None:
+        return [*lines, "}"]
+
+    if node.c.ast_type == AstType.IF_STATEMENT:
+        first, *rest = _if_statement(p, node.c)
+        return [*lines, f"}} else {first}", *rest]
+
+    return [*lines, "} else {", *_body(p, node.c), "}"]
+
+
+def _for_statement(p: Parser, node: Ast) -> list[str]:
+    init: list[str] = []
+    if node.a is not None:
+        if node.a.ast_type in _VARIABLE_DECLARATIONS:
+            init = _variables(p, node.a, _expression_value, zero_fill=True)
+        else:
+            init = [f"{_expression(p, node.a, True)};"]
+
+    condition = "" if node.b is None else f" {_expression(p, node.b, True)}"
+    mutation = "" if node.c is None else f" {_expression(p, node.c, True)}"
+    loop = [f"for (;{condition};{mutation}) {{", *_body(p, node.d), "}"]
+
+    if not init:
+        return loop
+
+    # C allows only one type in a `for` clause, so declare outside the loop.
+    return ["{", *_indent([*init, *loop]), "}"]
+
+
+def _expression_value(p: Parser, node: Ast) -> str:
+    return _expression(p, node, True)
+
+
+def _statement(p: Parser, node: Ast) -> list[str]:
+    """Generate the C lines of one statement."""
+    ast_type = node.ast_type
+
+    if ast_type in _VARIABLE_DECLARATIONS:
+        return _variables(p, node, _expression_value, zero_fill=True)
+
+    if ast_type == AstType.EXPRESSION_STATEMENT:
+        return [f"{_expression(p, node.a, True)};"]
+
+    if ast_type == AstType.RETURN_STATEMENT:
+        if node.a is None:
+            return ["return;"]
+        return [f"return {_expression(p, node.a, True)};"]
+
+    if ast_type == AstType.BLOCK_STATEMENT:
+        return ["{", *_body(p, node), "}"]
+
+    if ast_type == AstType.IF_STATEMENT:
+        return _if_statement(p, node)
+
+    if ast_type == AstType.WHILE_STATEMENT:
+        head = f"while ({_expression(p, node.a, True)}) {{"
+        return [head, *_body(p, node.b), "}"]
+
+    if ast_type == AstType.DO_WHILE_STATEMENT:
+        tail = f"}} while ({_expression(p, node.b, True)});"
+        return ["do {", *_body(p, node.a), tail]
+
+    if ast_type == AstType.FOR_STATEMENT:
+        return _for_statement(p, node)
+
+    if ast_type == AstType.BREAK_STATEMENT:
+        return ["break;"]
+
+    if ast_type == AstType.CONTINUE_STATEMENT:
+        return ["continue;"]
+
+    if ast_type == AstType.EMPTY_STATEMENT:
+        return [";"]
+
     raise_compile_error(
         p.source_file, "unsupported statement in code generation", node.position
     )
 
 
+# ---------------------------------------------------------------------------
+# Declarations
+# ---------------------------------------------------------------------------
+
+
+def _helper_body(node: Ast) -> list[str]:
+    """Return the body lines of a `__create`, `__new` or `free` helper."""
+    if node.helper == "free":
+        return [
+            "if (self != NULL && self->dynamic) {",
+            f"{_INDENT}free(self);",
+            "}",
+        ]
+
+    type_name = node.b.b.data_type.C()  # type of the parameter `i`
+
+    if node.helper == "create":
+        return [
+            f"{type_name} instance = i;",
+            "instance.dynamic = false;",  # `i` may be a copy of a heap object
+            "return instance;",
+        ]
+
+    return [
+        f"{type_name}* instance = ({type_name}*)malloc(sizeof({type_name}));",
+        "if (instance == NULL) {",
+        f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
+        f"{_INDENT}exit(EXIT_FAILURE);",
+        "}",
+        "*instance = i;",
+        "instance->dynamic = true;",  # after the copy, which overwrites it
+        "return instance;",
+    ]
+
+
 def _function_definition(p: Parser, node: Ast) -> str:
     lines = [f"{_signature(p, node)} {{"]
-    lines.extend(
-        f"{_INDENT}{_statement(p, node)}" for node in _iter_nodes(node.d)
-    )
+    if getattr(node, "helper", None):
+        body = _helper_body(node)
+    else:
+        body = [
+            line
+            for statement in _iter_nodes(node.d)
+            for line in _statement(p, statement)
+        ]
+    lines.extend(f"{_INDENT}{line}" for line in body)
     lines.append("}")
     return "\n".join(lines)
 
 
-def _struct_definition(
-    p: Parser, node: Ast, name: str, functions: list[Ast]
+def _type_definition(
+    p: Parser, keyword: str, node: Ast, name: str, functions: list[Ast]
 ) -> str:
-    """Generate a struct, moving its methods into `functions`."""
+    """Generate a struct or union, moving any methods into `functions`."""
     fields: list[str] = []
 
     for member in _iter_nodes(node.b):
@@ -90,30 +533,21 @@ def _struct_definition(
             field_name = _name(p, member.a, member.position)
             fields.append(f"{_INDENT}{member.b.data_type.C()} {field_name};")
 
-    # Standard C does not allow an empty struct.
-    if not fields:
-        fields.append(f"{_INDENT}char _unused;")
+    if keyword == "union":
+        # Standard C does not allow an empty union.
+        if not fields:
+            fields.append(f"{_INDENT}char _unused;")
+
+        # Only the user's fields share storage. `dynamic` must stay outside.
+        fields = [
+            f"{_INDENT}union {{",
+            *(f"{_INDENT}{field}" for field in fields),
+            f"{_INDENT}}};",
+        ]
+
+    fields.append(f"{_INDENT}bool dynamic;")
 
     return "\n".join([f"struct {name} {{", *fields, "};"])
-
-def _union_definition(
-    p: Parser, node: Ast, name: str, functions: list[Ast]
-) -> str:
-    """Generate a union, moving its methods into `functions`."""
-    fields: list[str] = []
-
-    for member in _iter_nodes(node.b):
-        if member.ast_type == AstType.FN_DECLARATION:
-            functions.append(member)
-        else:
-            field_name = _name(p, member.a, member.position)
-            fields.append(f"{_INDENT}{member.b.data_type.C()} {field_name};")
-
-    # Standard C does not allow an empty union.
-    if not fields:
-        fields.append(f"{_INDENT}char _unused;")
-
-    return "\n".join([f"union {name} {{", *fields, "};"])
 
 
 def _wrap_module(module_name: str, body: str) -> str:
@@ -125,37 +559,55 @@ def _wrap_module(module_name: str, body: str) -> str:
 def generate_program(p: Parser, program: Ast) -> str:
     """Generate C source from an already transformed program."""
     typedefs: list[str] = []
-    structs: list[str] = []
+    definitions: list[str] = []
+    variables: list[str] = []
+    runtime: list[str] = []  # global values that need code to run
     functions: list[Ast] = []
 
     for node in _iter_nodes(program.a):
+        if node.ast_type in _VARIABLE_DECLARATIONS:
+            variables.extend(_global_declarations(p, node, runtime))
+            continue
+
+        if node.ast_type == AstType.FN_DECLARATION:
+            functions.append(node)
+            continue
+
         if node.ast_type == AstType.STRUCT_DECLARATION:
-            name = _name(p, node.a, node.position)
-            typedefs.append(f"typedef struct {name} {name};")
-            structs.append(_struct_definition(p, node, name, functions))
-            continue
+            keyword = "struct"
         elif node.ast_type == AstType.UNION_DECLARATION:
-            name = _name(p, node.a, node.position)
-            typedefs.append(f"typedef union {name} {name};")
-            structs.append(_union_definition(p, node, name, functions))
-            continue
+            keyword = "union"
+        else:
+            raise_compile_error(
+                p.source_file, "unsupported declaration", node.position
+            )
 
-        raise_compile_error(
-            p.source_file, "unsupported declaration", node.position
-        )
+        name = _name(p, node.a, node.position)
+        typedefs.append(f"typedef struct {name} {name};")
+        definitions.append(_type_definition(p, keyword, node, name, functions))
 
+    module_name = _get_module_name(p)
+    init_name = f"{module_name}__init"
+    prototypes = [f"{_signature(p, f)};" for f in functions]
+    definitions_of_functions = [_function_definition(p, f) for f in functions]
 
-    # Prototypes may name structs that are only typedef'd so far, even by value.
+    if runtime:
+        prototypes.append(f"void {init_name}(void);")
+        definitions_of_functions.append(_module_init(init_name, runtime))
+
+    # Prototypes may name types that are only typedef'd so far, even by value.
     sections = [
-        "#include <stdbool.h>\n#include <stdint.h>",
+        "#include <stdbool.h>\n#include <stdint.h>\n"
+        "#include <stdio.h>\n#include <stdlib.h>",
         "\n".join(typedefs),
-        "\n".join(f"{_signature(p, f)};" for f in functions),
-        "\n\n".join(structs),
-        "\n\n".join(_function_definition(p, f) for f in functions),
+        "\n".join(prototypes),
+        "\n\n".join(definitions),
+        "\n".join(variables),
+        "\n\n".join(definitions_of_functions),
     ]
     body = "\n\n".join(filter(None, sections))
 
-    return _wrap_module(_get_module_name(p), body)
+    return _wrap_module(module_name, body)
 
 
 def generate(p: Parser) -> str:

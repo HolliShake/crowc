@@ -2,9 +2,9 @@ import re
 import string
 from typing import Callable, Literal, NoReturn, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement, ast_struct_literal, ast_field_initializer, ast_new
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, KEY_NEW, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -591,7 +591,65 @@ def _parse_primary(p: Parser) -> Optional[Ast]:
     if _check(p, "["):
         return _parse_array(p)
 
+    if _check(p, KEY_NEW):
+        return _parse_new(p)
+
+    # A name directly followed by `{` starts a struct or union literal.
+    if _check(p, TokenType.IDN):
+        name = _parse_identifier(p)
+        if _check(p, "{"):
+            return _parse_struct_literal(p, name)
+        return name
+
     return _parse_terminal(p)
+
+#[private]
+def _parse_new(p: Parser) -> Ast:
+    """Parse `new Type { field = value, ... }`."""
+    pos = p.lookahead.position
+    _expect(p, KEY_NEW)
+    type_name = _parse_identifier(p, optional=False)
+    return ast_new(pos, _parse_struct_literal(p, type_name))
+
+#[private]
+def _parse_struct_literal(p: Parser, type_name: Ast) -> Ast:
+    """Parse the `{ field = value, ... }` that follows a type name.
+
+    The list may be empty, and may end with a trailing comma.
+    """
+    names: set[str] = set()
+
+    #[internal_helper]
+    def _parse_field_initializer(p: Parser) -> Ast:
+        name = _parse_identifier(p, optional=False)
+        if name.value in names:
+            raise_compile_error(
+                p.source_file, f"duplicate field '{name.value}'", name.position
+            )
+        names.add(name.value)
+        _expect(p, "=")
+        value = _parse_expression(p, optional=False)
+        return ast_field_initializer(name.position, name, value)
+
+    _expect(p, "{")
+    head: Optional[Ast] = None
+    tail: Optional[Ast] = None
+
+    # _parse_list is not used because it rejects a trailing delimiter.
+    while not _check(p, "}"):
+        field = _parse_field_initializer(p)
+        if tail is None:
+            head = field
+        else:
+            tail.next = field
+        tail = field
+
+        if not _check(p, ","):
+            break
+        _expect(p, ",")
+
+    _expect(p, "}")
+    return ast_struct_literal(type_name.position, type_name, head)
 
 #[private]
 def _parse_parentheses(p: Parser) -> Ast:

@@ -1,4 +1,5 @@
 
+KEY_DYNAMIC  = "dynamic" # reserved for struct and union
 KEY_IMPORT   = "import"
 KEY_AS       = "as"
 KEY_STRUCT   = "struct"
@@ -22,6 +23,7 @@ KEY_RETURN   = "return"
 KEY_TRUE     = "true"
 KEY_FALSE    = "false"
 KEY_NULL     = "null"
+KEY_NEW      = "new"
 KEY_I8       = "i8"
 KEY_I16      = "i16"
 KEY_I32      = "i32"
@@ -40,9 +42,9 @@ KEY_VOID     = "void"
 
 def is_keyword(value: str) -> bool:
     return value in {
-        KEY_IMPORT, KEY_AS, KEY_STRUCT, KEY_UNION, KEY_FN, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST,
+        KEY_DYNAMIC, KEY_IMPORT, KEY_AS, KEY_STRUCT, KEY_UNION, KEY_FN, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST,
         KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE,
         KEY_DO, KEY_CONTINUE, KEY_BREAK, KEY_RETURN, KEY_TRUE, KEY_FALSE,
-        KEY_NULL, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32,
+        KEY_NULL, KEY_NEW, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32,
         KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID
     }

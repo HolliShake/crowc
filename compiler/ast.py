@@ -1,4 +1,3 @@
-
 import enum
 
 from compiler.position import Position
@@ -14,6 +13,9 @@ class AstType(enum.Enum):
     # Primary
     PARENTHESIZED        = enum.auto()
     ARRAY                = enum.auto()
+    STRUCT_LITERAL       = enum.auto()  # `Type { field = value }` (struct or union)
+    NEW                  = enum.auto()  # `new Type { ... }`
+    FIELD_INITIALIZER    = enum.auto()  # `field = value` inside a literal
     # Member, Index, Call
     MEMBER               = enum.auto()
     INDEX                = enum.auto()
@@ -157,7 +159,12 @@ def is_binary_assignment(ast_type: AstType) -> bool:
     }
 
 def get_operator_by_type(ast_type: AstType) -> str:
-    assert is_binary_expression(ast_type) or is_binary_assignment(ast_type), f"Unknown operator for AST type: {ast_type}"
+    assert (
+        is_binary_expression(ast_type)
+        or is_binary_assignment(ast_type)
+        or is_unary_expression(ast_type)
+        or is_postfix_expression(ast_type)
+    ), f"Unknown operator for AST type: {ast_type}"
     return {
         AstType.POSTINC: "++",
         AstType.POSTDEC: "--",
@@ -226,6 +233,20 @@ class Ast:
             opt = get_operator_by_type(self.ast_type)
             return f"({opt}: {self.a.__str__()}, {self.b.__str__()})"
 
+        if self.ast_type == AstType.STRUCT_LITERAL:
+            fields = []
+            current = self.b
+            while current is not None:
+                fields.append(current.__str__())
+                current = current.next
+            return f"(STRUCT_LITERAL {self.a.value}: {', '.join(fields)})"
+
+        if self.ast_type == AstType.FIELD_INITIALIZER:
+            return f"({self.a.value} = {self.b.__str__()})"
+
+        if self.ast_type == AstType.NEW:
+            return f"(NEW: {self.a.__str__()})"
+
         if self.ast_type == AstType.PROGRAM:
             buffer = []
             current = self.a
@@ -249,6 +270,23 @@ def ast_parenthesized(position: Position, expr: Ast) -> Ast:
 def ast_array(position: Position, head: Ast | None) -> Ast:
     node = Ast(AstType.ARRAY, position)
     node.a = head
+    return node
+
+def ast_struct_literal(position: Position, type_name: Ast, fields: Ast | None) -> Ast:
+    node = Ast(AstType.STRUCT_LITERAL, position)
+    node.a = type_name
+    node.b = fields
+    return node
+
+def ast_field_initializer(position: Position, name: Ast, value: Ast) -> Ast:
+    node = Ast(AstType.FIELD_INITIALIZER, position)
+    node.a = name
+    node.b = value
+    return node
+
+def ast_new(position: Position, literal: Ast) -> Ast:
+    node = Ast(AstType.NEW, position)
+    node.a = literal
     return node
 
 def ast_member(obj: Ast, member: Ast) -> Ast:

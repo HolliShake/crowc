@@ -1,11 +1,21 @@
 struct Dog {
     age:i32;
-    
     fn bark(a:i32):i32 {
-
+        return 1;
     }
 }
 
 union Value {
     intt: i32;
+    d: Dog;
+}
+
+var x:i8 = 127;
+
+
+fn add(a: i32, b:i32):void {
+    a + b;
+    let d: Dog = Dog {
+        age = 2
+    };
 }
