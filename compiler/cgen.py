@@ -22,7 +22,7 @@ from compiler.ast import (
 )
 from compiler.error import raise_compile_error
 from compiler.parser import Parser
-from compiler.typetag import PointerType, StructType, UnionType
+from compiler.typetag import PointerType, StructType, UnionType, Void
 from compiler.transformer import _get_module_name, transform
 
 _INDENT = "    "
@@ -617,6 +617,24 @@ def _type_definition(
     return "\n".join([f"struct {name} {{", *fields, "};"])
 
 
+def _c_main(main_function: Ast, init_name: str | None) -> str:
+    """Generate the C entry point, which calls the module's `main`."""
+    call = f"{main_function.a.value}()"
+    lines = ["int main(void) {"]
+
+    # Globals must be ready before the program starts.
+    if init_name is not None:
+        lines.append(f"{_INDENT}{init_name}();")
+
+    if isinstance(main_function.c.data_type, Void):
+        lines.extend([f"{_INDENT}{call};", f"{_INDENT}return 0;"])
+    else:
+        lines.append(f"{_INDENT}return {call};")
+
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def _wrap_module(module_name: str, body: str) -> str:
     """Wrap a module's code in an include guard."""
     guard = f"MODULE_{module_name}"
@@ -666,6 +684,14 @@ def generate_program(p: Parser, program: Ast) -> str:
     if runtime:
         prototypes.append(f"void {init_name}(void);")
         definitions_of_functions.append(_module_init(init_name, runtime))
+
+    # The transformer guarantees that the module has a `main` function.
+    main_function = next(
+        f for f in functions if f.a.value == f"{module_name}_main"
+    )
+    definitions_of_functions.append(
+        _c_main(main_function, init_name if runtime else None)
+    )
 
     # Prototypes may name types that are only typedef'd so far, even by value.
     sections = [

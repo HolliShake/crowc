@@ -1672,6 +1672,34 @@ def _check_reserved_global_names(p: Parser, declarations: list[Ast]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def _check_main_function(
+    p: Parser, s: Scope, program: Ast, declarations: list[Ast]
+) -> None:
+    """Require `fn main()` with no parameters, returning `i32` or `void`."""
+    node = next(
+        (
+            item
+            for item in declarations
+            if item.ast_type == AstType.FN_DECLARATION and item.a.value == "main"
+        ),
+        None,
+    )
+    if node is None:
+        _type_error(p, program, "missing required function 'main'")
+
+    main_type = s.retrieve("main").type_tag
+
+    if main_type.param_types:
+        _type_error(p, node.a, "'main' cannot have parameters")
+    if not isinstance(main_type.return_type, (I32, Void)):
+        _type_error(p, node.a, "'main' must return 'i32' or 'void'")
+
+
+# ---------------------------------------------------------------------------
 # Program and dispatch
 # ---------------------------------------------------------------------------
 
@@ -1695,6 +1723,8 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     for node in declarations:
         if node.ast_type == AstType.FN_DECLARATION:
             _forward_function_declaration(p, t, scope, node)
+
+    _check_main_function(p, scope, ast, declarations)
 
     # Pass 2: transform, keeping the returned nodes.
     transformed = [Transformer.visitor(p, t, scope, node) for node in declarations]

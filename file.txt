@@ -12,6 +12,10 @@ union Value {
 
 var x:i32 = 127;
 
+var dd: Dog = Dog {
+    age = 1 + add(1,3)
+};
+
 var v:*Value = new Value { intt = 1000 };
 
 fn add(a: i32, b:i32): i32 {
@@ -24,5 +28,9 @@ fn add(a: i32, b:i32): i32 {
     return a + b;
 }
 
-x = add(1,2);
+x = add(1, 2);
 
+fn main(): i32 {
+    add(1, 2);
+    return 1;
+}
