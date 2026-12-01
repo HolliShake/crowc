@@ -298,8 +298,10 @@ def _is_c_constant(node: Ast) -> bool:
     if ast_type == AstType.STRUCT_LITERAL:
         return all(_is_c_constant(field.b) for field in _iter_nodes(node.b))
 
+    # An array literal goes through `__create`, which is a call, so a global
+    # one is assigned in the module initializer.
     if ast_type == AstType.ARRAY:
-        return all(_is_c_constant(item) for item in _iter_nodes(node.a))
+        return False
 
     return False
 
@@ -470,8 +472,11 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         return f"{node.data_type.C()}__create({_compound_literal(p, node)})"
 
     if ast_type == AstType.ARRAY:
+        # Same strategy as a struct literal: build a compound literal and
+        # pass it through the generated `__create` helper.
         items = _array_items(p, node, _expression_value)
-        return f"({node.data_type.C()}){items}"
+        type_name = node.data_type.C()
+        return f"{type_name}__create(({type_name}){items})"
 
     if ast_type == AstType.NEW:
         # `__new` makes its own copy, so `__create` is not needed here.
@@ -742,6 +747,24 @@ def _array_definition(array_type: ArrayType) -> str:
     )
 
 
+def _array_helper_prototype(array_type: ArrayType) -> str:
+    name = array_type.C()
+    return f"{name} {name}__create({name} i);"
+
+
+def _array_helper_definition(array_type: ArrayType) -> str:
+    """Generate `__create`. Arrays have no `dynamic` flag, so it returns a copy."""
+    name = array_type.C()
+    return "\n".join(
+        [
+            f"{name} {name}__create({name} i) {{",
+            f"{_INDENT}{name} instance = i;",
+            f"{_INDENT}return instance;",
+            "}",
+        ]
+    )
+
+
 def _value_types(node: Ast) -> list[TypeTag]:
     """Return the field types that a struct or union holds by value."""
     return [
@@ -846,6 +869,11 @@ def generate_program(p: Parser, program: Ast) -> str:
     init_name = f"{module_name}_initializer"
     prototypes = [f"{_signature(p, f)};" for f in functions]
     definitions_of_functions = [_function_definition(p, f) for f in functions]
+
+    # Every array type gets a `__create` helper, like struct and union types.
+    for array_type in program.array_types:
+        prototypes.append(_array_helper_prototype(array_type))
+        definitions_of_functions.append(_array_helper_definition(array_type))
 
     if runtime:
         prototypes.append(f"void {init_name}(void);")
