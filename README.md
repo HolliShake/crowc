@@ -144,6 +144,14 @@ Block declarations support `let` and `const`. A `for` initializer can use
 `var`, `let`, or `const`. Declarations use `name: type`, with an optional
 initializer.
 
+Methods and variables use snake_case. Struct fields, parameters, locals,
+globals, and constants follow the same naming rule.
+
+```text
+let old_length: usize = 10;
+pub fn append_text(s: str): void {}
+```
+
 ### Expressions
 
 Expressions include identifiers; integer, decimal, boolean, null, and

@@ -230,5 +230,8 @@ __marimo__/
 *.out
 *.c
 
+# Directories to ignore
+release
+
 # Third Party Libraries
 third_party/tinycc-runtime

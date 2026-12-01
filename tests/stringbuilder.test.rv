@@ -7,7 +7,7 @@ fn main(): i32 {
         builder.append("x");
         index++;
     }
-    if (builder.toString() == null) {
+    if (builder.to_string() == null) {
         builder.free();
         return 1;
     }

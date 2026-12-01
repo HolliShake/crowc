@@ -172,6 +172,20 @@ def _check_user_name(p: Parser, name: str, position) -> None:
         )
 
 
+def _check_snake_case(p: Parser, name: str, position, kind: str) -> None:
+    """Require lowercase snake_case names for methods and variables."""
+    if not name or not name.isascii():
+        _type_error(p, position, f"{kind} name '{name}' must use snake_case")
+    if (
+        name != name.lower()
+        or name.startswith("_")
+        or name.endswith("_")
+        or "__" in name
+        or any(not (char.islower() or char.isdigit() or char == "_") for char in name)
+    ):
+        _type_error(p, position, f"{kind} name '{name}' must use snake_case")
+
+
 def _check_type_name(p: Parser, node: Ast) -> None:
     _check_user_name(p, node.value, node.position)
     # `Dog_` + `_` + `create` would give the same name as `Dog` + `__create`.
@@ -183,10 +197,12 @@ def _check_type_name(p: Parser, node: Ast) -> None:
 
 def _check_member_name(p: Parser, node: Ast) -> None:
     _check_user_name(p, node.value, node.position)
+    _check_snake_case(p, node.value, node, "member")
 
 
 def _check_method_name(p: Parser, node: Ast) -> None:
     _check_user_name(p, node.value, node.position)
+    _check_snake_case(p, node.value, node, "method")
     # `Dog` + `_` + `_create` would give the same name as `Dog` + `__create`.
     if node.value.startswith("_"):
         raise_compile_error(
@@ -1396,6 +1412,7 @@ def _declare_local(
     """Register a parameter or local variable in the current scope."""
     name = name_node.value
     _check_user_name(p, name, name_node.position)
+    _check_snake_case(p, name, name_node, "variable")
 
     # Such a name could hide a global in the generated C.
     if name.startswith(f"{_get_module_name(p)}_"):
@@ -2111,6 +2128,7 @@ def _transform_variable_declaration(
     for initializer in _iter_nodes(ast.a):
         name = initializer.a.value
         _check_user_name(p, name, initializer.a.position)
+        _check_snake_case(p, name, initializer.a, "variable")
 
         if s.exists(name, recurse=False):
             raise_compile_error(

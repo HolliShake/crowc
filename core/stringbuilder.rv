@@ -29,9 +29,9 @@ pub struct StringBuilder {
             return;
         }
 
-        let oldLength: usize = strlen(self.buffer);
-        let appendLength: usize = strlen(s);
-        let required: usize = oldLength + appendLength + 1;
+        let old_length: usize = strlen(self.buffer);
+        let append_length: usize = strlen(s);
+        let required: usize = old_length + append_length + 1;
         let allocated: *void = realloc(self.buffer, required);
         if (allocated == null) {
             return;
@@ -45,7 +45,7 @@ pub struct StringBuilder {
         strcpy(self.buffer, "");
     }
 
-    pub fn toString(): str {
+    pub fn to_string(): str {
         return self.buffer;
     }
 
