@@ -273,7 +273,7 @@ def _variables(
             value = f" = {_default_value(data_type) or '{0}'}"
 
         lines.append(
-            f"{_line_directive(p, initializer.position)}\n{c_type} {name}{value};"
+            f"{c_type} {name}{value};"
         )
 
     return lines

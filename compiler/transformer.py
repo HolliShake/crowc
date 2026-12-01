@@ -193,8 +193,58 @@ def _check_method_name(p: Parser, node: Ast) -> None:
         )
 
 
+def _get_imported_type(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+) -> TypeTag | None:
+    if ast.ast_type != AstType.MEMBER:
+        return None
+    if ast.a.ast_type != AstType.IDN:
+        return None
+
+    alias = ast.a.value
+    module = getattr(t, "imports", {}).get(alias)
+    if module is None:
+        return None
+
+    export_name = ast.b.value
+    declaration = module.exports.get(export_name)
+    if declaration is None or declaration.ast_type not in (
+        AstType.STRUCT_DECLARATION,
+        AstType.UNION_DECLARATION,
+    ):
+        _type_error(
+            p,
+            ast,
+            f"'{alias}.{export_name}' is not a public struct or union",
+        )
+
+    if export_name in module.types:
+        return module.types[export_name]
+
+    declaration.b = _link_nodes(_unwrap_public(declaration.b))
+    temporary_scope = Scope(ScopeType.GLOBAL, s)
+    if declaration.ast_type == AstType.STRUCT_DECLARATION:
+        _forward_struct_declaration(module.parser, t, temporary_scope, declaration)
+    else:
+        _forward_union_declaration(module.parser, t, temporary_scope, declaration)
+
+    variable = temporary_scope.retrieve(export_name)
+    if variable is None or type(variable.type_tag) is not TypeDef:
+        _type_error(p, ast, f"'{alias}.{export_name}' has no exported type")
+    imported_type = variable.type_tag.type_tag
+    module.types[export_name] = imported_type
+    return imported_type
+
+
 def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
     data_type = None
+
+    imported_type = _get_imported_type(p, t, s, ast)
+    if imported_type is not None:
+        data_type = imported_type
 
     if ast.ast_type == AstType.POINTER_TYPE:
         # `void` is only a type of its own behind a pointer.
@@ -429,16 +479,32 @@ def _binary_type(p: Parser, ast: Ast) -> TypeTag:
     return _common_type(left, right)
 
 
-def _find_member(owner: StructType | UnionType, name: str) -> TypeTag | None:
+def _find_member(
+    p: Parser,
+    owner: StructType | UnionType,
+    name: str,
+) -> TypeTag | None:
     """Return the type of a field or method, or None if there is no such member.
 
     A method has a FunctionType. A field never does.
     """
     for field in owner.fields:
         if isinstance(field, FunctionType):
-            if field.method_name == name:
+            if (
+                field.method_name == name
+                and (
+                    field.is_public
+                    or owner.module_name == _get_module_name(p)
+                )
+            ):
                 return field
-        elif field.name == name:
+        elif (
+            field.name == name
+            and (
+                field.is_public
+                or owner.module_name == _get_module_name(p)
+            )
+        ):
             return field.type_tag
 
     if name == "free":  # the generated default method
@@ -468,7 +534,7 @@ def _member_type(p: Parser, ast: Ast) -> TypeTag:
             p, ast, f"cannot access '{name}': the object is not a struct or union"
         )
 
-    member_type = _find_member(owner, name)
+    member_type = _find_member(p, owner, name)
 
     if member_type is None:
         _type_error(p, ast.b, f"'{owner.name}' has no member '{name}'")
@@ -760,7 +826,7 @@ def _visit_struct_literal(
 
     for field in fields:
         name = field.a.value
-        field_type = _find_member(literal_type, name)
+        field_type = _find_member(p, literal_type, name)
 
         if field_type is None or isinstance(field_type, FunctionType):
             _type_error(
@@ -811,7 +877,7 @@ def _visit_method_call(
         )
 
     member.a = receiver
-    method_type = _find_member(owner, name)
+    method_type = _find_member(p, owner, name)
 
     if method_type is None:
         _type_error(p, member.b, f"'{owner.name}' has no method '{name}'")
@@ -1124,30 +1190,34 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
             alias = ast.a.value
             export_name = ast.b.value
             module = t.imports[alias]
-
-            export = None
-            module_node = module.ast.a
-            while module_node is not None:
-                candidate = module_node
-                if candidate.ast_type == AstType.PUBLIC_MODIFIER:
-                    candidate = candidate.a
-                if (
-                    candidate.ast_type == AstType.FN_DECLARATION
-                    and candidate.a.value == export_name
-                    and (
-                        module_node.ast_type == AstType.PUBLIC_MODIFIER
-                        or getattr(module_node, "is_public", False)
-                    )
-                ):
-                    export = candidate
-                    break
-                module_node = module_node.next
+            export = module.exports.get(export_name)
 
             if export is None:
                 _type_error(
                     p,
                     ast.b,
-                    f"'{alias}.{export_name}' is not a public function",
+                    f"'{alias}.{export_name}' is not exported",
+                )
+
+            if export.ast_type in (AstType.VAR_DECLARATION, AstType.CONST_DECLARATION):
+                initializer = export.a
+                if initializer is None:
+                    _type_error(p, ast.b, f"'{alias}.{export_name}' has no initializer")
+                data_type = _get_datatype(p, t, s, initializer.b)
+                ast.ast_type = AstType.IDN
+                ast.value = f"{module.module_name}_{export_name}"
+                ast.a = None
+                ast.b = None
+                ast.data_type = data_type
+                ast.is_const = export.ast_type == AstType.CONST_DECLARATION
+                ast.imported_member = True
+                return ast
+
+            if export.ast_type != AstType.FN_DECLARATION:
+                _type_error(
+                    p,
+                    ast.b,
+                    f"'{alias}.{export_name}' is not a public function or variable",
                 )
 
             params = [
@@ -1182,30 +1252,32 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
             alias = ast.a.value
             export_name = ast.b.value
             module = t.imports[alias]
-
-            export = None
-            module_node = module.ast.a
-            while module_node is not None:
-                candidate = module_node
-                if candidate.ast_type == AstType.PUBLIC_MODIFIER:
-                    candidate = candidate.a
-                if (
-                    candidate.ast_type == AstType.FN_DECLARATION
-                    and candidate.a.value == export_name
-                    and (
-                        module_node.ast_type == AstType.PUBLIC_MODIFIER
-                        or getattr(module_node, "is_public", False)
-                    )
-                ):
-                    export = candidate
-                    break
-                module_node = module_node.next
+            export = module.exports.get(export_name)
 
             if export is None:
                 _type_error(
                     p,
                     ast.b,
-                    f"'{alias}.{export_name}' is not a public function",
+                    f"'{alias}.{export_name}' is not exported",
+                )
+
+            if export.ast_type in (AstType.VAR_DECLARATION, AstType.CONST_DECLARATION):
+                initializer = export.a
+                data_type = _get_datatype(p, t, s, initializer.b)
+                ast.ast_type = AstType.IDN
+                ast.value = f"{module.module_name}_{export_name}"
+                ast.a = None
+                ast.b = None
+                ast.data_type = data_type
+                ast.is_const = export.ast_type == AstType.CONST_DECLARATION
+                ast.imported_member = True
+                return ast
+
+            if export.ast_type != AstType.FN_DECLARATION:
+                _type_error(
+                    p,
+                    ast.b,
+                    f"'{alias}.{export_name}' is not a public function or variable",
                 )
 
             params = [
@@ -1244,25 +1316,11 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
             if module_alias.ast_type == AstType.IDN and module_alias.value in t.imports:
                 module = t.imports[module_alias.value]
                 export_name = callee.b.value
-                export = None
-                module_node = module.ast.a
-                while module_node is not None:
-                    candidate = module_node
-                    if candidate.ast_type == AstType.PUBLIC_MODIFIER:
-                        candidate = candidate.a
-                    if (
-                        candidate.ast_type == AstType.FN_DECLARATION
-                        and candidate.a.value == export_name
-                        and (
-                            module_node.ast_type == AstType.PUBLIC_MODIFIER
-                            or getattr(module_node, "is_public", False)
-                        )
-                    ):
-                        export = candidate
-                        break
-                    module_node = module_node.next
+                export = module.exports.get(export_name)
                 if export is None:
                     _type_error(p, callee.b, f"'{module_alias.value}.{export_name}' is not a public function")
+                if export.ast_type != AstType.FN_DECLARATION:
+                    _type_error(p, callee.b, f"'{module_alias.value}.{export_name}' is not callable")
 
                 params = [
                     FunctionType.FunctionParam(
@@ -1735,20 +1793,37 @@ def _forward_struct_declaration(
     struct_scope = Scope(ScopeType.STRUCT, s)
     module_name = _get_module_name(p)
     fields = []
-    struct_type = StructType(module_name, struct_name, fields)
+    struct_type = StructType(
+        module_name,
+        struct_name,
+        fields,
+        is_public=ast.is_public,
+    )
 
     for member in _iter_nodes(ast.b):
         if member.ast_type == AstType.FN_DECLARATION:
             _check_method_name(p, member.a)
             for param in _iter_nodes(member.b):
                 _check_member_name(p, param.a)
-            fields.append(
-                _resolve_method_type(p, t, struct_scope, struct_type, member)
+            method_type = _resolve_method_type(
+                p,
+                t,
+                struct_scope,
+                struct_type,
+                member,
             )
+            method_type.is_public = member.is_public
+            fields.append(method_type)
         else:
             _check_member_name(p, member.a)
             field_type = _get_datatype(p, t, struct_scope, member.b)
-            fields.append(StructType.StructField(member.a.value, field_type))
+            fields.append(
+                StructType.StructField(
+                    member.a.value,
+                    field_type,
+                    member.is_public,
+                )
+            )
 
     s.add_variable(
         Variable(
@@ -1776,12 +1851,23 @@ def _forward_union_declaration(
     union_scope = Scope(ScopeType.UNION, s)
     module_name = _get_module_name(p)
     fields = []
-    union_type = UnionType(module_name, union_name, fields)
+    union_type = UnionType(
+        module_name,
+        union_name,
+        fields,
+        is_public=ast.is_public,
+    )
 
     for member in _iter_nodes(ast.b):
         _check_member_name(p, member.a)
         field_type = _get_datatype(p, t, union_scope, member.b)
-        fields.append(UnionType.UnionField(member.a.value, field_type))
+        fields.append(
+            UnionType.UnionField(
+                member.a.value,
+                field_type,
+                member.is_public,
+            )
+        )
 
     s.add_variable(
         Variable(
@@ -2146,7 +2232,10 @@ def _unwrap_public(head: Ast | None) -> list[Ast]:
     """
     nodes = []
     for node in list(_iter_nodes(head)):
-        is_public = node.ast_type == AstType.PUBLIC_MODIFIER
+        is_public = (
+            node.is_public
+            or node.ast_type == AstType.PUBLIC_MODIFIER
+        )
         if is_public:
             node = node.a
         node.is_public = is_public

@@ -218,6 +218,18 @@ Imported modules expose declarations marked `pub`. Relative and prefixed
 imports are loaded once; circular dependencies are handled as one dependency
 graph.
 
+Public modules can export functions, variables, constants, structs, and unions.
+Qualified names use the import alias:
+
+```text
+let p: lib.Point = lib.Point { x = 7 };
+let value: i32 = lib.value;
+lib.println("hello");
+```
+
+Public struct fields and methods are accessible outside the defining module.
+Private fields and methods remain unavailable through an imported type.
+
 ### Test suite
 
 The `tests/` directory contains smoke tests for declarations, expressions,
@@ -235,5 +247,8 @@ the full TinyCC source checkout remains available as a Git submodule under
 - [x] Resolve relative, prefixed, and circular imports.
 - [x] Generate C from the AST.
 - [x] Compile executables through TinyCC.
-- [ ] Complete public struct and union member visibility across modules.
-- [ ] Implement module export validation for types and variables.
+- [x] Import public struct and union types with qualified names.
+- [x] Expose public struct and union fields and methods across modules.
+- [x] Export and import public variables and constants.
+- [x] Complete public struct and union member visibility across modules.
+- [x] Implement module export validation for types and variables.

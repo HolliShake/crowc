@@ -163,6 +163,7 @@ class FunctionType(TypeTag):
         self.return_type: TypeTag = return_type
         self.param_types: list[FunctionType.FunctionParam] = param_types
         self.variadic: bool = variadic
+        self.is_public: bool = False
 
 
 class TypeDef(TypeTag):
@@ -205,13 +206,26 @@ _DYNAMIC_FLAG = (BOOL_SIZE, BOOL_SIZE)
 class StructType(TypeTag):
 
     class StructField:
-        def __init__(self, name: str, type_tag: TypeTag):
+        def __init__(
+            self,
+            name: str,
+            type_tag: TypeTag,
+            is_public: bool = False,
+        ):
             self.name: str = name
             self.type_tag: TypeTag = type_tag
+            self.is_public: bool = is_public
 
 
-    def __init__(self, module_name: str, name: str, fields: list[StructField]):
+    def __init__(
+        self,
+        module_name: str,
+        name: str,
+        fields: list[StructField],
+        is_public: bool = False,
+    ):
         super().__init__(name, module_name + "_" + name)
+        self.module_name: str = module_name
         self.fields: list[StructType.StructField] = fields
 
     def _layout(self) -> tuple[int, int]:
@@ -234,12 +248,25 @@ class StructType(TypeTag):
 class UnionType(TypeTag):
 
     class UnionField:
-        def __init__(self, name: str, type_tag: TypeTag):
+        def __init__(
+            self,
+            name: str,
+            type_tag: TypeTag,
+            is_public: bool = False,
+        ):
             self.name: str = name
             self.type_tag: TypeTag = type_tag
+            self.is_public: bool = is_public
 
-    def __init__(self, module_name: str, name: str, fields: list[UnionField]):
+    def __init__(
+        self,
+        module_name: str,
+        name: str,
+        fields: list[UnionField],
+        is_public: bool = False,
+    ):
         super().__init__(name, module_name + "_" + name)
+        self.module_name: str = module_name
         self.fields: list[UnionType.UnionField] = fields
 
     def _layout(self) -> tuple[int, int]:

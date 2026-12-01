@@ -599,6 +599,10 @@ def _parse_primary(p: Parser) -> Optional[Ast]:
     # A name directly followed by `{` starts a struct or union literal.
     if _check(p, TokenType.IDN):
         name = _parse_identifier(p)
+        if _check(p, "."):
+            _expect(p, ".")
+            member = _parse_identifier(p, optional=False)
+            name = ast_member(name, member)
         if _check(p, "{"):
             return _parse_struct_literal(p, name)
         return name
@@ -611,6 +615,12 @@ def _parse_new(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_NEW)
     type_name = _parse_identifier(p, optional=False)
+    if _check(p, "."):
+        _expect(p, ".")
+        type_name = ast_member(
+            type_name,
+            _parse_identifier(p, optional=False),
+        )
     return ast_new(pos, _parse_struct_literal(p, type_name))
 
 #[private]
@@ -875,7 +885,12 @@ def _parse_type(p: Parser) -> Ast:
         array_of_type = _parse_type(p)
         return ast_array_type(arpos, const_size, array_of_type)
 
-    return _basic_type(p)
+    base = _basic_type(p)
+    if base.ast_type == AstType.IDN and _check(p, "."):
+        _expect(p, ".")
+        member = _parse_identifier(p, optional=False)
+        return ast_member(base, member)
+    return base
 
 
 # ---------------------------------------------------------------------------

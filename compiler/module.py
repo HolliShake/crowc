@@ -21,6 +21,8 @@ class Module:
     module_name: str
     aliases: set[str]
     dependencies: list["Module"]
+    exports: dict[str, Ast]
+    types: dict[str, object]
 
 
 def decode_string(token: str) -> str:
@@ -149,9 +151,46 @@ class ModuleGraph:
             module_name=module_name_from_path(path),
             aliases=set(),
             dependencies=[],
+            exports={},
+            types={},
         )
         self.by_path[path] = module
         self._loading.add(path)
+
+        node = ast.a
+        while node is not None:
+            if node.ast_type == AstType.PUBLIC_MODIFIER:
+                declaration = node.a
+                if declaration.ast_type in (
+                    AstType.FN_DECLARATION,
+                    AstType.STRUCT_DECLARATION,
+                    AstType.UNION_DECLARATION,
+                    AstType.VAR_DECLARATION,
+                    AstType.CONST_DECLARATION,
+                ):
+                    if declaration.ast_type in (
+                        AstType.STRUCT_DECLARATION,
+                        AstType.UNION_DECLARATION,
+                    ):
+                        name = declaration.a.value
+                    elif declaration.ast_type == AstType.FN_DECLARATION:
+                        name = declaration.a.value
+                    else:
+                        initializer = declaration.a
+                        while initializer is not None:
+                            name = initializer.a.value
+                            module.exports[name] = declaration
+                            initializer = initializer.next
+                        node = node.next
+                        continue
+                    if name in module.exports:
+                        raise_compile_error(
+                            source,
+                            f"duplicate public export '{name}'",
+                            declaration.position,
+                        )
+                    module.exports[name] = declaration
+            node = node.next
 
         # Parse imports first. Re-loading a module currently in the graph is
         # intentionally a no-op; the graph records every module once.

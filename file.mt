@@ -53,5 +53,6 @@ fn main(): i32 {
     returnArray()[1];
     helper.value();
     helper.value;
+    const vars:i32 = 100;
     return 1;
 }
