@@ -697,14 +697,29 @@ def _helper_body(node: Ast) -> list[str]:
         ]
 
     type_name = node.b.b.data_type.C()  # type of the parameter `i`
+    type_tag = node.b.b.data_type
 
     if node.helper == "create":
         if getattr(node, "has_construct", False):
-            lines = [
-                f"{type_name} instance = {{0}};",
-                f"{type_name}_construct(&instance);",
-                "instance = i;",
-            ]
+            lines = [f"{type_name} instance = {{0}};"]
+            lines.append(f"{type_name}_construct(&instance);")
+            saved_fields = []
+            for field in getattr(type_tag, "fields", []) or []:
+                if (
+                    not isinstance(field, FunctionType)
+                    and not field.is_public
+                ):
+                    field_type = field.type_tag.C()
+                    saved_name = f"_crowc_saved_{field.name}"
+                    lines.append(
+                        f"{field_type} {saved_name} = instance.{field.name};"
+                    )
+                    saved_fields.append((saved_name, field.name))
+            lines.append("instance = i;")
+            lines.extend(
+                f"instance.{field_name} = {saved_name};"
+                for saved_name, field_name in saved_fields
+            )
         else:
             lines = [f"{type_name} instance = i;"]
         lines.extend([
@@ -725,6 +740,26 @@ def _helper_body(node: Ast) -> list[str]:
             f"*instance = ({type_name}){{0}};",
             f"{type_name}_construct(instance);",
         ])
+        saved_fields = []
+        for field in getattr(type_tag, "fields", []) or []:
+            if (
+                not isinstance(field, FunctionType)
+                and not field.is_public
+            ):
+                field_type = field.type_tag.C()
+                saved_name = f"_crowc_saved_{field.name}"
+                lines.append(
+                    f"{field_type} {saved_name} = instance->{field.name};"
+                )
+                saved_fields.append((saved_name, field.name))
+        lines.append("*instance = i;")
+        lines.extend(
+            f"instance->{field_name} = {saved_name};"
+            for saved_name, field_name in saved_fields
+        )
+        lines.append("instance->dynamic = true;")
+        lines.append("return instance;")
+        return lines
     lines.extend([
         "*instance = i;",
         "instance->dynamic = true;",  # after the copy, which overwrites it
@@ -743,6 +778,16 @@ def _function_definition(p: Parser, node: Ast) -> str:
             for statement in _iter_nodes(node.d)
             for line in _statement(p, statement)
         ]
+        if (
+            node.a is not None
+            and isinstance(node.a.value, str)
+            and node.a.value.endswith("_free")
+        ):
+            body.extend([
+                "if (self->dynamic) {",
+                f"{_INDENT}free(self);",
+                "}",
+            ])
     lines.extend(f"{_INDENT}{line}" for line in body)
     lines.append("}")
     return "\n".join(lines)

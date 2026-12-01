@@ -1,0 +1,18 @@
+import "../core/stringbuilder" as sb;
+
+fn main(): i32 {
+    let builder: sb.StringBuilder = sb.StringBuilder {};
+    let index: i32 = 0;
+    while (index < 1000) {
+        builder.append("x");
+        index++;
+    }
+    if (builder.toString() == null) {
+        builder.free();
+        return 1;
+    }
+    builder.clear();
+    builder.append("safe");
+    builder.free();
+    return 0;
+}

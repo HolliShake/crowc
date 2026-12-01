@@ -12,7 +12,7 @@ from compiler.tinyc import TinyC, TinyCError
 def create_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=os.path.basename(sys.argv[0]),
-        description="Compile or transpile Mark-I source files.",
+        description="Compile or transpile CROWC source files.",
     )
     parser.add_argument(
         "-f",

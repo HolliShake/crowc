@@ -98,6 +98,16 @@ class U64(IntegerType):
     SIGNED = False
 
 
+class USize(IntegerType):
+    SIZE = SIZE_T_SIZE
+    SIGNED = False
+
+    def __init__(self):
+        super().__init__()
+        self.name = "usize"
+        self.c = "size_t"
+
+
 class FloatType(TypeTag):
 
     # Integers with up to this many magnitude bits are stored exactly.
@@ -400,10 +410,28 @@ def can_store(dst: TypeTag, src: TypeTag) -> bool:
             return src.value_bits() <= dst.PRECISION
         return False
 
+    if isinstance(dst, Str):
+        if isinstance(src, Str):
+            return True
+        if isinstance(src, PointerType):
+            return isinstance(
+                _unwrap(src.element_type),
+                (Void, Char),
+            )
+
     if isinstance(dst, PointerType):
         # `*void` accepts any pointer, including a `str`.
         if isinstance(_unwrap(dst.element_type), Void):
             return isinstance(src, (PointerType, Str))
+        if isinstance(src, Str) and isinstance(
+            _unwrap(dst.element_type), Char
+        ):
+            return True
+        # C accepts a `void*` wherever an object pointer is expected.
+        if isinstance(src, PointerType) and isinstance(
+            _unwrap(src.element_type), Void
+        ):
+            return isinstance(dst.element_type, (IntegerType, Char, StructType, UnionType, Void))
         # Pointees must match exactly: widening them would misread memory.
         return isinstance(src, PointerType) and same_type(dst, src)
 

@@ -92,8 +92,8 @@ def resolve_module_path(importer_path: str, spec: str) -> str:
             for directory in executable_directories()
         ]
         for candidate in candidates:
-            if not candidate.lower().endswith(".cr"):
-                candidate += ".cr"
+            if not candidate.lower().endswith(".rv"):
+                candidate += ".rv"
             if os.path.isfile(candidate):
                 return os.path.realpath(candidate)
         candidate = candidates[0]
@@ -107,8 +107,8 @@ def resolve_module_path(importer_path: str, spec: str) -> str:
             os.path.join(os.path.dirname(os.path.abspath(importer_path)), relative)
         )
 
-    if not candidate.lower().endswith(".cr"):
-        candidate += ".cr"
+    if not candidate.lower().endswith(".rv"):
+        candidate += ".rv"
     return os.path.realpath(candidate)
 
 

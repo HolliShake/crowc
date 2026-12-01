@@ -1,17 +1,17 @@
-# mark-I-transpiler
+# CROWC
 
 A small typed language that parses into an AST, generates C, and compiles
 executables with TinyCC.
 
-Source files use the `.cr` extension.
+Source files use the `.rv` extension.
 
 ## Command line
 
 ```text
-python3 main.py -f file.cr
-python3 main.py --file file.cr --out build/file
-python3 main.py -f file.cr --transpile
-python3 main.py -f file.cr --transpile --out out.c
+python3 main.py -f file.rv
+python3 main.py --file file.rv --out build/file
+python3 main.py -f file.rv --transpile
+python3 main.py -f file.rv --transpile --out out.c
 python3 main.py --help
 ```
 
@@ -31,6 +31,7 @@ Types can be named identifiers or built-in types:
 
 - Signed integers: `i8`, `i16`, `i32`, `i64`
 - Unsigned integers: `u8`, `u16`, `u32`, `u64`
+- Pointer-sized unsigned integer: `usize` (`size_t` in C)
 - Floating point: `f32`, `f64`
 - Other built-ins: `bool`, `char`, `str`, `void`
 - Pointers: `*T`, `**T`
@@ -44,10 +45,10 @@ pub fn add(left: i32, right: i32): i32 {
 }
 ```
 
-Imports load `.cr` modules. A prefixed import such as `import "core:io" as io;`
-resolves relative to the script or executable directory as `core/io.cr`.
+Imports load `.rv` modules. A prefixed import such as `import "core:io" as io;`
+resolves relative to the script or executable directory as `core/io.rv`.
 Relative imports resolve from the importing file, for example
-`import "./math" as math;` loads `math.cr` beside the current module. Module
+`import "./math" as math;` loads `math.rv` beside the current module. Module
 paths are loaded once, so circular dependencies are safely handled.
 
 ```text
@@ -123,6 +124,21 @@ heap.free();
 The default `free()` method frees heap-allocated structs. `construct()` is
 called once for both `Builder { ... }` values and `new Builder { ... }`
 pointers.
+
+`StringBuilder` provides heap-managed text operations:
+
+```text
+let builder: StringBuilder = StringBuilder {};
+builder.append("hello");
+builder.append(" world");
+builder.clear();
+builder.append("safe");
+builder.free();
+```
+
+`append()` reallocates safely, `clear()` resets the text, `toString()` exposes
+the current buffer, and `free()` releases both the buffer and dynamic struct
+storage.
 
 Block declarations support `let` and `const`. A `for` initializer can use
 `var`, `let`, or `const`. Declarations use `name: type`, with an optional
@@ -234,7 +250,7 @@ Private fields and methods remain unavailable through an imported type.
 
 The `tests/` directory contains smoke tests for declarations, expressions,
 blocks, conditionals, loops, switch statements, imports, C includes, and
-struct construction. `tests/stress.test.cr` exercises nested loops, switches,
+struct construction. `tests/stress.test.rv` exercises nested loops, switches,
 stack and heap structs, constructors, methods, include calls, and free.
 
 The repository includes a TinyCC binding for executable compilation. TinyCC

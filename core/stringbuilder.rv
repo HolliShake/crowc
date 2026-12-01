@@ -1,0 +1,57 @@
+
+include "<stdlib.h>" {
+    fn malloc(size: usize): *void;
+    fn realloc(ptr: *void, size: usize): *void;
+    fn free(ptr: *void): void;
+}
+
+include "<string.h>" {
+    fn strlen(s: const str): usize;
+    fn strcpy(dst: *char, src: const str): *char;
+    fn strcat(dst: *char, src: const str): *char;
+}
+
+pub struct StringBuilder {
+    buffer: str;
+
+    fn construct(): void {
+        let allocated: *void = malloc(1);
+        if (allocated == null) {
+            self.buffer = "";
+            return;
+        }
+        self.buffer = allocated;
+        strcpy(self.buffer, "");
+    }
+
+    pub fn append(s: str): void {
+        if (s == null) {
+            return;
+        }
+
+        let oldLength: usize = strlen(self.buffer);
+        let appendLength: usize = strlen(s);
+        let required: usize = oldLength + appendLength + 1;
+        let allocated: *void = realloc(self.buffer, required);
+        if (allocated == null) {
+            return;
+        }
+
+        self.buffer = allocated;
+        strcat(self.buffer, s);
+    }
+
+    pub fn clear(): void {
+        strcpy(self.buffer, "");
+    }
+
+    pub fn toString(): str {
+        return self.buffer;
+    }
+
+    pub fn free(): void {
+        free(self.buffer);
+        self.buffer = null;
+    }
+}
+

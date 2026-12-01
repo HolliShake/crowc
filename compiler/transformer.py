@@ -40,6 +40,8 @@ from compiler.typetag import (
     U16,
     U32,
     U64,
+    USize,
+    SIZE_T_SIZE,
     ArrayType,
     Char,
     FunctionType,
@@ -84,6 +86,7 @@ _UNSIGNED_INT_TYPES: dict[str, TypeTag] = {
     "u16": U16(),
     "u32": U32(),
     "u64": U64(),
+    "usize": USize(),
 }
 
 
@@ -329,6 +332,7 @@ _INTEGER_INFO: dict[type, tuple[int, bool]] = {
     U16: (16, False),
     U32: (32, False),
     U64: (64, False),
+    USize: (SIZE_T_SIZE * 8, False),
 }
 
 _COMPARISONS = (
@@ -442,7 +446,10 @@ def _binary_type(p: Parser, ast: Ast) -> TypeTag:
     op = ast.ast_type
     left, right = ast.a.data_type, ast.b.data_type
     numbers = _is_number(left) and _is_number(right)
-    pointers = isinstance(left, PointerType) and isinstance(right, PointerType)
+    pointers = (
+        isinstance(left, (PointerType, Str))
+        and isinstance(right, (PointerType, Str))
+    )
 
     if op in (AstType.LOGAND, AstType.LOGOR):
         _require(p, ast, _is_scalar(left) and _is_scalar(right))
