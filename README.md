@@ -3,15 +3,15 @@
 A small typed language that parses into an AST, generates C, and compiles
 executables with TinyCC.
 
-Source files use the `.mt` extension.
+Source files use the `.cr` extension.
 
 ## Command line
 
 ```text
-python3 main.py -f file.mt
-python3 main.py --file file.mt --out build/file
-python3 main.py -f file.mt --transpile
-python3 main.py -f file.mt --transpile --out out.c
+python3 main.py -f file.cr
+python3 main.py --file file.cr --out build/file
+python3 main.py -f file.cr --transpile
+python3 main.py -f file.cr --transpile --out out.c
 python3 main.py --help
 ```
 
@@ -44,10 +44,10 @@ pub fn add(left: i32, right: i32): i32 {
 }
 ```
 
-Imports load `.mt` modules. A prefixed import such as `import "core:io" as io;`
-resolves relative to the script or executable directory as `core/io.mt`.
+Imports load `.cr` modules. A prefixed import such as `import "core:io" as io;`
+resolves relative to the script or executable directory as `core/io.cr`.
 Relative imports resolve from the importing file, for example
-`import "./math" as math;` loads `math.mt` beside the current module. Module
+`import "./math" as math;` loads `math.cr` beside the current module. Module
 paths are loaded once, so circular dependencies are safely handled.
 
 ```text
@@ -234,7 +234,7 @@ Private fields and methods remain unavailable through an imported type.
 
 The `tests/` directory contains smoke tests for declarations, expressions,
 blocks, conditionals, loops, switch statements, imports, C includes, and
-struct construction. `tests/stress.test.mt` exercises nested loops, switches,
+struct construction. `tests/stress.test.cr` exercises nested loops, switches,
 stack and heap structs, constructors, methods, include calls, and free.
 
 The repository includes a TinyCC binding for executable compilation. TinyCC
