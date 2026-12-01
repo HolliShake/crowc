@@ -4,7 +4,7 @@ from compiler.parser import parse, parser
 from compiler.transformer import Transformer, transform
 from compiler.cgen import generate
 
-file_path = "file.txt"
+file_path = "file.mt"
 file_data = ""
 with open(file_path, "r", encoding="utf-8") as file:
     file_data = file.read()

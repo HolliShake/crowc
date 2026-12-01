@@ -11,6 +11,8 @@ Assumed node layout (matching how transformer.py reads parser nodes):
 
 from __future__ import annotations
 
+import os
+
 from compiler.ast import (
     Ast,
     AstType,
@@ -31,7 +33,12 @@ from compiler.typetag import (
     UnionType,
     Void,
 )
-from compiler.transformer import _decode_string, _get_module_name, transform
+from compiler.module import ModuleGraph
+from compiler.transformer import (
+    _decode_string,
+    _get_module_name,
+    transform_ast,
+)
 
 _INDENT = "    "
 
@@ -341,7 +348,8 @@ def _global_declarations(
             value = "" if default is None else f" = {default}"
 
         lines.append(
-            f"{_line_directive(p, initializer.position)}\n{c_type} {name}{value}"
+            f"{_line_directive(p, initializer.position)}\n"
+            f"{c_type} {name}{value};"
         )
 
     return lines
@@ -631,6 +639,8 @@ def _statement_lines(p: Parser, node: Ast) -> list[str]:
         return _variables(p, node, _expression_value, zero_fill=True)
 
     if ast_type == AstType.EXPRESSION_STATEMENT:
+        if getattr(node.a, "imported_member", False):
+            return [f"(void){_expression(p, node.a, True)};"]
         return [f"{_expression(p, node.a, True)};"]
 
     if ast_type == AstType.RETURN_STATEMENT:
@@ -816,12 +826,18 @@ def _order_definitions(
     return ordered
 
 
-def _c_main(main_function: Ast, init_name: str | None) -> str:
+def _c_main(
+    main_function: Ast,
+    init_name: str | None,
+    dependency_init_names: list[str] | None = None,
+) -> str:
     """Generate the C entry point, which calls the module's `main`."""
     call = f"{main_function.a.value}()"
     lines = ["int main(void) {"]
 
     # Globals must be ready before the program starts.
+    for dependency_init_name in dependency_init_names or []:
+        lines.append(f"{_INDENT}{dependency_init_name}();")
     if init_name is not None:
         lines.append(f"{_INDENT}{init_name}();")
 
@@ -840,7 +856,13 @@ def _wrap_module(module_name: str, body: str) -> str:
     return f"#ifndef {guard}\n#define {guard}\n\n{body}\n\n#endif\n"
 
 
-def generate_program(p: Parser, program: Ast) -> str:
+def generate_program(
+    p: Parser,
+    program: Ast,
+    is_main: bool = True,
+    dependency_init_names: list[str] | None = None,
+    initializer_name: str | None = None,
+) -> str:
     """Generate C source from an already transformed program."""
     typedefs: list[str] = []
     definitions: dict[str, tuple[str, list[TypeTag]]] = {}
@@ -884,7 +906,7 @@ def generate_program(p: Parser, program: Ast) -> str:
         definitions[name] = (_array_definition(array_type), [array_type.element_type])
 
     module_name = _get_module_name(p)
-    init_name = f"{module_name}_initializer"
+    init_name = initializer_name or f"{module_name}_initializer"
     prototypes = [
         f"{_line_directive(p, f.position)}\n{_signature(p, f)};"
         for f in functions
@@ -899,14 +921,24 @@ def generate_program(p: Parser, program: Ast) -> str:
     if runtime:
         prototypes.append(f"void {init_name}(void);")
         definitions_of_functions.append(_module_init(init_name, runtime))
+    else:
+        prototypes.append(f"void {init_name}(void);")
+        definitions_of_functions.append(
+            _module_init(init_name, [])
+        )
 
-    # The transformer guarantees that the module has a `main` function.
-    main_function = next(
-        f for f in functions if f.a.value == f"{module_name}_main"
-    )
-    definitions_of_functions.append(
-        _c_main(main_function, init_name if runtime else None)
-    )
+    # Only executable modules receive a C main function.
+    if is_main:
+        main_function = next(
+            f for f in functions if f.a.value == f"{module_name}_main"
+        )
+        definitions_of_functions.append(
+            _c_main(
+                main_function,
+                init_name,
+                dependency_init_names,
+            )
+        )
 
     # Prototypes may name types that are only typedef'd so far, even by value.
     sections = [
@@ -924,5 +956,59 @@ def generate_program(p: Parser, program: Ast) -> str:
 
 
 def generate(p: Parser) -> str:
-    """Parse, transform and generate C source."""
-    return generate_program(p, transform(p))
+    """Load imports, transform the dependency graph, and generate C source."""
+    graph = ModuleGraph(p.source_file)
+    modules = graph.load()
+
+    units = []
+    root_path = os.path.realpath(p.source_file.path)
+    dependency_init_names: list[str] = []
+    for module in modules:
+        if os.path.realpath(module.path) == root_path:
+            continue
+        aliases = sorted(module.aliases)
+        public_names = []
+        if aliases:
+            source_node = module.ast.a
+            while source_node is not None:
+                declaration = source_node
+                if declaration.ast_type == AstType.PUBLIC_MODIFIER:
+                    declaration = declaration.a
+                    if declaration.ast_type == AstType.FN_DECLARATION:
+                        public_names.append(declaration.a.value)
+                source_node = source_node.next
+
+        transformed = transform_ast(module.parser, module.ast, require_main=False)
+        if aliases:
+            alias = aliases[0]
+            for node in _iter_nodes(transformed.a):
+                if node.ast_type == AstType.FN_DECLARATION:
+                    for export_name in public_names:
+                        if node.a.value.endswith(f"_{export_name}"):
+                            node.a.value = f"{alias}_{export_name}"
+                            break
+        if aliases:
+            alias = aliases[0]
+            module_init_name = f"{alias}_initializer"
+            dependency_init_names.append(module_init_name)
+        else:
+            module_init_name = f"{module.module_name}_initializer"
+        units.append(
+            generate_program(
+                module.parser,
+                transformed,
+                is_main=False,
+                initializer_name=module_init_name,
+            )
+        )
+
+    transformed_root = transform_ast(p, graph.by_path[root_path].ast, require_main=True)
+    units.append(
+        generate_program(
+            p,
+            transformed_root,
+            is_main=True,
+            dependency_init_names=dependency_init_names,
+        )
+    )
+    return "\n\n".join(units)

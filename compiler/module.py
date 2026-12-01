@@ -1,0 +1,187 @@
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from compiler.ast import Ast, AstType
+from compiler.error import raise_compile_error
+from compiler.keyword import is_keyword
+from compiler.parser import parser, parse
+from compiler.position import Position
+from compiler.source_file import SourceFile
+
+
+@dataclass
+class Module:
+    path: str
+    source_file: SourceFile
+    parser: object
+    ast: Ast
+    module_name: str
+    aliases: set[str]
+    dependencies: list["Module"]
+
+
+def decode_string(token: str) -> str:
+    def decode(match: re.Match) -> str:
+        body = match.group(1)
+        if body[0] in "uU":
+            return chr(int(body[1:], 16))
+        return {
+            "n": "\n",
+            "t": "\t",
+            "r": "\r",
+            "0": "\0",
+            "\\": "\\",
+            "'": "'",
+            '"': '"',
+        }[body]
+
+    return re.sub(r"\\(u.{4}|U.{8}|.)", decode, token[1:-1])
+
+
+def module_name_from_path(path: str) -> str:
+    name = PurePosixPath(path.replace("\\", "/")).stem
+    if not name:
+        name = "module"
+    if not name[0].isidentifier() and f"a{name[0]}".isidentifier():
+        name = f"_{name}"
+    first = name[0]
+    rest = "".join(c if f"a{c}".isidentifier() else "_" for c in name[1:])
+    identifier = first + rest
+    return f"_{identifier}" if is_keyword(identifier) else identifier
+
+
+def executable_directories() -> list[str]:
+    directories: list[str] = []
+
+    bundle_directory = getattr(sys, "_MEIPASS", None)
+    if bundle_directory:
+        directories.append(os.path.abspath(bundle_directory))
+
+    if getattr(sys, "frozen", False):
+        executable_directory = os.path.dirname(os.path.abspath(sys.executable))
+        directories.append(executable_directory)
+    else:
+        main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+        if main_file:
+            directories.append(os.path.dirname(os.path.abspath(main_file)))
+        elif sys.argv:
+            directories.append(os.path.dirname(os.path.abspath(sys.argv[0])))
+        else:
+            directories.append(os.getcwd())
+
+    return list(dict.fromkeys(directories))
+
+
+def executable_directory() -> str:
+    return executable_directories()[0]
+
+
+def resolve_module_path(importer_path: str, spec: str) -> str:
+    spec = spec.strip().replace("\\", "/")
+    if ":" in spec:
+        prefix, remainder = spec.split(":", 1)
+        prefix_parts = [part for part in prefix.replace(".", "/").split("/") if part]
+        remainder_parts = [part for part in remainder.split("/") if part]
+        candidates = [
+            os.path.join(directory, *prefix_parts, *remainder_parts)
+            for directory in executable_directories()
+        ]
+        for candidate in candidates:
+            if not candidate.lower().endswith(".mt"):
+                candidate += ".mt"
+            if os.path.isfile(candidate):
+                return os.path.realpath(candidate)
+        candidate = candidates[0]
+    else:
+        relative = spec
+        if relative.startswith("./"):
+            relative = relative[2:]
+        elif relative.startswith("../"):
+            relative = relative
+        candidate = os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(importer_path)), relative)
+        )
+
+    if not candidate.lower().endswith(".mt"):
+        candidate += ".mt"
+    return os.path.realpath(candidate)
+
+
+class ModuleGraph:
+    def __init__(self, root: SourceFile):
+        self.root = root
+        self.modules: list[Module] = []
+        self.by_path: dict[str, Module] = {}
+        self._loading: set[str] = set()
+
+    def load(self) -> list[Module]:
+        self._load(self.root.path, self.root.content)
+        return self.modules
+
+    def resolve(self, importer_path: str, spec: str) -> Module:
+        path = resolve_module_path(importer_path, spec)
+        if not os.path.isfile(path):
+            with open(importer_path, "r", encoding="utf-8") as file:
+                source = SourceFile(importer_path, file.read())
+            raise_compile_error(source, f"import '{spec}' not found: {path}", Position(0, 0))
+        return self._load(path)
+
+    def _load(self, path: str, content: str | None = None) -> Module:
+        path = os.path.realpath(path)
+        if path in self.by_path:
+            return self.by_path[path]
+
+        if content is None:
+            with open(path, "r", encoding="utf-8") as file:
+                content = file.read()
+        source = SourceFile(path, content)
+        p = parser(source)
+        ast = parse(p)
+
+        module = Module(
+            path=path,
+            source_file=source,
+            parser=p,
+            ast=ast,
+            module_name=module_name_from_path(path),
+            aliases=set(),
+            dependencies=[],
+        )
+        self.by_path[path] = module
+        self._loading.add(path)
+
+        # Parse imports first. Re-loading a module currently in the graph is
+        # intentionally a no-op; the graph records every module once.
+        for declaration in self._top_level(ast):
+            if declaration.ast_type == AstType.IMPORT_DECLARATION:
+                spec = decode_string(declaration.a.value)
+                resolved = resolve_module_path(path, spec)
+                if not os.path.isfile(resolved):
+                    raise_compile_error(
+                        source,
+                        f"import '{spec}' not found: {resolved}",
+                        declaration.position,
+                    )
+                imported = self._load(resolved)
+                alias = (
+                    declaration.b.value
+                    if declaration.b is not None
+                    else spec.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+                )
+                imported.aliases.add(alias)
+
+        self._loading.discard(path)
+        self.modules.append(module)
+        return module
+
+    @staticmethod
+    def _top_level(ast: Ast) -> list[Ast]:
+        nodes = []
+        node = ast.a
+        while node is not None:
+            nodes.append(node)
+            node = node.next
+        return nodes

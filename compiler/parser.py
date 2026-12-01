@@ -908,7 +908,7 @@ def _parse_top_level_statement(p: Parser) -> Optional[Ast]:
 def _parse_import_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_IMPORT)
-    module_name = _parse_identifier(p, optional=False)
+    module_name = _parse_string(p, optional=False)
     alias = None
     if _check(p, KEY_AS):
         _expect(p, KEY_AS)

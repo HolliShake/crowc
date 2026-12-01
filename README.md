@@ -33,7 +33,11 @@ import math;
 import collections as collections;
 ```
 
-Imports are parsed into the AST, but module resolution is not implemented yet.
+Imports load `.mt` modules. A prefixed import such as `import "core:io" as io;`
+resolves relative to the script or executable directory as `core/io.mt`.
+Relative imports resolve from the importing file, for example
+`import "./math" as math;` loads `math.mt` beside the current module. Module
+paths are loaded once, so circular dependencies are safely handled.
 
 Top-level declarations include `struct`, `union`, `fn`, `var`, and `const`.
 `pub` can mark top-level declarations and struct/union members. Structs support

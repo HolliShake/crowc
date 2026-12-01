@@ -36,10 +36,14 @@ fn returnArray(): [10]i32 {
     return [1,2,3];
 } 
 
+import "./tests/import_helper" as helper;
+
 fn main(): i32 {
     ++x;
     add(1, 2);
     let x: [10]i32 = [1,2,3];
     returnArray()[1];
+    helper.value();
+    helper.value;
     return 1;
 }

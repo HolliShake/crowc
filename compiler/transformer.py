@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import operator
+import os
 import re
 from collections.abc import Callable
 from functools import lru_cache
@@ -25,6 +26,7 @@ from compiler.error import raise_compile_error
 from compiler.keyword import is_keyword
 from compiler.parser import Parser, parse
 from compiler.scope import Scope, ScopeType, Variable
+from compiler.module import ModuleGraph, decode_string, resolve_module_path
 from compiler.typetag import (
     F32,
     F64,
@@ -101,6 +103,9 @@ class Transformer:
         self.return_type: TypeTag | None = None
         self.loop_depth: int = 0
         self.switch_depth: int = 0
+        self.require_main = True
+        self.imports = {}
+        self.module_prefix: str | None = None
         # Every array type used, by C name. Element types come first.
         self.array_types: dict[str, ArrayType] = {}
 
@@ -1100,13 +1105,179 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
     elif ast_type == AstType.MEMBER:
         # `b` is a member name, not a variable, so it is not looked up.
+        if (
+            ast.a.ast_type == AstType.IDN
+            and ast.a.value in t.imports
+        ):
+            alias = ast.a.value
+            export_name = ast.b.value
+            module = t.imports[alias]
+
+            export = None
+            module_node = module.ast.a
+            while module_node is not None:
+                candidate = module_node
+                if candidate.ast_type == AstType.PUBLIC_MODIFIER:
+                    candidate = candidate.a
+                if (
+                    candidate.ast_type == AstType.FN_DECLARATION
+                    and candidate.a.value == export_name
+                    and (
+                        module_node.ast_type == AstType.PUBLIC_MODIFIER
+                        or getattr(module_node, "is_public", False)
+                    )
+                ):
+                    export = candidate
+                    break
+                module_node = module_node.next
+
+            if export is None:
+                _type_error(
+                    p,
+                    ast.b,
+                    f"'{alias}.{export_name}' is not a public function",
+                )
+
+            params = [
+                FunctionType.FunctionParam(
+                    param.a.value,
+                    _get_datatype(p, t, s, param.b),
+                )
+                for param in _iter_nodes(export.b)
+            ]
+            return_type = (
+                Void()
+                if export.c.ast_type == AstType.VOID
+                else _get_datatype(p, t, s, export.c)
+            )
+            function_type = FunctionType(return_type, params)
+            function_type.method_name = None
+
+            ast.ast_type = AstType.IDN
+            ast.value = f"{alias}_{export_name}"
+            ast.a = None
+            ast.b = None
+            ast.data_type = function_type
+            ast.is_const = True
+            ast.imported_member = True
+            return ast
+
         ast.a = visit(ast.a)
+        if (
+            ast.a.ast_type == AstType.IDN
+            and ast.a.value in t.imports
+        ):
+            alias = ast.a.value
+            export_name = ast.b.value
+            module = t.imports[alias]
+
+            export = None
+            module_node = module.ast.a
+            while module_node is not None:
+                candidate = module_node
+                if candidate.ast_type == AstType.PUBLIC_MODIFIER:
+                    candidate = candidate.a
+                if (
+                    candidate.ast_type == AstType.FN_DECLARATION
+                    and candidate.a.value == export_name
+                    and (
+                        module_node.ast_type == AstType.PUBLIC_MODIFIER
+                        or getattr(module_node, "is_public", False)
+                    )
+                ):
+                    export = candidate
+                    break
+                module_node = module_node.next
+
+            if export is None:
+                _type_error(
+                    p,
+                    ast.b,
+                    f"'{alias}.{export_name}' is not a public function",
+                )
+
+            params = [
+                FunctionType.FunctionParam(
+                    param.a.value,
+                    _get_datatype(p, t, s, param.b),
+                )
+                for param in _iter_nodes(export.b)
+            ]
+            return_type = (
+                Void()
+                if export.c.ast_type == AstType.VOID
+                else _get_datatype(p, t, s, export.c)
+            )
+            function_type = FunctionType(return_type, params)
+            function_type.method_name = None
+
+            ast.ast_type = AstType.IDN
+            ast.value = f"{alias}_{export_name}"
+            ast.a = None
+            ast.b = None
+            ast.data_type = function_type
+            ast.is_const = True
+            return ast
         ast.data_type = ast.b.data_type = _member_type(p, ast)
 
     elif ast_type == AstType.CALL:
         callee = ast.a
         while callee.ast_type == AstType.PARENTHESIZED:
             callee = callee.a
+
+        if callee.ast_type == AstType.MEMBER:
+            module_alias = callee.a
+            while module_alias.ast_type == AstType.PARENTHESIZED:
+                module_alias = module_alias.a
+            if module_alias.ast_type == AstType.IDN and module_alias.value in t.imports:
+                module = t.imports[module_alias.value]
+                export_name = callee.b.value
+                export = None
+                module_node = module.ast.a
+                while module_node is not None:
+                    candidate = module_node
+                    if candidate.ast_type == AstType.PUBLIC_MODIFIER:
+                        candidate = candidate.a
+                    if (
+                        candidate.ast_type == AstType.FN_DECLARATION
+                        and candidate.a.value == export_name
+                        and (
+                            module_node.ast_type == AstType.PUBLIC_MODIFIER
+                            or getattr(module_node, "is_public", False)
+                        )
+                    ):
+                        export = candidate
+                        break
+                    module_node = module_node.next
+                if export is None:
+                    _type_error(p, callee.b, f"'{module_alias.value}.{export_name}' is not a public function")
+
+                params = [
+                    FunctionType.FunctionParam(
+                        param.a.value,
+                        _get_datatype(p, t, s, param.b),
+                    )
+                    for param in _iter_nodes(export.b)
+                ]
+                return_type = (
+                    Void()
+                    if export.c.ast_type == AstType.VOID
+                    else _get_datatype(p, t, s, export.c)
+                )
+                function_type = FunctionType(return_type, params)
+                function_type.method_name = None
+                call_b = _visit_expression_list(p, t, s, ast.b)
+                ast.b = call_b
+                ast.a = ast_terminal(
+                    AstType.IDN,
+                    callee.position,
+                    f"{module_alias.value}_{export_name}",
+                )
+                ast.a.data_type = function_type
+                ast.b = call_b
+                _check_arguments(p, function_type, ast)
+                ast.data_type = return_type
+                return ast
 
         if callee.ast_type == AstType.MEMBER:
             return _visit_method_call(p, t, s, ast, callee)
@@ -1960,6 +2131,31 @@ def _reject_import(p: Parser, ast: Ast) -> None:
     _type_error(p, ast, "'import' is not supported yet")
 
 
+def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list[Ast]:
+    graph = ModuleGraph(p.source_file)
+    graph.load()
+    remaining = []
+
+    for node in declarations:
+        if node.ast_type != AstType.IMPORT_DECLARATION:
+            remaining.append(node)
+            continue
+
+        spec = decode_string(node.a.value)
+        path = resolve_module_path(p.source_file.path, spec)
+        if not os.path.isfile(path):
+            _type_error(p, node, f"import '{spec}' not found: {path}")
+
+        module = graph.by_path.get(os.path.realpath(path))
+        if module is None:
+            module = graph.resolve(p.source_file.path, spec)
+
+        alias = node.b.value if node.b is not None else spec.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        t.imports[alias] = module
+
+    return remaining
+
+
 # ---------------------------------------------------------------------------
 # Program and dispatch
 # ---------------------------------------------------------------------------
@@ -1978,10 +2174,11 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     ast.a = _link_nodes(declarations)
 
     for node in declarations:
-        if node.ast_type == AstType.IMPORT_DECLARATION:
-            _reject_import(p, node)
         if node.ast_type in (AstType.STRUCT_DECLARATION, AstType.UNION_DECLARATION):
             node.b = _link_nodes(_unwrap_public(node.b))
+
+    declarations = _process_imports(p, t, declarations)
+    ast.a = _link_nodes(declarations)
 
     _check_reserved_global_names(p, declarations)
 
@@ -1997,7 +2194,8 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
         if node.ast_type == AstType.FN_DECLARATION:
             _forward_function_declaration(p, t, scope, node)
 
-    _check_main_function(p, scope, ast, declarations)
+    if t.require_main:
+        _check_main_function(p, scope, ast, declarations)
 
     # Pass 2: transform, keeping the returned nodes.
     transformed = []
@@ -2028,7 +2226,7 @@ def _visit(p: Parser, t: Transformer, s: Scope | None, ast: Ast) -> Ast:
     elif ast.ast_type in _TOP_LEVEL_STATEMENTS:
         return _transform_top_level_statement(p, t, s, ast)
     elif ast.ast_type == AstType.IMPORT_DECLARATION:
-        _reject_import(p, ast)
+        return ast
 
     raise_compile_error(p.source_file, "unsupported AST type", ast.position)
 
@@ -2038,3 +2236,9 @@ Transformer.visitor = _visit
 
 def transform(p: Parser) -> Ast:
     return Transformer.visitor(p, Transformer(), None, parse(p))
+
+
+def transform_ast(p: Parser, ast: Ast, require_main: bool = True) -> Ast:
+    transformer = Transformer()
+    transformer.require_main = require_main
+    return Transformer.visitor(p, transformer, None, ast)
