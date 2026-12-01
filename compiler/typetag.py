@@ -153,10 +153,16 @@ class FunctionType(TypeTag):
             self.name: str = name
             self.type_tag: TypeTag = type_tag
 
-    def __init__(self, return_type: TypeTag, param_types: list[FunctionParam]):
+    def __init__(
+        self,
+        return_type: TypeTag,
+        param_types: list[FunctionParam],
+        variadic: bool = False,
+    ):
         super().__init__("fn", "fn")
         self.return_type: TypeTag = return_type
         self.param_types: list[FunctionType.FunctionParam] = param_types
+        self.variadic: bool = variadic
 
 
 class TypeDef(TypeTag):

@@ -957,9 +957,17 @@ def generate_program(
         )
 
     # Prototypes may name types that are only typedef'd so far, even by value.
-    sections = [
+    standard_headers = (
         "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
-        "#include <stdio.h>\n#include <stdlib.h>",
+        "#include <stdio.h>\n#include <stdlib.h>"
+    )
+    include_headers = [
+        f"#include {header}"
+        for header in getattr(program, "include_headers", [])
+        if header not in ("<stdbool.h>", "<stddef.h>", "<stdint.h>", "<stdio.h>", "<stdlib.h>")
+    ]
+    sections = [
+        "\n".join([standard_headers, *include_headers]),
         "\n".join(typedefs),
         "\n".join(prototypes),
         "\n\n".join(_order_definitions(definitions)),

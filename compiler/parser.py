@@ -2,9 +2,9 @@ import re
 import string
 from typing import Callable, Literal, NoReturn, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement, ast_struct_literal, ast_field_initializer, ast_new
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement, ast_include_statement, ast_c_function_proto, ast_struct_literal, ast_field_initializer, ast_new
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, KEY_NEW, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_INCLUDE, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, KEY_NEW, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -30,8 +30,8 @@ class Parser:
 
 # Longest operators first so that maximal munch works.
 _OPERATORS = (
-    "<<=", ">>=", "==", "!=", "<=", ">=",
-    "&&", "||", "->", "=>", "::", "+=",
+    "...", "<<=", ">>=", "==", "!=", "<=", ">=",
+    "&&", "||", "->", "=>", "+=",
     "-=", "*=", "/=", "%=", "&=", "|=",
     "^=", "<<", ">>", "++", "--", "+",
     "-", "*", "/", "%", "=", "<",
@@ -886,6 +886,8 @@ def _parse_type(p: Parser) -> Ast:
 def _parse_top_level_statement(p: Parser) -> Optional[Ast]:
     if _check(p, KEY_IMPORT):
         return _parse_import_statement(p)
+    elif _check(p, KEY_INCLUDE):
+        return _parse_include_statement(p)
     elif _check(p, KEY_PUB):
         modifier_position = p.lookahead.position
         _expect(p, KEY_PUB)
@@ -915,6 +917,95 @@ def _parse_import_statement(p: Parser) -> Ast:
         alias = _parse_identifier(p, optional=False)
     _expect(p, ";")
     return ast_import_statement(pos, module_name, alias)
+
+#[private]
+def _parse_include_statement(p: Parser) -> Ast:
+    #[internal_helper]
+    def _parse_function_parameter(p: Parser) -> Optional[Ast]:
+        pos = p.lookahead.position
+        if p.lookahead.value == "...":
+            return None
+        # optional: an absent name simply ends the (possibly empty) parameter list.
+        name = _parse_identifier(p, optional=True)
+        if name is None:
+            return None
+        _expect(p, ":")
+        if _check(p, KEY_CONST):
+            _expect(p, KEY_CONST)
+        param_type = _parse_type(p)
+        return ast_variable_initializer(pos, name, param_type, None)
+
+    #[internal_helper]
+    def _parse_variable_declaration(p: Parser, keyword: str) -> Ast:
+        pos = p.lookahead.position
+        _expect(p, keyword)
+
+        ast_type = _DECLARATION_AST_TYPES[keyword]
+
+        #[internal_helper]
+        def parse_initializer(p: Parser) -> Ast:
+            # Declarations always need at least one name, and a name after every ',',
+            # so a missing identifier is an error here rather than the end of the list.
+            initializer_pos = p.lookahead.position
+            vname = _parse_identifier(p, optional=False)
+            _expect(p, ":")
+            vtype = _parse_type(p)
+            _expect(p, ";")
+            return ast_variable_initializer(initializer_pos, vname, vtype, None)
+
+        initializers = _parse_list(p, parse_initializer, delimiter=",", what="declaration")
+        _expect(p, ";")
+        return ast_variable_declaration(ast_type, pos, initializers)
+
+    #[internal_helper]
+    def _parse_c_function_proto(p: Parser) -> Ast:
+        fnpos = p.lookahead.position
+        _expect(p, KEY_FN)
+        fnname = _parse_identifier(p, optional=False)
+        _expect(p, "(")
+        fn_param_head = _parse_function_parameter(p)
+        fn_param_tail = fn_param_head
+        while fn_param_tail is not None and _check(p, ","):
+            _expect(p, ",")
+            param = _parse_function_parameter(p)
+            if param is None:
+                break
+            if fn_param_head is None:
+                fn_param_head = param
+            else:
+                fn_param_tail.next = param
+            fn_param_tail = param
+        fnparam = fn_param_head
+        variadict = p.lookahead.value == "..."
+        if variadict:
+            _expect(p, "...")
+        _expect(p, ")")
+        _expect(p, ":")
+        return_type = _parse_type(p)
+        _expect(p, ";")
+        return ast_c_function_proto(
+            fnpos,
+            fnname,
+            fnparam,
+            return_type,
+            variadict,
+        )
+
+    #[internal_helper]
+    def _parse_include_body(p: Parser) -> Ast:
+        if _check(p, KEY_VAR) or _check(p, KEY_CONST):
+            return _parse_variable_declaration(p, p.lookahead.value)
+        elif _check(p, KEY_FN):
+            return _parse_c_function_proto(p)
+        return None
+   
+    pos = p.lookahead.position
+    _expect(p, KEY_INCLUDE)
+    file_name = _parse_string(p, optional=False)
+    _expect(p, "{")
+    prototypes = _parse_list(p, _parse_include_body, what="C prototype") 
+    _expect(p, "}")
+    return ast_include_statement(pos, file_name, prototypes)
 
 #[private]
 def _parse_field_declaration(p: Parser, modifier_position: Optional[Position]) -> Ast:

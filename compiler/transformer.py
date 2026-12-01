@@ -106,6 +106,7 @@ class Transformer:
         self.require_main = True
         self.imports = {}
         self.module_prefix: str | None = None
+        self.include_headers: list[str] = []
         # Every array type used, by C name. Element types come first.
         self.array_types: dict[str, ArrayType] = {}
 
@@ -922,6 +923,17 @@ def _check_arguments(
     if method_type.method_name is not None:
         params = params[1:]  # `self` is passed implicitly
     arguments = list(_iter_nodes(call.b))
+
+    if method_type.variadic:
+        if len(arguments) < len(params):
+            _type_error(
+                p,
+                call,
+                f"expected at least {len(params)} argument(s), got {len(arguments)}",
+            )
+        for param, argument in zip(params, arguments):
+            _check_store(p, param.type_tag, argument)
+        return
 
     if len(arguments) != len(params):
         _type_error(
@@ -2142,6 +2154,60 @@ def _unwrap_public(head: Ast | None) -> list[Ast]:
     return nodes
 
 
+def _process_includes(
+    p: Parser,
+    t: Transformer,
+    scope: Scope,
+    declarations: list[Ast],
+) -> list[Ast]:
+    remaining = []
+
+    for node in declarations:
+        if node.ast_type != AstType.INCLUDE_DECLARATION:
+            remaining.append(node)
+            continue
+
+        header = _decode_string(node.a.value)
+        if header not in t.include_headers:
+            t.include_headers.append(header)
+
+        for proto in _iter_nodes(node.b):
+            name = proto.a.value
+            _check_user_name(p, name, proto.a.position)
+            if scope.exists(name, recurse=False):
+                _type_error(p, proto.a, f"'{name}' already exists in scope")
+
+            params = []
+            for param in _iter_nodes(proto.b):
+                param_type = _get_datatype(p, t, scope, param.b)
+                params.append(
+                    FunctionType.FunctionParam(param.a.value, param_type)
+                )
+
+            return_type = (
+                Void()
+                if proto.c.ast_type == AstType.VOID
+                else _get_datatype(p, t, scope, proto.c)
+            )
+            function_type = FunctionType(
+                return_type,
+                params,
+                variadic=proto.variadic,
+            )
+            function_type.method_name = None
+            scope.add_variable(
+                Variable(
+                    file_name="",
+                    name=name,
+                    type_tag=function_type,
+                    is_const=True,
+                    position=proto.position,
+                )
+            )
+
+    return remaining
+
+
 def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list[Ast]:
     graph = ModuleGraph(p.source_file)
     graph.load()
@@ -2188,8 +2254,12 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
         if node.ast_type in (AstType.STRUCT_DECLARATION, AstType.UNION_DECLARATION):
             node.b = _link_nodes(_unwrap_public(node.b))
 
+    declarations = _process_includes(p, t, scope, declarations)
+    ast.a = _link_nodes(declarations)
+
     declarations = _process_imports(p, t, declarations)
     ast.a = _link_nodes(declarations)
+    ast.include_headers = list(t.include_headers)
 
     _check_reserved_global_names(p, declarations)
 

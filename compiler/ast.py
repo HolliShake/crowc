@@ -71,6 +71,8 @@ class AstType(enum.Enum):
     POINTER_TYPE          = enum.auto()
     ARRAY_TYPE            = enum.auto()
     # Top-level
+    C_FUNCTION_PROTOTYPE = enum.auto()
+    INCLUDE_DECLARATION  = enum.auto()
     IMPORT_DECLARATION   = enum.auto()
     STRUCT_DECLARATION    = enum.auto()
     UNION_DECLARATION     = enum.auto()
@@ -225,7 +227,9 @@ class Ast:
         self.is_public: bool = False
         self.helper: str | None = None
         self.has_construct: bool = False
+        self.variadic: bool = False
         self.array_types: list[object] = []
+        self.include_headers: list[str] = []
 
     def __str__(self):
         if is_terminal_expression(self.ast_type):
@@ -350,6 +354,32 @@ def ast_import_statement(position: Position, module_name: Ast, alias: Ast | None
     node = Ast(AstType.IMPORT_DECLARATION, position)
     node.a = module_name
     node.b = alias
+    return node
+
+
+def ast_include_statement(
+    position: Position,
+    file_name: Ast,
+    prototypes: Ast | None,
+) -> Ast:
+    node = Ast(AstType.INCLUDE_DECLARATION, position)
+    node.a = file_name
+    node.b = prototypes
+    return node
+
+
+def ast_c_function_proto(
+    position: Position,
+    name: Ast,
+    params: Ast | None,
+    return_type: Ast,
+    variadic: bool = False,
+) -> Ast:
+    node = Ast(AstType.C_FUNCTION_PROTOTYPE, position)
+    node.a = name
+    node.b = params
+    node.c = return_type
+    node.variadic = variadic
     return node
 
 def ast_pointer_type(position: Position, depth: int, pointee_type: Ast) -> Ast:

@@ -1,8 +1,12 @@
+import "core:io";
+
 struct Dog {
+    name: str;
     age:i32;
     fn construct(): void {
         self.age = 1;
     }
+
     fn bark(a:i32):i32 {
         return 1;
     }
@@ -42,6 +46,7 @@ fn returnArray(): [10]i32 {
 import "./tests/import_helper" as helper;
 
 fn main(): i32 {
+    io.println("Hello World!");
     ++x;
     add(1, 2);
     let x: [10]i32 = [1,2,3];
