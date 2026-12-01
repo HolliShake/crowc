@@ -22,6 +22,7 @@ class Variable:
 class ScopeType(enum.Enum):
     GLOBAL   = enum.auto()
     LOCAL    = enum.auto()
+    BLOCK    = enum.auto()
     LOOP     = enum.auto()
     STRUCT   = enum.auto() # for struct
     UNION    = enum.auto() # for union types

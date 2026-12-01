@@ -95,6 +95,11 @@ def _iter_nodes(node: Ast | None):
         node = node.next
 
 
+def _line_directive(p: Parser, position) -> str:
+    filename = "".join(_escape(char, _STRING_ESCAPES) for char in p.source_file.path)
+    return f'#line {position.line + 1} "{filename}"'
+
+
 def _name(p: Parser, node: Ast | str, position) -> str:
     """Return a C-safe name from a terminal node or a plain string."""
     name = node if isinstance(node, str) else node.value
@@ -260,7 +265,9 @@ def _variables(
             # A garbage `dynamic` flag would make `free` crash.
             value = f" = {_default_value(data_type) or '{0}'}"
 
-        lines.append(f"{c_type} {name}{value};")
+        lines.append(
+            f"{_line_directive(p, initializer.position)}\n{c_type} {name}{value};"
+        )
 
     return lines
 
@@ -333,7 +340,9 @@ def _global_declarations(
             default = _default_value(data_type)
             value = "" if default is None else f" = {default}"
 
-        lines.append(f"{c_type} {name}{value};")
+        lines.append(
+            f"{_line_directive(p, initializer.position)}\n{c_type} {name}{value}"
+        )
 
     return lines
 
@@ -608,6 +617,13 @@ def _expression_value(p: Parser, node: Ast) -> str:
 
 
 def _statement(p: Parser, node: Ast) -> list[str]:
+    return [
+        _line_directive(p, node.position),
+        *_statement_lines(p, node),
+    ]
+
+
+def _statement_lines(p: Parser, node: Ast) -> list[str]:
     """Generate the C lines of one statement."""
     ast_type = node.ast_type
 
@@ -692,7 +708,7 @@ def _helper_body(node: Ast) -> list[str]:
 
 
 def _function_definition(p: Parser, node: Ast) -> str:
-    lines = [f"{_signature(p, node)} {{"]
+    lines = [_line_directive(p, node.position), f"{_signature(p, node)} {{"]
     if getattr(node, "helper", None):
         body = _helper_body(node)
     else:
@@ -856,8 +872,10 @@ def generate_program(p: Parser, program: Ast) -> str:
             )
 
         name = _name(p, node.a, node.position)
-        typedefs.append(f"typedef struct {name} {name};")
-        code = _type_definition(p, keyword, node, name, functions)
+        typedefs.append(
+            f"{_line_directive(p, node.position)}\ntypedef struct {name} {name};"
+        )
+        code = f"{_line_directive(p, node.position)}\n{_type_definition(p, keyword, node, name, functions)}"
         definitions[name] = (code, _value_types(node))
 
     for array_type in program.array_types:
@@ -867,7 +885,10 @@ def generate_program(p: Parser, program: Ast) -> str:
 
     module_name = _get_module_name(p)
     init_name = f"{module_name}_initializer"
-    prototypes = [f"{_signature(p, f)};" for f in functions]
+    prototypes = [
+        f"{_line_directive(p, f.position)}\n{_signature(p, f)};"
+        for f in functions
+    ]
     definitions_of_functions = [_function_definition(p, f) for f in functions]
 
     # Every array type gets a `__create` helper, like struct and union types.
