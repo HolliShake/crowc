@@ -222,8 +222,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-
-
+# Compiled binaries and object files
 *.exe
+*.dll
+*.so
+*.dylib
 *.out
 *.c
+
+# Third Party Libraries
+third_party/tinycc-runtime

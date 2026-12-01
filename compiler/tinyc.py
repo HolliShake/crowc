@@ -1,0 +1,212 @@
+import ctypes
+import ctypes.util
+import os
+from collections.abc import Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from compiler.error_callback import TCC_ERROR_CALLBACK, make_error_callback
+
+if TYPE_CHECKING:
+    from compiler.source_file import SourceFile
+
+
+TCC_OUTPUT_MEMORY = 1
+TCC_OUTPUT_EXE = 2
+TCC_OUTPUT_DLL = 4
+TCC_OUTPUT_OBJ = 3
+TCC_OUTPUT_PREPROCESS = 5
+
+
+class TinyCError(RuntimeError):
+    pass
+
+
+class TinyC:
+    def __init__(
+        self,
+        library_path: str | os.PathLike[str] | None = None,
+        source_file: "SourceFile | None" = None,
+    ):
+        found = (
+            Path(library_path)
+            if library_path is not None
+            else self._find_library()
+        )
+        if found is None or not found.is_file():
+            raise TinyCError(
+                "libtcc not found; build it with "
+                "the provided TinyCC runtime or system tcc"
+            )
+
+        self.library_path = found.resolve()
+        self.library = ctypes.CDLL(str(self.library_path))
+        self._configure_library()
+
+        self._state = self.library.tcc_new()
+        if not self._state:
+            raise TinyCError("tcc_new() failed")
+
+        self.errors: list[str] = []
+        self.source_file = source_file
+        self._error_callback = make_error_callback(
+            self.errors,
+            lambda: self.source_file,
+        )
+        self.library.tcc_set_error_func(
+            self._state,
+            None,
+            self._error_callback,
+        )
+
+        runtime = Path(__file__).resolve().parent.parent / "third_party" / "tinycc-runtime"
+        if runtime.is_dir():
+            self.set_lib_path(runtime)
+            self.add_include_path(runtime / "include")
+
+    @staticmethod
+    def _find_library() -> Path | None:
+        runtime = Path(__file__).resolve().parent.parent / "third_party" / "tinycc-runtime"
+        names = ["libtcc.so", "libtcc.dylib", "libtcc.dll", "tcc.dll"]
+        candidates = [runtime / name for name in names]
+
+        installed = ctypes.util.find_library("tcc")
+        if installed:
+            candidates.append(Path(installed))
+
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate.resolve()
+            if candidate.parent == Path("."):
+                try:
+                    loaded = ctypes.util.find_library(candidate.name)
+                    if loaded:
+                        return Path(loaded)
+                except OSError:
+                    pass
+        return None
+
+    def _configure_library(self) -> None:
+        lib = self.library
+
+        lib.tcc_new.argtypes = ()
+        lib.tcc_new.restype = ctypes.c_void_p
+        lib.tcc_delete.argtypes = (ctypes.c_void_p,)
+        lib.tcc_delete.restype = None
+
+        lib.tcc_set_error_func.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            TCC_ERROR_CALLBACK,
+        )
+        lib.tcc_set_error_func.restype = None
+
+        lib.tcc_set_lib_path.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_set_lib_path.restype = None
+        lib.tcc_add_include_path.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_add_include_path.restype = ctypes.c_int
+        lib.tcc_add_sysinclude_path.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+        )
+        lib.tcc_add_sysinclude_path.restype = ctypes.c_int
+        lib.tcc_set_output_type.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        lib.tcc_set_output_type.restype = ctypes.c_int
+        lib.tcc_compile_string.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_compile_string.restype = ctypes.c_int
+        lib.tcc_add_file.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_add_file.restype = ctypes.c_int
+        lib.tcc_output_file.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_output_file.restype = ctypes.c_int
+        lib.tcc_run.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_char_p),
+        )
+        lib.tcc_run.restype = ctypes.c_int
+        lib.tcc_relocate.argtypes = (ctypes.c_void_p,)
+        lib.tcc_relocate.restype = ctypes.c_int
+        lib.tcc_get_symbol.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_get_symbol.restype = ctypes.c_void_p
+        lib.tcc_add_library_path.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+        )
+        lib.tcc_add_library_path.restype = ctypes.c_int
+        lib.tcc_add_library.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_add_library.restype = ctypes.c_int
+        lib.tcc_set_options.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+        lib.tcc_set_options.restype = ctypes.c_int
+
+    def __enter__(self) -> "TinyC":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._state:
+            self.library.tcc_delete(self._state)
+            self._state = None
+
+    def set_lib_path(self, path: str | os.PathLike[str]) -> None:
+        self._require_open()
+        self.library.tcc_set_lib_path(self._state, os.fsencode(path))
+
+    def add_include_path(self, path: str | os.PathLike[str]) -> int:
+        self._require_open()
+        return int(self.library.tcc_add_include_path(self._state, os.fsencode(path)))
+
+    def add_library_path(self, path: str | os.PathLike[str]) -> int:
+        self._require_open()
+        return int(self.library.tcc_add_library_path(self._state, os.fsencode(path)))
+
+    def add_library(self, name: str) -> int:
+        self._require_open()
+        return int(self.library.tcc_add_library(self._state, name.encode()))
+
+    def set_options(self, options: str) -> int:
+        self._require_open()
+        return int(self.library.tcc_set_options(self._state, options.encode()))
+
+    def compile_string(self, source: str, output_type: int = TCC_OUTPUT_MEMORY) -> None:
+        self._require_open()
+        self.errors.clear()
+        if self.library.tcc_set_output_type(self._state, output_type) == -1:
+            raise TinyCError(self.error_text)
+        if self.library.tcc_compile_string(self._state, source.encode("utf-8")) == -1:
+            raise TinyCError(self.error_text)
+
+    def add_file(self, path: str | os.PathLike[str]) -> None:
+        self._require_open()
+        self.errors.clear()
+        if self.library.tcc_add_file(self._state, os.fsencode(path)) == -1:
+            raise TinyCError(self.error_text)
+
+    def output_file(self, path: str | os.PathLike[str]) -> None:
+        self._require_open()
+        if self.library.tcc_output_file(self._state, os.fsencode(path)) == -1:
+            raise TinyCError(self.error_text)
+
+    def compile_executable(
+        self,
+        source: str,
+        output_path: str | os.PathLike[str],
+    ) -> None:
+        self.compile_string(source, TCC_OUTPUT_EXE)
+        self.output_file(output_path)
+
+    def run(self, argv: Iterable[str] = ()) -> int:
+        self._require_open()
+        args = [os.fsencode(arg) for arg in argv]
+        argc = len(args)
+        argv_array = (ctypes.c_char_p * argc)(*args)
+        return int(self.library.tcc_run(self._state, argc, argv_array))
+
+    @property
+    def error_text(self) -> str:
+        return "\n".join(self.errors) if self.errors else "TinyCC compilation failed"
+
+    def _require_open(self) -> None:
+        if not self._state:
+            raise TinyCError("TinyCC context is closed")
