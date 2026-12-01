@@ -1,8 +1,27 @@
 # mark-I-transpiler
 
-A parser front end for a small language intended to transpile to C. The current
-implementation parses source into an AST; C code generation is not available
-yet.
+A small typed language that parses into an AST, generates C, and compiles
+executables with TinyCC.
+
+Source files use the `.mt` extension.
+
+## Command line
+
+```text
+python3 main.py -f file.mt
+python3 main.py --file file.mt --out build/file
+python3 main.py -f file.mt --transpile
+python3 main.py -f file.mt --transpile --out out.c
+python3 main.py --help
+```
+
+- `-f`, `--file`: source file to compile or transpile.
+- `-t`, `--transpile`: generate C without producing an executable.
+- `-o`, `--out`: executable or C output path.
+- `-h`, `--help`: display CLI help.
+
+With `--file` only, the executable is named after the source stem. The default
+transpile output is `out.c`.
 
 ## Supported syntax
 
@@ -25,19 +44,36 @@ pub fn add(left: i32, right: i32): i32 {
 }
 ```
 
-Top-level imports use an identifier as the module name, with an optional
-identifier alias:
-
-```text
-import math;
-import collections as collections;
-```
-
 Imports load `.mt` modules. A prefixed import such as `import "core:io" as io;`
 resolves relative to the script or executable directory as `core/io.mt`.
 Relative imports resolve from the importing file, for example
 `import "./math" as math;` loads `math.mt` beside the current module. Module
 paths are loaded once, so circular dependencies are safely handled.
+
+```text
+import "./math" as math;
+import "core:io" as io;
+
+fn main(): i32 {
+    io.println("hello");
+    return math.answer();
+}
+```
+
+C headers and external C functions can be declared with `include`:
+
+```text
+include "<stdio.h>" {
+    fn printf(__fmt: const str, ...): i32;
+}
+
+pub fn println(s: str): void {
+    printf("%s\n", s);
+}
+```
+
+The include body contains C function prototypes. The header is emitted in the
+generated C module, and the function names are registered in source scope.
 
 Top-level declarations include `struct`, `union`, `fn`, `var`, and `const`.
 `pub` can mark top-level declarations and struct/union members. Structs support
@@ -59,6 +95,34 @@ union Number {
 const LIMIT: i32 = 10;
 var origin: Point;
 ```
+
+Struct literals create values through `__create`. A struct may define
+`construct()` to initialize itself before the supplied field values are copied
+over.
+
+```text
+struct Builder {
+    value: i32;
+
+    fn construct(): void {
+        self.value = 0;
+    }
+
+    pub fn append(value: i32): void {
+        self.value += value;
+    }
+}
+
+let builder: Builder = Builder { value = 0 };
+let heap: *Builder = new Builder { value = 0 };
+builder.append(1);
+heap.append(1);
+heap.free();
+```
+
+The default `free()` method frees heap-allocated structs. `construct()` is
+called once for both `Builder { ... }` values and `new Builder { ... }`
+pointers.
 
 Block declarations support `let` and `const`. A `for` initializer can use
 `var`, `let`, or `const`. Declarations use `name: type`, with an optional
@@ -134,7 +198,42 @@ initializer, condition, and mutation may be omitted. `while` loops use
 `while (condition) statement`. A `do`/`while` loop uses
 `do statement while (condition);`.
 
+### Imports and public names
+
+Imported functions are called through the import alias:
+
+```text
+io.println("hello");
+helper.value();
+```
+
+A bare exported function member can also be lowered to its alias-prefixed C
+name:
+
+```text
+helper.value;
+```
+
+Imported modules expose declarations marked `pub`. Relative and prefixed
+imports are loaded once; circular dependencies are handled as one dependency
+graph.
+
+### Test suite
+
+The `tests/` directory contains smoke tests for declarations, expressions,
+blocks, conditionals, loops, switch statements, imports, C includes, and
+struct construction. `tests/stress.test.mt` exercises nested loops, switches,
+stack and heap structs, constructors, methods, include calls, and free.
+
+The repository includes a TinyCC binding for executable compilation. TinyCC
+runtime headers and libraries are available under `third_party/tinycc-runtime`;
+the full TinyCC source checkout remains available as a Git submodule under
+`third_party/tinycc`.
+
 ## Roadmap
 
-- [ ] Resolve imported modules.
-- [ ] Implement the compiler/transpiler backend, including C code generation.
+- [x] Resolve relative, prefixed, and circular imports.
+- [x] Generate C from the AST.
+- [x] Compile executables through TinyCC.
+- [ ] Complete public struct and union member visibility across modules.
+- [ ] Implement module export validation for types and variables.
