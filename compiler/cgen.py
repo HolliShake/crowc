@@ -699,22 +699,38 @@ def _helper_body(node: Ast) -> list[str]:
     type_name = node.b.b.data_type.C()  # type of the parameter `i`
 
     if node.helper == "create":
-        return [
-            f"{type_name} instance = i;",
+        if getattr(node, "has_construct", False):
+            lines = [
+                f"{type_name} instance = {{0}};",
+                f"{type_name}_construct(&instance);",
+                "instance = i;",
+            ]
+        else:
+            lines = [f"{type_name} instance = i;"]
+        lines.extend([
             "instance.dynamic = false;",  # `i` may be a copy of a heap object
             "return instance;",
-        ]
+        ])
+        return lines
 
-    return [
+    lines = [
         f"{type_name}* instance = ({type_name}*)malloc(sizeof({type_name}));",
         "if (instance == NULL) {",
         f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
         f"{_INDENT}exit(EXIT_FAILURE);",
         "}",
+    ]
+    if getattr(node, "has_construct", False):
+        lines.extend([
+            f"*instance = ({type_name}){{0}};",
+            f"{type_name}_construct(instance);",
+        ])
+    lines.extend([
         "*instance = i;",
         "instance->dynamic = true;",  # after the copy, which overwrites it
         "return instance;",
-    ]
+    ])
+    return lines
 
 
 def _function_definition(p: Parser, node: Ast) -> str:

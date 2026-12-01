@@ -217,6 +217,16 @@ class Ast:
         self.d: Ast | None = None
         self.next: Ast | None = None
 
+        # Runtime properties
+        self.folded: bool = False
+        self.address_of: bool = False
+        self.is_const: bool = False
+        self.imported_member: bool = False
+        self.is_public: bool = False
+        self.helper: str | None = None
+        self.has_construct: bool = False
+        self.array_types: list[object] = []
+
     def __str__(self):
         if is_terminal_expression(self.ast_type):
             return f"({self.ast_type.name}: {self.value})"

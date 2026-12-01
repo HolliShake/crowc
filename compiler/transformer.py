@@ -1842,7 +1842,15 @@ def _transform_struct_declaration(
         member.ast_type == AstType.FN_DECLARATION and member.a.value == "free"
         for member in _iter_nodes(ast.b)
     )
-    members = _create_struct_and_union_helper_function(struct_type, ast.position)
+    members = _create_struct_and_union_helper_function(
+        struct_type,
+        ast.position,
+        has_construct=any(
+            member.ast_type == AstType.FN_DECLARATION
+            and member.a.value == "construct"
+            for member in _iter_nodes(ast.b)
+        ),
+    )
     if not has_free:
         members.append(_create_free_method(struct_type, ast.position))
 
@@ -1878,7 +1886,11 @@ def _transform_union_declaration(
     union_type = s.retrieve(union_name).type_tag.type_tag
 
     # Add the helpers. Unions have no user-defined methods.
-    members = _create_struct_and_union_helper_function(union_type, ast.position)
+    members = _create_struct_and_union_helper_function(
+        union_type,
+        ast.position,
+        has_construct=False,
+    )
     members.append(_create_free_method(union_type, ast.position))
 
     for member, info in zip(_iter_nodes(ast.b), union_type.fields):
@@ -1910,7 +1922,9 @@ def _type_node(position, name: str, data_type: TypeTag) -> Ast:
 
 
 def _create_struct_and_union_helper_function(
-    struct_or_union_type: StructType | UnionType, position
+    struct_or_union_type: StructType | UnionType,
+    position,
+    has_construct: bool = False,
 ) -> list[Ast]:
     """Declare the `__create` and `__new` helpers of a struct or union.
 
@@ -1944,6 +1958,7 @@ def _create_struct_and_union_helper_function(
             body=None,
         )
         helper.helper = kind
+        helper.has_construct = has_construct
         helpers.append(helper)
 
     return helpers
@@ -2125,10 +2140,6 @@ def _unwrap_public(head: Ast | None) -> list[Ast]:
         node.is_public = is_public
         nodes.append(node)
     return nodes
-
-
-def _reject_import(p: Parser, ast: Ast) -> None:
-    _type_error(p, ast, "'import' is not supported yet")
 
 
 def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list[Ast]:

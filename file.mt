@@ -1,5 +1,8 @@
 struct Dog {
     age:i32;
+    fn construct(): void {
+        self.age = 1;
+    }
     fn bark(a:i32):i32 {
         return 1;
     }
