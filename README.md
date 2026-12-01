@@ -179,6 +179,15 @@ Supported operators, from lower to higher precedence:
 Assignments are right-associative; the other binary operators are
 left-associative.
 
+Fixed arrays provide a real `length()` method that returns `usize`:
+
+```text
+let values: [10]i32 = [1,2,3];
+if (values.length() != 10) {
+    return 1;
+}
+```
+
 ### Statements
 
 Supported statements include blocks, variable declarations, expression and

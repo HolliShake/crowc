@@ -17,6 +17,7 @@ from compiler.ast import (
     ast_union_declaration,
     ast_terminal,
     ast_variable_initializer,
+    ast_member,
     is_binary_assignment,
     is_binary_expression,
     is_postfix_expression,
@@ -888,6 +889,23 @@ def _visit_method_call(
     """
     receiver = Transformer.expression_visitor(p, t, s, member.a)
 
+    if (
+        isinstance(receiver.data_type, ArrayType)
+        and member.b.value == "length"
+    ):
+        if list(_iter_nodes(call.b)):
+            _type_error(p, call, "array.length() takes no arguments")
+        callee = ast_terminal(
+            AstType.IDN,
+            member.b.position,
+            f"{receiver.data_type.C()}_length",
+        )
+        callee.data_type = FunctionType(USize(), [])
+        call.a = callee
+        call.b = _link_nodes([receiver])
+        call.data_type = USize()
+        return call
+
     owner = receiver.data_type
     is_pointer = isinstance(owner, PointerType)
     if is_pointer:
@@ -1732,6 +1750,7 @@ def _forward_function_declaration(
     """Register a function's signature before any body is transformed."""
     name = ast.a.value
     _check_user_name(p, name, ast.a.position)
+    _check_snake_case(p, name, ast.a, "function")
 
     if s.exists(name, recurse=False):
         _type_error(p, ast.a, f"'{name}' already exists in scope")
@@ -2288,6 +2307,7 @@ def _process_includes(
         for proto in _iter_nodes(node.b):
             name = proto.a.value
             _check_user_name(p, name, proto.a.position)
+            _check_snake_case(p, name, proto.a, "C function")
             if scope.exists(name, recurse=False):
                 _type_error(p, proto.a, f"'{name}' already exists in scope")
 

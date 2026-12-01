@@ -836,7 +836,10 @@ def _array_definition(array_type: ArrayType) -> str:
 
 def _array_helper_prototype(array_type: ArrayType) -> str:
     name = array_type.C()
-    return f"{name} {name}__create({name} i);"
+    return "\n".join([
+        f"{name} {name}__create({name} i);",
+        f"size_t {name}_length({name} i);",
+    ])
 
 
 def _array_helper_definition(array_type: ArrayType) -> str:
@@ -847,6 +850,9 @@ def _array_helper_definition(array_type: ArrayType) -> str:
             f"{name} {name}__create({name} i) {{",
             f"{_INDENT}{name} instance = i;",
             f"{_INDENT}return instance;",
+            "}",
+            f"size_t {name}_length({name} i) {{",
+            f"{_INDENT}return i.capacity;",
             "}",
         ]
     )

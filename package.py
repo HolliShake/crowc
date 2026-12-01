@@ -36,12 +36,15 @@ def find_executable(name: str) -> str | None:
 
 
 def check_pyinstaller() -> str:
-    if importlib.util.find_spec("PyInstaller") is None:
-        raise PackageError(
-            "PyInstaller is not installed. Install it with "
-            "'python3 -m pip install pyinstaller'"
-        )
-    return sys.executable
+    pyinstaller = find_executable("pyinstaller")
+    if pyinstaller is not None:
+        return pyinstaller
+    if importlib.util.find_spec("PyInstaller") is not None:
+        return sys.executable
+    raise PackageError(
+        "PyInstaller is not installed. Install it with "
+        "'python3 -m pip install pyinstaller'"
+    )
 
 
 def resolve_compiler(cli_compiler: str | None) -> str:
@@ -71,34 +74,35 @@ def build_tinycc(compiler: str) -> tuple[Path, Path]:
     TINYCC_RUNTIME.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["CC"] = compiler
+    build_dir = ROOT / "build" / "tinycc"
+    build_dir.mkdir(parents=True, exist_ok=True)
 
     configure = TINYCC_SOURCE / "configure"
+    configure_command = [
+        str(configure),
+        "--disable-static",
+        f"--source-path={TINYCC_SOURCE}",
+    ]
     if sys.platform.startswith("win"):
-        run(
-            [
-                str(configure),
-                "--disable-static",
-            ],
-            cwd=TINYCC_SOURCE,
-            env=env,
-        )
-    else:
-        run(
-            [
-                str(configure),
-                "--disable-static",
-            ],
-            cwd=TINYCC_SOURCE,
-            env=env,
-        )
+        configure_command.extend(["--config-mingw32=yes"])
+
+    run(
+        configure_command,
+        cwd=build_dir,
+        env={
+            **env,
+            "TOP": str(TINYCC_SOURCE),
+            "TOPSRC": str(TINYCC_SOURCE),
+        },
+    )
 
     make = find_executable("make")
     if make is None:
         raise PackageError("make was not found in PATH")
-    run([make, "-j2"], cwd=TINYCC_SOURCE, env=env)
+    run([make, "-j2"], cwd=build_dir, env=env)
 
     library_name = platform_library_name()
-    library = TINYCC_SOURCE / library_name
+    library = build_dir / library_name
     if not library.is_file():
         candidates = sorted(TINYCC_SOURCE.glob(library_name))
         if candidates:
@@ -111,7 +115,7 @@ def build_tinycc(compiler: str) -> tuple[Path, Path]:
     runtime_library = TINYCC_RUNTIME / library_name
     shutil.copy2(library, runtime_library)
 
-    support_library = TINYCC_SOURCE / "libtcc1.a"
+    support_library = build_dir / "libtcc1.a"
     if support_library.is_file():
         shutil.copy2(
             support_library,
@@ -144,26 +148,35 @@ def build_pyinstaller(
     work_dir.mkdir(parents=True, exist_ok=True)
     dist_dir.mkdir(parents=True, exist_ok=True)
 
-    command = [
-        python,
-        "-m",
-        "PyInstaller",
-        "--clean",
-        "--noconfirm",
-        "--onefile",
-        "--name",
-        "crowc",
-        "--icon",
-        str(icon),
-        "--distpath",
-        str(dist_dir),
-        "--workpath",
-        str(work_dir),
-        "--specpath",
-        str(ROOT / "build"),
-        str(ROOT / "main.py"),
-    ]
-
+    command = [python]
+    if Path(python).name.lower().startswith("pyinstaller"):
+        command.extend([
+            "--clean",
+            "--noconfirm",
+        ])
+    else:
+        command.extend([
+            "-m",
+            "PyInstaller",
+            "--clean",
+            "--noconfirm",
+        ])
+    command.extend(
+        [
+            "--onefile",
+            "--name",
+            "crowc",
+            "--icon",
+            str(icon),
+            "--distpath",
+            str(dist_dir),
+            "--workpath",
+            str(work_dir),
+            "--specpath",
+            str(ROOT / "build"),
+            str(ROOT / "main.py"),
+        ]
+    )
     run(command, cwd=ROOT)
 
     executable_name = "crowc.exe" if sys.platform.startswith("win") else "crowc"

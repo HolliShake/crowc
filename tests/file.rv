@@ -37,22 +37,26 @@ fn add(a: i32, b:i32): i32 {
 
 x = add(1, 2);
 
-var myArr: [100]i32 = [2,3,4,5,6];
+var my_arr: [100]i32 = [2,3,4,5,6];
 
-fn returnArray(): [10]i32 {
+fn return_array(): [10]i32 {
     return [1,2,3];
 } 
 
-import "./tests/import_helper" as helper;
+import "./import_helper" as helper;
 
 fn main(): i32 {
     io.println("Hello World!");
     ++x;
     add(1, 2);
     let x: [10]i32 = [1,2,3];
-    returnArray()[1];
+    if (x.length() != 10) {
+        return 2;
+    }
+    return_array()[1];
     helper.value();
     helper.value;
     const vars:i32 = 100;
+    my_arr.length();
     return 1;
 }
