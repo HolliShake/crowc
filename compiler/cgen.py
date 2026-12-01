@@ -522,6 +522,13 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         field = _name(p, node.b, node.position)
         return f"{_base_expression(p, node.a)}{operator}{field}"
 
+    if ast_type == AstType.TERNARY:
+        condition = _expression(p, node.a, True)
+        when_true = _expression(p, node.b, True)
+        when_false = _expression(p, node.c, True)
+        text = f"{condition} ? {when_true} : {when_false}"
+        return text if outer else f"({text})"
+
     if ast_type == AstType.INDEX:
         base = _base_expression(p, node.a)
         if isinstance(node.a.data_type, ArrayType):

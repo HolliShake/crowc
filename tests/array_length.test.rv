@@ -1,5 +1,6 @@
 fn main(): i32 {
     let values: [10]i32 = [1,2,3];
+    let result: i32 = true ? 10 : 20;
     if (values.length() != 10) {
         return 1;
     }

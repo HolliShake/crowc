@@ -20,6 +20,7 @@ class AstType(enum.Enum):
     MEMBER               = enum.auto()
     INDEX                = enum.auto()
     CALL                 = enum.auto()
+    TERNARY              = enum.auto()
 
     # Postfix
     POSTINC              = enum.auto()
@@ -319,6 +320,19 @@ def ast_call(callee: Ast, args: Ast) -> Ast:
     node = Ast(AstType.CALL, callee.position)
     node.a = callee
     node.b = args
+    return node
+
+
+def ast_ternary(
+    position: Position,
+    condition: Ast,
+    when_true: Ast,
+    when_false: Ast,
+) -> Ast:
+    node = Ast(AstType.TERNARY, position)
+    node.a = condition
+    node.b = when_true
+    node.c = when_false
     return node
 
 

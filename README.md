@@ -13,12 +13,18 @@ python3 main.py --file file.rv --out build/file
 python3 main.py -f file.rv --transpile
 python3 main.py -f file.rv --transpile --out out.c
 python3 main.py --help
+python3 main.py -f file.rv -s path/to/helper.c
+python3 main.py -f file.rv -s 'path/to/*.c'
+python3 main.py -f file.rv -s 'path/to/**/*.c'
 ```
 
 - `-f`, `--file`: source file to compile or transpile.
 - `-t`, `--transpile`: generate C without producing an executable.
 - `-o`, `--out`: executable or C output path.
 - `-h`, `--help`: display CLI help.
+- `-s`, `--source`: add a C source file or glob pattern. Repeatable.
+- `-L PATH`: add a library search path. Repeatable.
+- `-l NAME`: link against a library. Repeatable.
 
 With `--file` only, the executable is named after the source stem. The default
 transpile output is `out.c`.
@@ -175,6 +181,13 @@ Supported operators, from lower to higher precedence:
 10. Addition and subtraction: `+`, `-`
 11. Multiplication, division, and remainder: `*`, `/`, `%`
 12. Unary: `!`, `+`, `-`
+
+Ternary expressions use `condition ? true_value : false_value`. They are
+right-associative and require matching branch types:
+
+```text
+let value: i32 = enabled ? 10 : 20;
+```
 
 Assignments are right-associative; the other binary operators are
 left-associative.

@@ -53,6 +53,7 @@ from compiler.typetag import (
     TypeDef,
     TypeTag,
     can_store,
+    same_type,
 )
 
 _SIGNED_INT_TYPES: dict[str, TypeTag] = {
@@ -1221,6 +1222,19 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
         ast.a = visit(ast.a)
         ast.b = visit(ast.b)
         ast.data_type = _index_type(p, ast)
+
+    elif ast_type == AstType.TERNARY:
+        ast.a = visit(ast.a)
+        ast.b = visit(ast.b)
+        ast.c = visit(ast.c)
+        _require(p, ast.a, _is_scalar(ast.a.data_type))
+        if not same_type(ast.b.data_type, ast.c.data_type):
+            _type_error(
+                p,
+                ast,
+                "ternary branches must have the same type",
+            )
+        ast.data_type = ast.b.data_type
 
     elif ast_type == AstType.MEMBER:
         # `b` is a member name, not a variable, so it is not looked up.
