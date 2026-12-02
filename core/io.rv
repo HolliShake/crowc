@@ -3,6 +3,15 @@
 include "<stdio.h>" {
     // usable inside this file, only, cannot mark as public for import 
     fn printf(__fmt: const str, ...): i32;
+    fn fflush(stream: *void): i32;
+    fn getchar(): i32;
+    fn sprintf(__str: str, __fmt: const str, ...): i32;
+}
+
+include "<stdlib.h>" {
+    fn malloc(size: usize): *void;
+    fn realloc(ptr: *void, size: usize): *void;
+    fn free(ptr: *void): void;
 }
 
 
@@ -14,3 +23,48 @@ pub fn println(s: str): void {
     printf("%s\n", s);
 }
 
+pub fn scan(prompt: str): str {
+    printf("%s", prompt);
+    fflush(null);
+
+    let capacity: usize = 16;
+    let buffer: *char = malloc(capacity);
+    if (buffer == null) {
+        return null;
+    }
+
+    let result: str = buffer;
+    sprintf(buffer, "%s", "");
+
+    let length: usize = 0;
+    let character: i32 = getchar();
+    while (character != -1 && character != 10) {
+        if (length + 1 >= capacity) {
+            let new_capacity: usize = capacity * 2;
+            if (new_capacity <= capacity) {
+                free(buffer);
+                return null;
+            }
+
+            let allocated: *void = realloc(buffer, new_capacity);
+            if (allocated == null) {
+                free(buffer);
+                return null;
+            }
+
+            buffer = allocated;
+            result = buffer;
+            capacity = new_capacity;
+        }
+
+        sprintf(buffer + length, "%c", character);
+        length++;
+        character = getchar();
+    }
+
+    return result;
+}
+
+pub fn free_string(s: str): void {
+    free(s);
+}

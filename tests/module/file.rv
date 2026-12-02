@@ -44,9 +44,9 @@ fn return_array(): [10]i32 {
     return [1,2,3];
 } 
 
-import "./import_helper" as helper;
+import "../import_helper" as helper;
 
-include "./external.h" {
+include "../external.h" {
     fn greet(): void;
 }
 

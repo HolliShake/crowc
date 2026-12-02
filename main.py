@@ -3,6 +3,7 @@ import argparse
 import glob
 import os
 import re
+import subprocess
 import sys
 
 from compiler.cgen import generate
@@ -96,6 +97,12 @@ def create_argument_parser() -> argparse.ArgumentParser:
         help="transpile the source file to C",
     )
     parser.add_argument(
+        "-r",
+        "--run",
+        action="store_true",
+        help="compile and run the executable",
+    )
+    parser.add_argument(
         "-o",
         "--out",
         dest="out",
@@ -135,6 +142,10 @@ def main() -> int:
 
     if args.transpile and not args.file:
         create_argument_parser().error("--transpile requires --file")
+    if args.run and not args.file:
+        create_argument_parser().error("--run requires --file")
+    if args.transpile and args.run:
+        create_argument_parser().error("--run cannot be used with --transpile")
 
     if not args.file:
         create_argument_parser().print_help()
@@ -186,6 +197,12 @@ def main() -> int:
         return 1
 
     if os.path.isfile(out_path):
+        if args.run:
+            try:
+                return subprocess.run([out_path], check=False).returncode
+            except OSError as error:
+                print(f"error: failed to run {out_path}: {error}", file=sys.stderr)
+                return 1
         print(out_path)
         return 0
     return 1

@@ -1,4 +1,4 @@
-import "../core/stringbuilder" as sb;
+import "../../core/stringbuilder" as sb;
 
 fn main(): i32 {
     let builder: sb.StringBuilder = sb.StringBuilder {};

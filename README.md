@@ -10,6 +10,7 @@ Source files use the `.rv` extension.
 ```text
 python3 main.py -f file.rv
 python3 main.py --file file.rv --out build/file
+python3 main.py -f file.rv --run
 python3 main.py -f file.rv --transpile
 python3 main.py -f file.rv --transpile --out out.c
 python3 main.py --help
@@ -19,6 +20,7 @@ python3 main.py -f file.rv -s 'path/to/**/*.c'
 ```
 
 - `-f`, `--file`: source file to compile or transpile.
+- `-r`, `--run`: compile and run the executable, returning its exit status.
 - `-t`, `--transpile`: generate C without producing an executable.
 - `-o`, `--out`: executable or C output path.
 - `-h`, `--help`: display CLI help.
@@ -57,12 +59,19 @@ Relative imports resolve from the importing file, for example
 `import "./math" as math;` loads `math.rv` beside the current module. Module
 paths are loaded once, so circular dependencies are safely handled.
 
+The `core:io` module provides `print()`, `println()`, and `scan(prompt)`.
+`scan()` reads one line without its newline and returns a dynamically allocated
+string; release it with `io.free_string()`. It returns `null` if it cannot
+allocate the result.
+
 ```text
 import "./math" as math;
 import "core:io" as io;
 
 fn main(): i32 {
     io.println("hello");
+    let name: str = io.scan("Name: ");
+    io.free_string(name);
     return math.answer();
 }
 ```
@@ -146,7 +155,7 @@ builder.append("safe");
 builder.free();
 ```
 
-`append()` reallocates safely, `clear()` resets the text, `toString()` exposes
+`append()` reallocates safely, `clear()` resets the text, `to_string()` exposes
 the current buffer, and `free()` releases both the buffer and dynamic struct
 storage.
 
@@ -284,7 +293,7 @@ Private fields and methods remain unavailable through an imported type.
 
 The `tests/` directory contains smoke tests for declarations, expressions,
 blocks, conditionals, loops, switch statements, imports, C includes, and
-struct construction. `tests/stress.test.rv` exercises nested loops, switches,
+struct construction. `tests/module/stress.test.rv` exercises nested loops, switches,
 stack and heap structs, constructors, methods, include calls, and free.
 
 The repository includes a TinyCC binding for executable compilation. TinyCC

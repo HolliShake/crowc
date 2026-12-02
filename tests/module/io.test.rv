@@ -1,0 +1,34 @@
+import "../../core/io" as io;
+
+include "<string.h>" {
+    fn strcmp(left: const str, right: const str): i32;
+}
+
+fn main(): i32 {
+    let first: str = io.scan("first:");
+    let second: str = io.scan("second:");
+    let third: str = io.scan("third:");
+
+    if (first == null || second == null || third == null) {
+        io.free_string(first);
+        io.free_string(second);
+        io.free_string(third);
+        return 1;
+    }
+
+    if (
+        strcmp(first, "a line longer than the initial buffer") != 0
+        || strcmp(second, "") != 0
+        || strcmp(third, "tail") != 0
+    ) {
+        io.free_string(first);
+        io.free_string(second);
+        io.free_string(third);
+        return 2;
+    }
+
+    io.free_string(first);
+    io.free_string(second);
+    io.free_string(third);
+    return 0;
+}

@@ -1,0 +1,154 @@
+include "<string.h>" {
+    fn strlen(s: *char): usize;
+    fn memcpy(dst: *void, src: *void, n: usize): *void;
+    fn strcmp(s1: *char, s2: *char): i32;
+}
+
+include "<stdlib.h>" {
+    fn malloc(size: usize): *void;
+    fn realloc(buffer: *void, size: usize): *void;
+    fn free(p: *void): void;
+}
+
+/**
+ * @struct String
+ * @brief A heap-allocated, growable, null-terminated string.
+ *
+ * The string owns its buffer. Memory is released by calling destroy().
+ * Appends use geometric (doubling) growth, so repeated appends are
+ * amortized O(1) per byte.
+ *
+ * Invariants:
+ *  - buffer is null-terminated while it is non-null
+ *  - len < capacity (there is always room for the terminator)
+ *  - len == strlen(buffer)
+ */
+pub struct String {
+    /** Pointer to the heap-allocated, null-terminated character data. */
+    buffer: *char;
+
+    /** Number of characters currently stored, excluding the null terminator. */
+    len: usize;
+
+    /** Total bytes allocated for buffer, including the null terminator. */
+    capacity: usize;
+
+    /** True once destroy() has run; makes repeated destroy() calls harmless. */
+    destroyed: bool;
+
+    /**
+     * @brief Initializes bookkeeping state.
+     *
+     * Marks the string as live (not destroyed). It does not allocate
+     * memory; use string() to create a fully initialized String.
+     *
+     * @return void
+     */
+    pub fn construct(): void {
+        self.destroyed = false;
+    }
+
+    /**
+     * @brief Checks whether this string equals a C string.
+     *
+     * Comparison is case-sensitive and runs in O(n).
+     *
+     * @param other Null-terminated string to compare against. Must not be null.
+     * @return true if the contents are identical, false otherwise.
+     */
+    pub fn equal(other: *char): bool {
+        return strcmp(self.buffer, other) == 0;
+    }
+
+    /**
+     * @brief Returns the character at a given index.
+     *
+     * Runs in O(1). Indices are zero-based. If index is out of range
+     * (index >= len), the null terminator '\0' is returned, matching
+     * the behaviour of indexing the underlying C string at len.
+     *
+     * @param index Zero-based position of the character to read.
+     * @return The character at index, or '\0' if index is out of range.
+     */
+    pub fn char_at(index: usize): char {
+        if (index >= self.len) { return '\0'; }
+        return self.buffer[index];
+    }
+
+    /**
+     * @brief Appends a C string to the end of this string.
+     *
+     * Grows the buffer if needed (doubling, or exactly enough if doubling
+     * is not sufficient). On allocation failure the string is left unchanged
+     * and the original buffer remains valid.
+     *
+     * @param other Null-terminated string to append. Must not be null.
+     * @return true on success, false if memory allocation failed.
+     */
+    pub fn append(other: *char): bool {
+        const other_len: usize = strlen(other);
+        const needed: usize = self.len + other_len + 1;
+
+        if (needed > self.capacity) {
+            let new_cap: usize = self.capacity * 2;
+            if (new_cap < needed) { new_cap = needed; }
+
+            const p: *char = realloc(self.buffer, new_cap);
+            if (p == null) { return false; }   // original buffer still valid
+
+            self.buffer = p;
+            self.capacity = new_cap;
+        }
+
+        memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
+        self.len = self.len + other_len;
+        return true;
+    }
+
+    /**
+     * @brief Returns the length of the string in O(1).
+     *
+     * @return Number of characters, excluding the null terminator.
+     */
+    pub fn length(): usize {
+        return self.len;
+    }
+
+    /**
+     * @brief Releases the string's memory.
+     *
+     * Safe to call more than once; subsequent calls do nothing. After
+     * this call the string is empty and must not be used further.
+     *
+     * @return void
+     */
+    pub fn destroy(): void {
+        if (self.destroyed) return;
+        self.destroyed = true;
+        free(self.buffer);
+        self.buffer = null;
+        self.len = 0;
+        self.capacity = 0;
+    }
+}
+
+/**
+ * @brief Creates a new String by copying a C string.
+ *
+ * Allocates a new buffer sized exactly to the input (length + 1). The
+ * caller owns the result and must call destroy() on it when finished.
+ *
+ * @param s Null-terminated source string. Must not be null.
+ * @return A new String containing a copy of s.
+ */
+pub fn string(s: *char): String {
+    const n: usize = strlen(s);
+    const buffer: *char = malloc(n + 1);
+    // handle null here according to your language's error model
+    memcpy(buffer, s, n + 1);
+    return String {
+        buffer = buffer, 
+        len = n, 
+        capacity = n + 1 
+    };
+}

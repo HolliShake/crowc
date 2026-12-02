@@ -24,7 +24,7 @@ from compiler.ast import (
 )
 from compiler.error import emit_warning, raise_compile_error
 from compiler.keyword import is_keyword
-from compiler.module import ModuleGraph, decode_string, resolve_module_path
+from compiler.module import Module, ModuleGraph, decode_string, resolve_module_path
 from compiler.parser import Parser, parse
 from compiler.scope import Allocation, Scope, ScopeType, Variable
 from compiler.typetag import (
@@ -245,15 +245,26 @@ def _get_imported_type(
         return None
 
     export_name = ast.b.value
+    imported_type = _get_module_type(module, t, s, export_name)
+    if imported_type is None:
+        _type_error(p, ast, f"'{alias}.{export_name}' is not a public struct or union")
+
+    return imported_type
+
+
+def _get_module_type(
+    module: Module, t: Transformer, s: Scope, export_name: str
+) -> TypeTag | None:
+    cached_type = module.types.get(export_name)
+    if isinstance(cached_type, TypeTag):
+        return cached_type
+
     declaration = module.exports.get(export_name)
     if declaration is None or declaration.ast_type not in (
         AstType.STRUCT_DECLARATION,
         AstType.UNION_DECLARATION,
     ):
-        _type_error(p, ast, f"'{alias}.{export_name}' is not a public struct or union")
-
-    if export_name in module.types:
-        return module.types[export_name]
+        return None
 
     declaration.b = _link_nodes(_unwrap_public(declaration.b))
     temporary_scope = Scope(ScopeType.GLOBAL, s)
@@ -264,14 +275,23 @@ def _get_imported_type(
 
     variable = temporary_scope.retrieve(export_name)
     if variable is None or type(variable.type_tag) is not TypeDef:
-        _type_error(p, ast, f"'{alias}.{export_name}' has no exported type")
+        return None
 
     imported_type = variable.type_tag.type_tag
+    if imported_type is None:
+        return None
+
     module.types[export_name] = imported_type
     return imported_type
 
 
-def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
+def _get_datatype(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    module: Module | None = None,
+) -> TypeTag:
     data_type = _get_imported_type(p, t, s, ast)
 
     if ast.ast_type == AstType.POINTER_TYPE:
@@ -279,14 +299,19 @@ def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
         if ast.a.ast_type == AstType.VOID:
             data_type = Void()
         else:
-            data_type = _get_datatype(p, t, s, ast.a)
+            data_type = _get_datatype(p, t, s, ast.a, module)
         for _ in range(ast.value):  # value is the pointer depth
             data_type = PointerType(data_type)
 
     elif ast.ast_type == AstType.ARRAY_TYPE:
-        data_type = _get_array_type(p, t, s, ast)
+        data_type = _get_array_type(p, t, s, ast, module)
 
     elif ast.ast_type == AstType.IDN:
+        if module is not None:
+            imported_type = _get_module_type(module, t, s, ast.value)
+            if imported_type is not None:
+                return imported_type
+
         # Search parent scopes too: types are declared outside struct/union scopes.
         if not s.exists(ast.value, recurse=True):
             raise_compile_error(
@@ -318,7 +343,13 @@ def _get_datatype(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
     return data_type
 
 
-def _get_array_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> ArrayType:
+def _get_array_type(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    module: Module | None = None,
+) -> ArrayType:
     """Resolve `[size]element`. The size must be a constant above zero."""
     size = Transformer.expression_visitor(p, t, s, ast.a)
     length = _constant_value(p, size)
@@ -326,7 +357,7 @@ def _get_array_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> ArrayType:
     if not _is_integer(size.data_type) or length is None or length <= 0:
         _type_error(p, size, "array size must be a constant integer greater than zero")
 
-    element_type = _get_datatype(p, t, s, ast.b)
+    element_type = _get_datatype(p, t, s, ast.b, module)
     ast.b.data_type = element_type
 
     array_type = ArrayType(element_type, length)
@@ -997,15 +1028,20 @@ def _is_module_alias(t: Transformer, node: Ast) -> bool:
 
 
 def _imported_function_type(
-    p: Parser, t: Transformer, s: Scope, export: Ast
+    t: Transformer, s: Scope, module: Module, export: Ast
 ) -> FunctionType:
     """Build the type of an exported function declaration."""
     params = [
-        FunctionType.FunctionParam(param.a.value, _get_datatype(p, t, s, param.b))
+        FunctionType.FunctionParam(
+            param.a.value,
+            _get_datatype(module.parser, t, s, param.b, module),
+        )
         for param in _iter_nodes(export.b)
     ]
     return_type = (
-        Void() if export.c.ast_type == AstType.VOID else _get_datatype(p, t, s, export.c)
+        Void()
+        if export.c.ast_type == AstType.VOID
+        else _get_datatype(module.parser, t, s, export.c, module)
     )
     function_type = FunctionType(return_type, params)
     function_type.method_name = None
@@ -1026,11 +1062,13 @@ def _visit_imported_member(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast
         initializer = export.a
         if initializer is None:
             _type_error(p, ast.b, f"'{alias}.{export_name}' has no initializer")
-        data_type = _get_datatype(p, t, s, initializer.b)
+        data_type = _get_datatype(
+            module.parser, t, s, initializer.b, module
+        )
         value = f"{module.module_name}_{export_name}"
         is_const = export.ast_type == AstType.CONST_DECLARATION
     elif export.ast_type == AstType.FN_DECLARATION:
-        data_type = _imported_function_type(p, t, s, export)
+        data_type = _imported_function_type(t, s, module, export)
         value = f"{alias}_{export_name}"
         is_const = True
     else:
@@ -1054,15 +1092,16 @@ def _visit_imported_call(
 ) -> Ast:
     """Check `alias.function(args)` and lower it to `alias_function(args)`."""
     alias = alias_node.value
+    module = t.imports[alias]
     export_name = callee.b.value
-    export = t.imports[alias].exports.get(export_name)
+    export = module.exports.get(export_name)
 
     if export is None:
         _type_error(p, callee.b, f"'{alias}.{export_name}' is not a public function")
     if export.ast_type != AstType.FN_DECLARATION:
         _type_error(p, callee.b, f"'{alias}.{export_name}' is not callable")
 
-    function_type = _imported_function_type(p, t, s, export)
+    function_type = _imported_function_type(t, s, module, export)
     call.b = _visit_expression_list(p, t, s, call.b)
     call.a = ast_terminal(AstType.IDN, callee.position, f"{alias}_{export_name}")
     call.a.data_type = function_type
@@ -2180,6 +2219,22 @@ def _create_struct_and_union_helper_function(
             vtype=_type_node(position, type_name, struct_or_union_type),
             value=None,
         )
+        params = [param]
+        if has_construct:
+            params.extend(
+                ast_variable_initializer(
+                    position=position,
+                    name=ast_terminal(
+                        ast_type=AstType.IDN,
+                        position=position,
+                        value=f"provided_{field.name}",
+                    ),
+                    vtype=_type_node(position, "bool", Bool()),
+                    value=None,
+                )
+                for field in struct_or_union_type.fields
+                if not isinstance(field, FunctionType)
+            )
         return_type = _type_node(position, type_name, result_type)
 
         helper = ast_function_declaration(
@@ -2189,7 +2244,7 @@ def _create_struct_and_union_helper_function(
                 position=position,
                 value=f"{type_name}__{kind}",
             ),
-            params=param,
+            params=_link_nodes(params),
             return_type=return_type,
             body=None,
         )

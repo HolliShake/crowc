@@ -1,4 +1,3 @@
-
 include "<stdlib.h>" {
     fn malloc(size: usize): *void;
     fn realloc(ptr: *void, size: usize): *void;
@@ -7,51 +6,830 @@ include "<stdlib.h>" {
 
 include "<string.h>" {
     fn strlen(s: const str): usize;
-    fn strcpy(dst: *char, src: const str): *char;
-    fn strcat(dst: *char, src: const str): *char;
+    fn strcmp(a: const str, b: const str): i32;
+    fn strstr(haystack: const str, needle: const str): *char;
+    fn memcmp(a: const str, b: const str, n: usize): i32;
+    fn memmove(dst: *void, src: const str, n: usize): *void;
 }
 
+/**
+ * @struct StringBuilder
+ * @brief A growable, null-terminated heap string builder.
+ *
+ * Invariants (while buffer is non-null):
+ *  - buffer[len] == '\0'
+ *  - capacity >= len + 1
+ *  - capacity is the exact number of bytes allocated for buffer
+ *
+ * buffer is null only before construct(), after free(), or after a failed
+ * allocation in construct(). Every method tolerates that state: reads treat
+ * the builder as empty, writes try to allocate a fresh buffer.
+ *
+ * All indices are byte indices; the string is not UTF-8 aware.
+ */
 pub struct StringBuilder {
-    buffer: str;
+    buffer: str;      // heap buffer, always null-terminated while non-null
+    len: usize;       // characters stored, excluding the terminator
+    capacity: usize;  // bytes allocated, including the terminator
 
-    fn construct(): void {
-        let allocated: *void = malloc(1);
-        if (allocated == null) {
-            self.buffer = "";
-            return;
-        }
-        self.buffer = allocated;
-        strcpy(self.buffer, "");
-    }
+    // ------------------------------------------------------------------
+    // Construction and lifecycle
+    // ------------------------------------------------------------------
 
-    pub fn append(s: str): void {
-        if (s == null) {
-            return;
-        }
+    /**
+     * @brief Initializes an empty builder. Must be called before use.
+     * @return void
+     */
+    pub fn construct(): void {
+        self.buffer = null;
+        self.len = 0;
+        self.capacity = 0;
 
-        let old_length: usize = strlen(self.buffer);
-        let append_length: usize = strlen(s);
-        let required: usize = old_length + append_length + 1;
-        let allocated: *void = realloc(self.buffer, required);
+        const allocated: *void = malloc(1);
         if (allocated == null) {
             return;
         }
-
         self.buffer = allocated;
-        strcat(self.buffer, s);
+        self.buffer[0] = '\0';
+        self.capacity = 1;
     }
 
-    pub fn clear(): void {
-        strcpy(self.buffer, "");
+    /**
+     * @brief Releases the buffer. Idempotent; the builder may be reused
+     * afterwards (the next write reallocates).
+     * @return void
+     */
+    pub fn free(): void {
+        if (self.buffer != null) {
+            free(self.buffer);
+        }
+        self.buffer = null;
+        self.len = 0;
+        self.capacity = 0;
     }
 
+    /**
+     * @brief Returns the internal buffer (borrowed, do not free). O(1).
+     *
+     * The pointer is valid until the next mutating call or free().
+     * Returns null for a builder that failed to initialize.
+     * @return null-terminated character buffer
+     */
     pub fn to_string(): str {
         return self.buffer;
     }
 
-    pub fn free(): void {
+    /**
+     * @brief Returns an independent deep copy of this builder. O(n).
+     *
+     * The copy is initialized (construct() need not be called) and owns its
+     * own buffer; the caller must free() it. On allocation failure the
+     * returned builder is empty (buffer == null).
+     * @return heap-allocated StringBuilder copy
+     */
+        pub fn clone(): StringBuilder {
+        if (self.buffer == null) {
+                return StringBuilder { buffer = null, len = 0, capacity = 0 };
+        }
+        const size: usize = self.len + 1;
+        const copy: str = malloc(size);
+        if (copy == null) {
+            return StringBuilder { buffer = null, len = 0, capacity = 0 };
+        }
+        memmove(copy, self.buffer, size);
+        return StringBuilder { buffer = copy, len = self.len, capacity = size };
+    }
+
+    // ------------------------------------------------------------------
+    // Basic accessors
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Returns the number of characters, excluding the terminator. O(1).
+     * @return character count
+     */
+    pub fn length(): usize {
+        return self.len;
+    }
+
+    /**
+     * @brief Returns the number of bytes allocated. O(1).
+     * @return capacity in bytes
+     */
+    pub fn capacity(): usize {
+        return self.capacity;
+    }
+
+    /**
+     * @brief True if the builder holds no characters. O(1).
+     * @return whether length() == 0
+     */
+    pub fn is_empty(): bool {
+        return self.len == 0;
+    }
+
+    /**
+     * @brief Returns the character at a zero-based index. O(1).
+     *
+     * @param index Position to read.
+     * @return The character, or '\0' if index is out of range.
+     */
+    pub fn char_at(index: usize): char {
+        if (self.buffer == null || index >= self.len) {
+            return '\0';
+        }
+        return self.buffer[index];
+    }
+
+    /**
+     * @brief Overwrites the character at a zero-based index in place. O(1).
+     *
+     * @param index Position to write; must be < length().
+     * @param c Replacement character.
+     * @return true on success, false if index is out of range.
+     */
+    pub fn set_char_at(index: usize, c: char): bool {
+        if (self.buffer == null || index >= self.len) {
+            return false;
+        }
+        self.buffer[index] = c;
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Append operations
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Appends a C string, growing geometrically if needed.
+     *
+     * Amortized O(n). Safe even if s points into this builder's own buffer
+     * (e.g. append(to_string() + 2)): the source is copied aside first so a
+     * moving realloc cannot invalidate it.
+     *
+     * @param s Null-terminated string; null is a no-op returning false.
+     * @return true on success, false on null input or allocation failure.
+     */
+    pub fn append(s: const str): bool {
+        if (s == null) {
+            return false;
+        }
+
+        let source: const str = s;
+        let temp: str = null;
+        if (self.owns(s)) {
+            const n0: usize = strlen(s);
+            temp = malloc(n0 + 1);
+            if (temp == null) {
+                return false;
+            }
+            memmove(temp, s, n0 + 1);
+            source = temp;
+        }
+
+        const n: usize = strlen(source);
+        if (!self.ensure_capacity(self.len + n + 1)) {
+            if (temp != null) { free(temp); }
+            return false;
+        }
+
+        memmove(self.buffer + self.len, source, n + 1);
+        self.len = self.len + n;
+
+        if (temp != null) { free(temp); }
+        return true;
+    }
+
+    /**
+     * @brief Appends a single character. Amortized O(1).
+     *
+     * @param c Character to append.
+     * @return true on success, false on allocation failure.
+     */
+    pub fn append_char(c: char): bool {
+        if (!self.ensure_capacity(self.len + 2)) {
+            return false;
+        }
+        self.buffer[self.len] = c;
+        self.len = self.len + 1;
+        self.buffer[self.len] = '\0';
+        return true;
+    }
+
+    /**
+     * @brief Appends a signed 32-bit integer in decimal. O(digits).
+     *
+     * Handles INT32_MIN without overflow by working on the magnitude via
+     * 0 - (value + 1) + 1.
+     *
+     * @param value Integer to append.
+     * @return true on success, false on allocation failure.
+     */
+    pub fn append_int(value: i32): bool {
+        const scratch: str = malloc(12);
+        if (scratch == null) {
+            return false;
+        }
+
+        let negative: bool = false;
+        let magnitude: usize = 0;
+        if (value < 0) {
+            negative = true;
+            magnitude = 0 - (value + 1);
+            magnitude = magnitude + 1;
+        } else {
+            magnitude = value;
+        }
+
+        let at: usize = 11;
+        scratch[at] = '\0';
+        if (magnitude == 0) {
+            at = at - 1;
+            scratch[at] = '0';
+        }
+        while (magnitude > 0) {
+            at = at - 1;
+            scratch[at] = (char)('0' + (magnitude % 10));
+            magnitude = magnitude / 10;
+        }
+        if (negative) {
+            at = at - 1;
+            scratch[at] = '-';
+        }
+
+        const ok: bool = self.append(scratch + at);
+        free(scratch);
+        return ok;
+    }
+
+    /**
+     * @brief Appends "true" or "false".
+     *
+     * @param value Boolean to append.
+     * @return true on success, false on allocation failure.
+     */
+    pub fn append_bool(value: bool): bool {
+        if (value) {
+            return self.append("true");
+        }
+        return self.append("false");
+    }
+
+    // ------------------------------------------------------------------
+    // Insertion and deletion
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Inserts a C string at a zero-based index, shifting the tail right.
+     *
+     * index == length() is equivalent to append(). Aliasing of s into this
+     * builder's buffer is handled like append().
+     *
+     * @param index Insertion point in [0, length()].
+     * @param s Null-terminated string; must not be null.
+     * @return true on success, false on bad index, null input, or OOM.
+     */
+    pub fn insert(index: usize, s: const str): bool {
+        if (s == null || index > self.len) {
+            return false;
+        }
+
+        let source: const str = s;
+        let temp: str = null;
+        if (self.owns(s)) {
+            const n0: usize = strlen(s);
+            temp = malloc(n0 + 1);
+            if (temp == null) {
+                return false;
+            }
+            memmove(temp, s, n0 + 1);
+            source = temp;
+        }
+
+        const n: usize = strlen(source);
+        if (n == 0) {
+            if (temp != null) { free(temp); }
+            return true;
+        }
+        if (!self.ensure_capacity(self.len + n + 1)) {
+            if (temp != null) { free(temp); }
+            return false;
+        }
+
+        if (self.len == 0) {
+            memmove(self.buffer, source, n);
+            self.buffer[n] = '\0';
+            self.len = n;
+        } else {
+            memmove(self.buffer + index + n,
+                    self.buffer + index,
+                    self.len - index + 1);
+            memmove(self.buffer + index, source, n);
+            self.len = self.len + n;
+        }
+
+        if (temp != null) { free(temp); }
+        return true;
+    }
+
+    /**
+     * @brief Removes the half-open range [start, end). O(n).
+     *
+     * @param start First index to remove.
+     * @param end One past the last index to remove.
+     * @return true on success, false if start > end or end > length().
+     */
+    pub fn delete_range(start: usize, end: usize): bool {
+        if (self.buffer == null) {
+            return start == 0 && end == 0;
+        }
+        if (start > end || end > self.len) {
+            return false;
+        }
+        if (start == end) {
+            return true;
+        }
+        memmove(self.buffer + start, self.buffer + end, self.len - end + 1);
+        self.len = self.len - (end - start);
+        return true;
+    }
+
+    /**
+     * @brief Removes the character at a zero-based index. O(n).
+     *
+     * @param index Position to remove.
+     * @return true on success, false if index is out of range.
+     */
+    pub fn delete_char_at(index: usize): bool {
+        return self.delete_range(index, index + 1);
+    }
+
+    /**
+     * @brief Shortens the string to at most new_length characters. O(1).
+     *
+     * @param new_length New character count; must not exceed length().
+     * @return true on success, false if new_length > length().
+     */
+    pub fn truncate(new_length: usize): bool {
+        if (new_length > self.len) {
+            return false;
+        }
+        self.len = new_length;
+        if (self.buffer != null) {
+            self.buffer[new_length] = '\0';
+        }
+        return true;
+    }
+
+    /**
+     * @brief Removes all content but keeps the allocation. O(1).
+     * @return void
+     */
+    pub fn clear(): void {
+        self.len = 0;
+        if (self.buffer != null) {
+            self.buffer[0] = '\0';
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // In-place transformations
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Replaces every non-overlapping occurrence of old with replacement.
+     *
+     * O(n + count * replacement) time; builds the result in a temporary
+     * buffer, so inputs may alias this builder's own buffer and the builder
+     * is left unchanged if the allocation fails.
+     *
+     * @param old Non-empty substring to find.
+     * @param replacement Null-terminated replacement (may be empty to delete).
+     * @return true on success, false on null/empty old, null replacement,
+     *         or allocation failure.
+     */
+    pub fn replace_all(old: const str, replacement: const str): bool {
+        if (old == null || replacement == null) {
+            return false;
+        }
+        const old_len: usize = strlen(old);
+        const new_len: usize = strlen(replacement);
+        if (old_len == 0) {
+            return false;
+        }
+        if (self.buffer == null) {
+            return self.len == 0;
+        }
+
+        let count: usize = 0;
+        let scan: usize = 0;
+        while (scan + old_len <= self.len) {
+            if (memcmp(self.buffer + scan, old, old_len) == 0) {
+                count = count + 1;
+                scan = scan + old_len;
+            } else {
+                scan = scan + 1;
+            }
+        }
+        if (count == 0) {
+            return true;
+        }
+
+        let final_len: usize = 0;
+        if (new_len >= old_len) {
+            final_len = self.len + count * (new_len - old_len);
+        } else {
+            final_len = self.len - count * (old_len - new_len);
+        }
+
+        const out: str = malloc(final_len + 1);
+        if (out == null) {
+            return false;
+        }
+        let read: usize = 0;
+        let write: usize = 0;
+        while (read < self.len) {
+            if (read + old_len <= self.len
+                && memcmp(self.buffer + read, old, old_len) == 0) {
+                memmove(out + write, replacement, new_len);
+                write = write + new_len;
+                read = read + old_len;
+            } else {
+                out[write] = self.buffer[read];
+                write = write + 1;
+                read = read + 1;
+            }
+        }
+        out[final_len] = '\0';
+
         free(self.buffer);
-        self.buffer = null;
+        self.buffer = out;
+        self.capacity = final_len + 1;
+        self.len = final_len;
+        return true;
+    }
+
+    /**
+     * @brief Reverses the characters in place. O(n).
+     * @return void
+     */
+    pub fn reverse(): void {
+        if (self.buffer == null || self.len < 2) {
+            return;
+        }
+        let i: usize = 0;
+        let j: usize = self.len - 1;
+        while (i < j) {
+            const tmp: char = self.buffer[i];
+            self.buffer[i] = self.buffer[j];
+            self.buffer[j] = tmp;
+            i = i + 1;
+            j = j - 1;
+        }
+    }
+
+    /**
+     * @brief Removes leading and trailing ASCII whitespace in place. O(n).
+     * @return void
+     */
+    pub fn trim(): void {
+        if (self.buffer == null) {
+            return;
+        }
+        let start: usize = 0;
+        while (start < self.len && self.is_space(self.buffer[start])) {
+            start = start + 1;
+        }
+        let end: usize = self.len;
+        while (end > start && self.is_space(self.buffer[end - 1])) {
+            end = end - 1;
+        }
+        const n: usize = end - start;
+        if (start > 0 && n > 0) {
+            memmove(self.buffer, self.buffer + start, n);
+        }
+        self.buffer[n] = '\0';
+        self.len = n;
+    }
+
+    /**
+     * @brief Converts ASCII a-z to uppercase in place. O(n).
+     * @return void
+     */
+    pub fn to_upper_case(): void {
+        if (self.buffer == null) {
+            return;
+        }
+        let i: usize = 0;
+        while (i < self.len) {
+            const c: char = self.buffer[i];
+            if (c >= 'a' && c <= 'z') {
+                self.buffer[i] = (char)(c - 32);
+            }
+            i = i + 1;
+        }
+    }
+
+    /**
+     * @brief Converts ASCII A-Z to lowercase in place. O(n).
+     * @return void
+     */
+    pub fn to_lower_case(): void {
+        if (self.buffer == null) {
+            return;
+        }
+        let i: usize = 0;
+        while (i < self.len) {
+            const c: char = self.buffer[i];
+            if (c >= 'A' && c <= 'Z') {
+                self.buffer[i] = (char)(c + 32);
+            }
+            i = i + 1;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Searches
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Returns the first byte offset of s, or -1 if absent. O(n).
+     *
+     * An empty needle yields 0 (strstr semantics).
+     *
+     * @param s Needle to find.
+     * @return byte offset, or -1
+     */
+    pub fn index_of(s: const str): i32 {
+        if (s == null || self.buffer == null) {
+            return -1;
+        }
+        const found: *char = strstr(self.buffer, s);
+        if (found == null) {
+            return -1;
+        }
+        return (i32)(found - self.buffer);
+    }
+
+    /**
+     * @brief Returns the first offset of a character, or -1 if absent. O(n).
+     *
+     * @param c Character to find.
+     * @return byte offset, or -1
+     */
+    pub fn index_of_char(c: char): i32 {
+        if (self.buffer == null) {
+            return -1;
+        }
+        let i: usize = 0;
+        while (i < self.len) {
+            if (self.buffer[i] == c) {
+                return (i32)i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /**
+     * @brief Returns the last byte offset of s, or -1 if absent. O(n * m).
+     *
+     * An empty needle yields length().
+     *
+     * @param s Needle to find.
+     * @return byte offset, or -1
+     */
+    pub fn last_index_of(s: const str): i32 {
+        if (s == null || self.buffer == null) {
+            return -1;
+        }
+        const n: usize = strlen(s);
+        if (n == 0) {
+            return (i32)self.len;
+        }
+        if (n > self.len) {
+            return -1;
+        }
+        let i: i32 = (i32)(self.len - n);
+        while (i >= 0) {
+            if (memcmp(self.buffer + (usize)i, s, n) == 0) {
+                return i;
+            }
+            i = i - 1;
+        }
+        return -1;
+    }
+
+    /**
+     * @brief True if s occurs anywhere in this string. O(n).
+     *
+     * @param s Needle to find.
+     * @return whether s is a substring
+     */
+    pub fn contains(s: const str): bool {
+        return self.index_of(s) >= 0;
+    }
+
+    /**
+     * @brief True if the string begins with s (an empty s matches). O(n).
+     *
+     * @param s Prefix to test.
+     * @return whether the prefix matches
+     */
+    pub fn starts_with(s: const str): bool {
+        if (s == null) {
+            return false;
+        }
+        const n: usize = strlen(s);
+        if (n > self.len) {
+            return false;
+        }
+        if (n == 0) {
+            return true;
+        }
+        return memcmp(self.buffer, s, n) == 0;
+    }
+
+    /**
+     * @brief True if the string ends with s (an empty s matches). O(n).
+     *
+     * @param s Suffix to test.
+     * @return whether the suffix matches
+     */
+    pub fn ends_with(s: const str): bool {
+        if (s == null) {
+            return false;
+        }
+        const n: usize = strlen(s);
+        if (n > self.len) {
+            return false;
+        }
+        if (n == 0) {
+            return true;
+        }
+        return memcmp(self.buffer + (self.len - n), s, n) == 0;
+    }
+
+    // ------------------------------------------------------------------
+    // Comparison
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Case-sensitive equality against a C string. O(n).
+     *
+     * @param other C string to compare against.
+     * @return whether the contents match
+     */
+    pub fn equals(other: const str): bool {
+        if (other == null) {
+            return false;
+        }
+        const n: usize = strlen(other);
+        if (n != self.len) {
+            return false;
+        }
+        if (n == 0) {
+            return true;
+        }
+        return memcmp(self.buffer, other, n) == 0;
+    }
+
+    /**
+     * @brief Lexicographic comparison (strcmp semantics). O(n).
+     *
+     * @param other C string to compare against.
+     * @return <0, 0, >0 like strcmp. A null argument sorts after any string.
+     */
+    pub fn compare_to(other: const str): i32 {
+        if (other == null) {
+            return 1;
+        }
+        if (self.buffer == null) {
+            if (strlen(other) == 0) {
+                return 0;
+            }
+            return -1;
+        }
+        return strcmp(self.buffer, other);
+    }
+
+    // ------------------------------------------------------------------
+    // Extraction
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Copies the half-open range [start, end) into a new heap string.
+     *
+     * O(n). The caller owns the result and must free() it.
+     *
+     * @param start First index to copy.
+     * @param end One past the last index to copy.
+     * @return New null-terminated string, or null if the range is invalid
+     *         or the allocation failed.
+     */
+    pub fn substring(start: usize, end: usize): str {
+        if (start > end || end > self.len) {
+            return null;
+        }
+        const n: usize = end - start;
+        const copy: str = malloc(n + 1);
+        if (copy == null) {
+            return null;
+        }
+        if (n > 0 && self.buffer != null) {
+            memmove(copy, self.buffer + start, n);
+        }
+        copy[n] = '\0';
+        return copy;
+    }
+
+    // ------------------------------------------------------------------
+    // Capacity management
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Ensures room for at least `additional` more characters.
+     *
+     * @param additional Extra characters to reserve space for.
+     * @return true if the capacity is sufficient afterwards, false on OOM.
+     */
+    pub fn reserve(additional: usize): bool {
+        return self.ensure_capacity(self.len + additional + 1);
+    }
+
+    /**
+     * @brief Shrinks the allocation to exactly length() + 1 bytes. O(n).
+     *
+     * Best-effort: if realloc fails the larger buffer is kept.
+     * @return void
+     */
+    pub fn shrink_to_fit(): void {
+        if (self.buffer == null) {
+            return;
+        }
+        const needed: usize = self.len + 1;
+        if (self.capacity <= needed) {
+            return;
+        }
+        const shrunk: str = realloc(self.buffer, needed);
+        if (shrunk == null) {
+            return;
+        }
+        self.buffer = shrunk;
+        self.capacity = needed;
+    }
+
+    // ------------------------------------------------------------------
+    // Internal helpers (not part of the public API)
+    // ------------------------------------------------------------------
+
+    /**
+     * @brief Grows the buffer (geometric doubling, minimum 8) so that
+     *        capacity >= required. Leaves the builder unchanged on failure.
+     *
+     * @param required Minimum capacity in bytes.
+     * @return true on success, false on OOM.
+     */
+    fn ensure_capacity(required: usize): bool {
+        if (self.capacity >= required) {
+            return true;
+        }
+        let next: usize = self.capacity;
+        if (next < 8) {
+            next = 8;
+        }
+        while (next < required) {
+            next = next * 2;
+        }
+        const grown: *void = realloc(self.buffer, next);
+        if (grown == null) {
+            return false;
+        }
+        self.buffer = grown;
+        self.capacity = next;
+        return true;
+    }
+
+    /**
+     * @brief True for the six ASCII whitespace characters.
+     *
+     * @param c Character to test.
+     * @return whether c is ASCII whitespace
+     */
+    fn is_space(c: char): bool {
+        return c == ' ' || c == '\t' || c == '\n'
+            || c == '\r' || c == '\v' || c == '\f';
+    }
+
+    /**
+     * @brief True if p points into this builder's allocation.
+     *
+     * @param p Pointer to test.
+     * @return whether p aliases this builder's buffer
+     */
+    fn owns(p: const str): bool {
+        return self.buffer != null
+            && p >= self.buffer
+            && p < self.buffer + self.capacity;
     }
 }
-

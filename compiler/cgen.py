@@ -420,6 +420,25 @@ def _literal_fields(p: Parser, node: Ast, value_generator) -> str:
     return f"{{{', '.join(fields) or '0'}}}"
 
 
+def _constructor_field_arguments(node: Ast) -> list[str]:
+    if not isinstance(node.data_type, StructType):
+        return []
+
+    fields = [
+        field
+        for field in node.data_type.fields
+        if not isinstance(field, FunctionType)
+    ]
+    if not any(
+        isinstance(field, FunctionType) and field.method_name == "construct"
+        for field in node.data_type.fields
+    ):
+        return []
+
+    given = {field.a.value for field in _iter_nodes(node.b)}
+    return [str(field.name in given).lower() for field in fields]
+
+
 def _array_items(p: Parser, node: Ast, value_generator) -> str:
     """Generate the braces of an array literal."""
     if not isinstance(node.data_type, ArrayType):
@@ -486,7 +505,11 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         return "NULL"
 
     if ast_type == AstType.STRUCT_LITERAL:
-        return f"{node.data_type.C()}__create({_compound_literal(p, node)})"
+        arguments = [
+            _compound_literal(p, node),
+            *_constructor_field_arguments(node),
+        ]
+        return f"{node.data_type.C()}__create({', '.join(arguments)})"
 
     if ast_type == AstType.ARRAY:
         # Same strategy as a struct literal: build a compound literal and
@@ -497,8 +520,11 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
 
     if ast_type == AstType.NEW:
         # `__new` makes its own copy, so `__create` is not needed here.
-        literal = _compound_literal(p, node.a)
-        return f"{node.a.data_type.C()}__new({literal})"
+        arguments = [
+            _compound_literal(p, node.a),
+            *_constructor_field_arguments(node.a),
+        ]
+        return f"{node.a.data_type.C()}__new({', '.join(arguments)})"
 
     if ast_type == AstType.PARENTHESIZED:
         if getattr(node, "address_of", False):
@@ -710,23 +736,14 @@ def _helper_body(node: Ast) -> list[str]:
         if getattr(node, "has_construct", False):
             lines = [f"{type_name} instance = {{0}};"]
             lines.append(f"{type_name}_construct(&instance);")
-            saved_fields = []
             for field in getattr(type_tag, "fields", []) or []:
-                if (
-                    not isinstance(field, FunctionType)
-                    and not field.is_public
-                ):
-                    field_type = field.type_tag.C()
-                    saved_name = f"_crowc_saved_{field.name}"
-                    lines.append(
-                        f"{field_type} {saved_name} = instance.{field.name};"
-                    )
-                    saved_fields.append((saved_name, field.name))
-            lines.append("instance = i;")
-            lines.extend(
-                f"instance.{field_name} = {saved_name};"
-                for saved_name, field_name in saved_fields
-            )
+                if isinstance(field, FunctionType):
+                    continue
+                lines.extend([
+                    f"if (provided_{field.name}) {{",
+                    f"{_INDENT}instance.{field.name} = i.{field.name};",
+                    "}",
+                ])
         else:
             lines = [f"{type_name} instance = i;"]
         lines.extend([
@@ -747,23 +764,14 @@ def _helper_body(node: Ast) -> list[str]:
             f"*instance = ({type_name}){{0}};",
             f"{type_name}_construct(instance);",
         ])
-        saved_fields = []
         for field in getattr(type_tag, "fields", []) or []:
-            if (
-                not isinstance(field, FunctionType)
-                and not field.is_public
-            ):
-                field_type = field.type_tag.C()
-                saved_name = f"_crowc_saved_{field.name}"
-                lines.append(
-                    f"{field_type} {saved_name} = instance->{field.name};"
-                )
-                saved_fields.append((saved_name, field.name))
-        lines.append("*instance = i;")
-        lines.extend(
-            f"instance->{field_name} = {saved_name};"
-            for saved_name, field_name in saved_fields
-        )
+            if isinstance(field, FunctionType):
+                continue
+            lines.extend([
+                f"if (provided_{field.name}) {{",
+                f"{_INDENT}instance->{field.name} = i.{field.name};",
+                "}",
+            ])
         lines.append("instance->dynamic = true;")
         lines.append("return instance;")
         return lines
