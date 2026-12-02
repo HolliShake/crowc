@@ -1,5 +1,8 @@
 import "core:io";
 
+
+
+
 struct Dog {
     name: str;
     age:i32;
@@ -45,6 +48,10 @@ fn return_array(): [10]i32 {
 
 import "./import_helper" as helper;
 
+include "./external.h" {
+    fn greet(): void;
+}
+
 fn main(): i32 {
     io.println("Hello World!");
     ++x;
@@ -58,5 +65,6 @@ fn main(): i32 {
     helper.value;
     const vars:i32 = 100;
     my_arr.length();
+    greet();
     return 1;
 }

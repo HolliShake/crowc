@@ -2301,6 +2301,26 @@ def _unwrap_public(head: Ast | None) -> list[Ast]:
     return nodes
 
 
+def _resolve_include_header(source_path: str, header: str) -> str:
+    if header.startswith("<") and header.endswith(">"):
+        return header
+
+    if header.startswith('"') and header.endswith('"'):
+        path = header[1:-1]
+    else:
+        path = header
+
+    if not os.path.isabs(path):
+        resolved_path = os.path.realpath(
+            os.path.join(os.path.dirname(os.path.abspath(source_path)), path)
+        )
+        if os.path.isfile(resolved_path):
+            path = resolved_path
+
+    path = path.replace(os.sep, "/")
+    return f'"{path}"'
+
+
 def _process_includes(
     p: Parser,
     t: Transformer,
@@ -2315,6 +2335,7 @@ def _process_includes(
             continue
 
         header = _decode_string(node.a.value)
+        header = _resolve_include_header(p.source_file.path, header)
         if header not in t.include_headers:
             t.include_headers.append(header)
 

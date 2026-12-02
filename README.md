@@ -81,6 +81,10 @@ pub fn println(s: str): void {
 
 The include body contains C function prototypes. The header is emitted in the
 generated C module, and the function names are registered in source scope.
+Use `include "./local.h" { ... }` for a local header. Existing relative
+headers resolve from the directory containing the `.rv` source file; otherwise
+the C compiler searches for them normally. The form
+`include "\"./local.h\"" { ... }` is also supported.
 
 Top-level declarations include `struct`, `union`, `fn`, `var`, and `const`.
 `pub` can mark top-level declarations and struct/union members. Structs support
