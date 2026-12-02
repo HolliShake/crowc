@@ -1,0 +1,6 @@
+TinyCC (Tiny C Compiler)
+
+This project uses TinyCC as a third-party compiler component. TinyCC is
+licensed under the GNU Lesser General Public License, version 2.1 (LGPL-2.1).
+The license text is available at third_party/tinycc/COPYING, and the TinyCC
+source is included as a Git submodule at third_party/tinycc.

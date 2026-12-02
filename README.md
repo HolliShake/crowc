@@ -292,6 +292,10 @@ runtime headers and libraries are available under `third_party/tinycc-runtime`;
 the full TinyCC source checkout remains available as a Git submodule under
 `third_party/tinycc`.
 
+TinyCC is licensed separately from this project under LGPL-2.1. See
+`THIRD_PARTY_NOTICES` and `third_party/tinycc/COPYING` for the notice and
+license text.
+
 ## Roadmap
 
 - [x] Resolve relative, prefixed, and circular imports.

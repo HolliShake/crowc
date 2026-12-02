@@ -7,10 +7,7 @@ from compiler.source_file import SourceFile
 
 PADDING = 4
 
-
-#[public]
-#[exit(1)]
-def raise_compile_error(file: SourceFile, message: str, position: Position):
+def format_error(file: SourceFile, message: str, position: Position) -> str:
     lines = file.content.split("\n")
     if not 0 <= position.line < len(lines):
         raise ValueError(f"line {position.line} is outside the source file")
@@ -37,6 +34,12 @@ def raise_compile_error(file: SourceFile, message: str, position: Position):
             underline = "^" + "~" * max(0, len(text) - column - 1)
             print(f"{'':>{line_width}} | {' ' * column}{underline}", file=output)
 
-    print(output.getvalue(), file=sys.stderr, end="")
+    return output.getvalue()
+
+
+#[public]
+#[exit(1)]
+def raise_compile_error(file: SourceFile, message: str, position: Position):
+    print(format_error(file, message, position), file=sys.stderr, end="")
     sys.exit(1)
 

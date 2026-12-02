@@ -1,0 +1,14 @@
+
+
+
+struct Parser {
+
+    fn bark(): void {
+
+    }
+}
+
+pub fn parse(): void {
+    new Parser {}.bark();
+}
+

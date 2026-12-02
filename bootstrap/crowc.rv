@@ -1,0 +1,15 @@
+import "core:io" as io;
+import "./parser.rv" as parser;
+
+
+fn main(): i32 {
+    io.println("Hello!");
+    parser.parse();
+    return 0;
+}
+
+
+
+
+
+
