@@ -1,6 +1,7 @@
 import enum
 
 from compiler.position import Position
+from compiler.scope import Allocation, Variable
 from compiler.typetag import TypeTag
 
 class AstType(enum.Enum):
@@ -231,6 +232,8 @@ class Ast:
         self.variadic: bool = False
         self.array_types: list[object] = []
         self.include_headers: list[str] = []
+        self.variable: Variable | None = None
+        self.allocation: Allocation | None = None
 
     def __str__(self):
         if is_terminal_expression(self.ast_type):

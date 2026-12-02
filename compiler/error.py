@@ -7,7 +7,7 @@ from compiler.source_file import SourceFile
 
 PADDING = 4
 
-def format_error(file: SourceFile, message: str, position: Position) -> str:
+def format_diagnostic(file: SourceFile, message: str, position: Position, severity: str) -> str:
     lines = file.content.split("\n")
     if not 0 <= position.line < len(lines):
         raise ValueError(f"line {position.line} is outside the source file")
@@ -21,7 +21,7 @@ def format_error(file: SourceFile, message: str, position: Position) -> str:
 
     output = StringIO()
     print(
-        f"[{file.path}:{position.line + 1}:{position.column + 1}]::error: {message}",
+        f"[{file.path}:{position.line + 1}:{position.column + 1}]::{severity}: {message}",
         file=output,
     )
     for line_index in range(start_line, end_line):
@@ -37,9 +37,22 @@ def format_error(file: SourceFile, message: str, position: Position) -> str:
     return output.getvalue()
 
 
+def format_error(file: SourceFile, message: str, position: Position) -> str:
+    return format_diagnostic(file, message, position, "error")
+
+
+def format_warning(file: SourceFile, message: str, position: Position) -> str:
+    return format_diagnostic(file, message, position, "warning")
+
+
 #[public]
 #[exit(1)]
 def raise_compile_error(file: SourceFile, message: str, position: Position):
     print(format_error(file, message, position), file=sys.stderr, end="")
     sys.exit(1)
 
+
+#[public]
+def emit_warning(file: SourceFile, message: str, position: Position) -> None:
+    """Report a problem and keep compiling."""
+    print(format_warning(file, message, position), file=sys.stderr, end="")

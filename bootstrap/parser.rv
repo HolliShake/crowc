@@ -9,6 +9,6 @@ struct Parser {
 }
 
 pub fn parse(): void {
-    new Parser {}.bark();
+    (new Parser {}).bark();
 }
 
