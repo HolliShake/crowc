@@ -1,6 +1,7 @@
 import ctypes
 import ctypes.util
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,6 +17,8 @@ TCC_OUTPUT_EXE = 2
 TCC_OUTPUT_DLL = 4
 TCC_OUTPUT_OBJ = 3
 TCC_OUTPUT_PREPROCESS = 5
+
+_QUOTED_HEADER = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 
 
 class TinyCError(RuntimeError):
@@ -48,6 +51,7 @@ class TinyC:
             raise TinyCError("tcc_new() failed")
 
         self.errors: list[str] = []
+        self._added_files: set[Path] = set()
         self.source_file = source_file
         self._error_callback = make_error_callback(
             self.errors,
@@ -176,12 +180,39 @@ class TinyC:
             raise TinyCError(self.error_text)
         if self.library.tcc_compile_string(self._state, source.encode("utf-8")) == -1:
             raise TinyCError(self.error_text)
+        for source_path in self._matching_c_sources(source):
+            self.add_file(source_path)
 
     def add_file(self, path: str | os.PathLike[str]) -> None:
         self._require_open()
+        resolved_path = Path(path).resolve()
+        if resolved_path in self._added_files:
+            return
         self.errors.clear()
-        if self.library.tcc_add_file(self._state, os.fsencode(path)) == -1:
+        if self.library.tcc_add_file(self._state, os.fsencode(resolved_path)) == -1:
             raise TinyCError(self.error_text)
+        self._added_files.add(resolved_path)
+
+    def _matching_c_sources(self, source: str) -> list[Path]:
+        if self.source_file is None:
+            source_directory = Path.cwd()
+        else:
+            source_directory = Path(self.source_file.path).resolve().parent
+
+        matches: list[Path] = []
+        seen: set[Path] = set()
+        for header in _QUOTED_HEADER.findall(source):
+            header_path = Path(header)
+            if header_path.suffix.lower() != ".h":
+                continue
+            if not header_path.is_absolute():
+                header_path = source_directory / header_path
+
+            source_path = header_path.with_suffix(".c").resolve()
+            if source_path.is_file() and source_path not in seen:
+                seen.add(source_path)
+                matches.append(source_path)
+        return matches
 
     def output_file(self, path: str | os.PathLike[str]) -> None:
         self._require_open()

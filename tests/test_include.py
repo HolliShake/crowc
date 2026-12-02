@@ -14,6 +14,41 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class IncludeTests(unittest.TestCase):
+    def test_matching_c_file_is_compiled_for_imported_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "native.h").write_text(
+                "int native_value(void);\n",
+                encoding="utf-8",
+            )
+            (root / "native.c").write_text(
+                '#include "native.h"\n'
+                "int native_value(void) { return 42; }\n",
+                encoding="utf-8",
+            )
+            helper = root / "helper.rv"
+            helper.write_text(
+                'include "./native.h" { fn native_value(): i32; }\n'
+                "pub fn value(): i32 { return native_value(); }\n",
+                encoding="utf-8",
+            )
+            main = root / "main.rv"
+            main.write_text(
+                'import "./helper" as helper;\n'
+                "fn main(): i32 { return helper.value() - 42; }\n",
+                encoding="utf-8",
+            )
+
+            executable = root / "program"
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "main.py"), "-f", str(main), "-o", str(executable)],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(executable)]).returncode, 0)
+
     def test_local_headers_resolve_per_module_and_compile(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
