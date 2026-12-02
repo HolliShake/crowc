@@ -228,7 +228,7 @@ __marimo__/
 *.so
 *.dylib
 *.out
-*.c
+
 
 # Directories to ignore
 release
