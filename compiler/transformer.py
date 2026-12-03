@@ -407,6 +407,31 @@ def _generic_struct_template(
     _type_error(p, base, f"'{base.value}' is not a generic struct")
 
 
+def _generic_type_argument_name(type_tag: TypeTag) -> str:
+    if isinstance(type_tag, TypeDef):
+        return _generic_type_argument_name(type_tag.type_tag)
+    if isinstance(type_tag, PointerType):
+        component = f"ptr_{_generic_type_argument_name(type_tag.element_type)}"
+    elif isinstance(type_tag, ArrayType):
+        component = (
+            f"array{type_tag.length}_"
+            f"{_generic_type_argument_name(type_tag.element_type)}"
+        )
+    elif isinstance(type_tag, StructType):
+        component = type_tag.C()
+    elif isinstance(type_tag, UnionType):
+        component = type_tag.C()
+    else:
+        component = type_tag.name
+
+    return "".join(
+        char
+        if char.isascii() and char.isalnum() and char.lower() != "z"
+        else f"z{ord(char):06x}"
+        for char in component
+    )
+
+
 def _instantiate_generic_struct(
     p: Parser,
     t: Transformer,
@@ -439,9 +464,11 @@ def _instantiate_generic_struct(
     if existing is not None:
         return existing.struct_type
 
-    identity = "\0".join([*key[:2], *key[2]])
-    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-    internal_name = f"{template.declaration.a.value}__generic_{suffix}"
+    type_arguments_name = "_".join(
+        _generic_type_argument_name(argument)
+        for argument in argument_types
+    )
+    internal_name = f"{template.declaration.a.value}_{type_arguments_name}"
     display_arguments = ", ".join(argument.name for argument in argument_types)
     display_name = f"{template.declaration.a.value}<{display_arguments}>"
     definition_module = _get_module_name(template.parser)
