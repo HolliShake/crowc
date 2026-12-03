@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import operator
 import os
 import re
+from copy import copy, deepcopy
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
@@ -93,6 +96,24 @@ _SOURCE_ESCAPES = {
 _ESCAPE_PATTERN = re.compile(r"\\(u.{4}|U.{8}|.)")
 
 
+@dataclass
+class GenericStructTemplate:
+    parser: Parser
+    declaration: Ast
+    module: Module | None
+    imports: dict[str, Module]
+
+
+@dataclass
+class GenericStructInstance:
+    parser: Parser
+    declaration: Ast
+    struct_type: StructType
+    type_parameters: dict[str, TypeTag]
+    imports: dict[str, Module]
+    module: Module | None
+
+
 class Transformer:
     visitor: Callable[[Parser, Transformer, Scope | None, Ast], Ast] = (
         lambda p, t, s, ast: ast
@@ -123,6 +144,14 @@ class Transformer:
         self.branch_depth: int = 0
         # True while visiting the target of a plain `x = value` assignment.
         self.write_only_target: bool = False
+        self.generic_structs: dict[str, GenericStructTemplate] = {}
+        self.generic_instances: dict[
+            tuple[str, str, tuple[str, ...]], GenericStructInstance
+        ] = {}
+        self.generated_structs: list[GenericStructInstance] = []
+        self.generated_structs_by_name: dict[str, GenericStructInstance] = {}
+        self.active_generic_module: Module | None = None
+        self.global_scope: Scope | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -235,17 +264,28 @@ def _get_imported_type(
     t: Transformer,
     s: Scope,
     ast: Ast,
+    module: Module | None = None,
 ) -> TypeTag | None:
     if ast.ast_type != AstType.MEMBER or ast.a.ast_type != AstType.IDN:
         return None
 
     alias = ast.a.value
-    module = getattr(t, "imports", {}).get(alias)
-    if module is None:
+    context_module = module or t.active_generic_module
+    imports = context_module.imports if context_module is not None else t.imports
+    imported_module = imports.get(alias)
+    if imported_module is None:
         return None
 
     export_name = ast.b.value
-    imported_type = _get_module_type(module, t, s, export_name)
+    declaration = imported_module.exports.get(export_name)
+    if (
+        declaration is not None
+        and declaration.ast_type == AstType.STRUCT_DECLARATION
+        and declaration.c is not None
+    ):
+        _type_error(p, ast, f"generic struct '{export_name}' requires type arguments")
+
+    imported_type = _get_module_type(imported_module, t, s, export_name)
     if imported_type is None:
         _type_error(p, ast, f"'{alias}.{export_name}' is not a public struct or union")
 
@@ -264,6 +304,8 @@ def _get_module_type(
         AstType.STRUCT_DECLARATION,
         AstType.UNION_DECLARATION,
     ):
+        return None
+    if declaration.ast_type == AstType.STRUCT_DECLARATION and declaration.c is not None:
         return None
 
     declaration.b = _link_nodes(_unwrap_public(declaration.b))
@@ -285,6 +327,163 @@ def _get_module_type(
     return imported_type
 
 
+def _generic_struct_template_exists(module: Module, name: str) -> bool:
+    return name in module.generic_structs
+
+
+def _clone_struct_declaration(declaration: Ast) -> Ast:
+    clone = copy(declaration)
+    clone.a = deepcopy(declaration.a)
+    clone.b = deepcopy(declaration.b)
+    clone.c = deepcopy(declaration.c)
+    clone.next = None
+    return clone
+
+
+def _generic_struct_template(
+    p: Parser,
+    t: Transformer,
+    base: Ast,
+    module: Module | None,
+) -> GenericStructTemplate:
+    context_module = module or t.active_generic_module
+
+    if base.ast_type == AstType.MEMBER and base.a.ast_type == AstType.IDN:
+        imports = context_module.imports if context_module is not None else t.imports
+        imported_module = imports.get(base.a.value)
+        if imported_module is None:
+            _type_error(p, base, f"unknown module alias '{base.a.value}'")
+        declaration = imported_module.exports.get(base.b.value)
+        if (
+            declaration is None
+            or declaration.ast_type != AstType.STRUCT_DECLARATION
+        ):
+            _type_error(p, base, f"'{base.b.value}' is not a public struct")
+        if declaration.c is None:
+            _type_error(p, base, f"struct '{base.b.value}' is not generic")
+        template_declaration = _clone_struct_declaration(declaration)
+        template_declaration.b = _link_nodes(_unwrap_public(template_declaration.b))
+        return GenericStructTemplate(
+            imported_module.parser,
+            template_declaration,
+            imported_module,
+            imported_module.imports,
+        )
+
+    if base.ast_type != AstType.IDN:
+        _type_error(p, base, "expected a generic struct name")
+
+    if context_module is None:
+        template = t.generic_structs.get(base.value)
+        if template is not None:
+            return template
+    else:
+        declaration = context_module.generic_structs.get(base.value)
+        if declaration is not None:
+            template_declaration = _clone_struct_declaration(declaration)
+            template_declaration.b = _link_nodes(
+                _unwrap_public(template_declaration.b)
+            )
+            return GenericStructTemplate(
+                context_module.parser,
+                template_declaration,
+                context_module,
+                context_module.imports,
+            )
+
+    _type_error(p, base, f"'{base.value}' is not a generic struct")
+
+
+def _instantiate_generic_struct(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    module: Module | None,
+) -> StructType:
+    template = _generic_struct_template(p, t, ast.a, module)
+    parameters = list(_iter_nodes(template.declaration.c))
+    arguments = list(_iter_nodes(ast.b))
+    if len(parameters) != len(arguments):
+        _type_error(
+            p,
+            ast,
+            f"generic struct '{template.declaration.a.value}' expects "
+            f"{len(parameters)} type argument(s), got {len(arguments)}",
+        )
+
+    context_module = module or t.active_generic_module
+    argument_types = [
+        _get_datatype(p, t, s, argument, context_module)
+        for argument in arguments
+    ]
+    key = (
+        template.parser.source_file.path,
+        template.declaration.a.value,
+        tuple(argument.C() for argument in argument_types),
+    )
+    existing = t.generic_instances.get(key)
+    if existing is not None:
+        return existing.struct_type
+
+    identity = "\0".join([*key[:2], *key[2]])
+    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    internal_name = f"{template.declaration.a.value}__generic_{suffix}"
+    display_arguments = ", ".join(argument.name for argument in argument_types)
+    display_name = f"{template.declaration.a.value}<{display_arguments}>"
+    definition_module = _get_module_name(template.parser)
+    struct_type = StructType(
+        definition_module,
+        display_name,
+        [],
+        c_name=f"{definition_module}_{internal_name}",
+    )
+    type_parameters = {
+        parameter.value: argument_type
+        for parameter, argument_type in zip(parameters, argument_types)
+    }
+
+    declaration = _clone_struct_declaration(template.declaration)
+    declaration.a.value = internal_name
+    declaration.c = None
+    declaration.next = None
+    declaration.is_public = False
+
+    instance = GenericStructInstance(
+        template.parser,
+        declaration,
+        struct_type,
+        type_parameters,
+        dict(template.imports),
+        template.module,
+    )
+    t.generic_instances[key] = instance
+    t.generated_structs.append(instance)
+    t.generated_structs_by_name[internal_name] = instance
+
+    _forward_struct_declaration(
+        template.parser,
+        t,
+        t.global_scope or s,
+        declaration,
+        generic_types=type_parameters,
+        existing_type=struct_type,
+        module_context=template.module,
+    )
+    return struct_type
+
+
+def _get_struct_type_parameter(s: Scope, name: str) -> TypeTag | None:
+    scope: Scope | None = s
+    while scope is not None:
+        if scope.scope_type == ScopeType.STRUCT:
+            variable = scope.variables.get(name)
+            if variable is not None and type(variable.type_tag) is TypeDef:
+                return variable.type_tag.type_tag
+        scope = scope.parent
+    return None
+
+
 def _get_datatype(
     p: Parser,
     t: Transformer,
@@ -292,9 +491,12 @@ def _get_datatype(
     ast: Ast,
     module: Module | None = None,
 ) -> TypeTag:
-    data_type = _get_imported_type(p, t, s, ast)
+    data_type = _get_imported_type(p, t, s, ast, module)
 
-    if ast.ast_type == AstType.POINTER_TYPE:
+    if ast.ast_type == AstType.GENERIC_TYPE:
+        data_type = _instantiate_generic_struct(p, t, s, ast, module)
+
+    elif ast.ast_type == AstType.POINTER_TYPE:
         # `void` is only a type of its own behind a pointer.
         if ast.a.ast_type == AstType.VOID:
             data_type = Void()
@@ -307,10 +509,25 @@ def _get_datatype(
         data_type = _get_array_type(p, t, s, ast, module)
 
     elif ast.ast_type == AstType.IDN:
+        parameter_type = _get_struct_type_parameter(s, ast.value)
+        if parameter_type is not None:
+            return parameter_type
+
         if module is not None:
             imported_type = _get_module_type(module, t, s, ast.value)
             if imported_type is not None:
                 return imported_type
+
+        context_module = module or t.active_generic_module
+        if ast.value in t.generic_structs or (
+            context_module is not None
+            and _generic_struct_template_exists(context_module, ast.value)
+        ):
+            _type_error(
+                p,
+                ast,
+                f"generic struct '{ast.value}' requires type arguments",
+            )
 
         # Search parent scopes too: types are declared outside struct/union scopes.
         if not s.exists(ast.value, recurse=True):
@@ -1963,21 +2180,42 @@ def _transform_function_declaration(
 
 
 def _resolve_method_type(
-    p: Parser, t: Transformer, s: Scope, struct_type: StructType, node: Ast
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    struct_type: StructType,
+    node: Ast,
+    module: Module | None = None,
 ) -> FunctionType:
     params = [FunctionType.FunctionParam("self", PointerType(struct_type))]
     params.extend(
-        FunctionType.FunctionParam(param.a.value, _get_datatype(p, t, s, param.b))
+        FunctionType.FunctionParam(
+            param.a.value, _get_datatype(p, t, s, param.b, module)
+        )
         for param in _iter_nodes(node.b)
     )
-    method_type = FunctionType(_get_return_type(p, t, s, node.c), params)
+    return_type = (
+        Void()
+        if node.c.ast_type == AstType.VOID
+        else _get_datatype(p, t, s, node.c, module)
+    )
+    method_type = FunctionType(return_type, params)
     method_type.method_name = node.a.value  # used by member access
     return method_type
 
 
-def _forward_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+def _forward_struct_declaration(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    generic_types: dict[str, TypeTag] | None = None,
+    existing_type: StructType | None = None,
+    module_context: Module | None = None,
+) -> None:
     """Register a struct type in scope before the transform pass."""
-    _check_type_name(p, ast.a)
+    if existing_type is None:
+        _check_type_name(p, ast.a)
     struct_name = ast.a.value
     if s.exists(struct_name, recurse=False):
         raise_compile_error(
@@ -1987,32 +2225,23 @@ def _forward_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -
         )
 
     struct_scope = Scope(ScopeType.STRUCT, s)
-    module_name = _get_module_name(p)
-    fields = []
-    struct_type = StructType(
-        module_name,
-        struct_name,
-        fields,
-        is_public=ast.is_public,
+    module_name = existing_type.module_name if existing_type is not None else _get_module_name(p)
+    for parameter, type_tag in (generic_types or {}).items():
+        struct_scope.add_variable(
+            Variable(
+                file_name=module_name,
+                name=parameter,
+                type_tag=TypeDef(parameter, type_tag),
+                is_const=True,
+                position=ast.position,
+            )
+        )
+
+    fields = [] if existing_type is None else existing_type.fields
+    fields.clear()
+    struct_type = existing_type or StructType(
+        module_name, struct_name, fields, is_public=ast.is_public
     )
-
-    for member in _iter_nodes(ast.b):
-        if member.ast_type == AstType.FN_DECLARATION:
-            _check_method_name(p, member.a)
-            for param in _iter_nodes(member.b):
-                _check_member_name(p, param.a)
-            method_type = _resolve_method_type(
-                p, t, struct_scope, struct_type, member
-            )
-            method_type.is_public = member.is_public
-            fields.append(method_type)
-        else:
-            _check_member_name(p, member.a)
-            field_type = _get_datatype(p, t, struct_scope, member.b)
-            fields.append(
-                StructType.StructField(member.a.value, field_type, member.is_public)
-            )
-
     s.add_variable(
         Variable(
             file_name=module_name,
@@ -2022,6 +2251,25 @@ def _forward_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -
             position=ast.position,
         )
     )
+
+    for member in _iter_nodes(ast.b):
+        if member.ast_type == AstType.FN_DECLARATION:
+            _check_method_name(p, member.a)
+            for param in _iter_nodes(member.b):
+                _check_member_name(p, param.a)
+            method_type = _resolve_method_type(
+                p, t, struct_scope, struct_type, member, module_context
+            )
+            method_type.is_public = member.is_public
+            fields.append(method_type)
+        else:
+            _check_member_name(p, member.a)
+            field_type = _get_datatype(
+                p, t, struct_scope, member.b, module_context
+            )
+            fields.append(
+                StructType.StructField(member.a.value, field_type, member.is_public)
+            )
 
 
 def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
@@ -2065,7 +2313,7 @@ def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) ->
 
 def _transform_method(
     p: Parser,
-    struct_name: str,
+    struct_c_name: str,
     method_type: FunctionType,
     node: Ast,
 ) -> Ast:
@@ -2075,7 +2323,7 @@ def _transform_method(
         position=node.position,
         depth=1,
         pointee_type=ast_terminal(
-            ast_type=AstType.IDN, position=node.position, value=struct_name
+            ast_type=AstType.IDN, position=node.position, value=struct_c_name
         ),
     )
     self_type_node.data_type = self_type
@@ -2104,7 +2352,7 @@ def _transform_method(
         name=ast_terminal(
             ast_type=AstType.IDN,
             position=node.a.position,
-            value=f"{_prepend_module_name(p, struct_name)}_{node.a.value}",
+            value=f"{struct_c_name}_{node.a.value}",
         ),
         params=_link_nodes([self_param, *params]),
         return_type=return_type,
@@ -2117,6 +2365,20 @@ def _transform_struct_declaration(
 ) -> Ast:
     struct_name = ast.a.value
     struct_type = s.retrieve(struct_name).type_tag.type_tag
+    instance = t.generated_structs_by_name.get(struct_name)
+    method_scope = s
+    if instance is not None:
+        method_scope = Scope(ScopeType.STRUCT, s)
+        for parameter, type_tag in instance.type_parameters.items():
+            method_scope.add_variable(
+                Variable(
+                    file_name=struct_type.module_name,
+                    name=parameter,
+                    type_tag=TypeDef(parameter, type_tag),
+                    is_const=True,
+                    position=ast.position,
+                )
+            )
 
     # Add the helpers. A user-defined `free` method replaces the generated one.
     method_names = {
@@ -2136,8 +2398,10 @@ def _transform_struct_declaration(
         if member.ast_type == AstType.FN_DECLARATION:
             for param, param_type in zip(_iter_nodes(member.b), info.param_types[1:]):
                 param.c = _visit_value(p, t, s, param_type.type_tag, param.c)
-            _transform_body(p, t, s, info, list(_iter_nodes(member.b)), member)
-            method = _transform_method(p, struct_name, info, member)
+            _transform_body(
+                p, t, method_scope, info, list(_iter_nodes(member.b)), member
+            )
+            method = _transform_method(p, struct_type.C(), info, member)
             method.is_public = member.is_public
             members.append(method)
         else:
@@ -2145,15 +2409,25 @@ def _transform_struct_declaration(
             member.c = _visit_value(p, t, s, info.type_tag, member.c)
             members.append(member)
 
-    return ast_struct_declaration(
+    if instance is not None:
+        for member in members:
+            if member.ast_type == AstType.FN_DECLARATION:
+                member.generic_function_guard = (
+                    f"GENERIC_FN_{member.a.value.upper()}"
+                )
+
+    declaration = ast_struct_declaration(
         position=ast.position,
         name=ast_terminal(
             ast_type=AstType.IDN,
             position=ast.a.position,
-            value=_prepend_module_name(p, struct_name),
+            value=struct_type.C(),
         ),
         fields=_link_nodes(members),
     )
+    if instance is not None:
+        declaration.generic_type_guard = f"GENERIC_TYPE_{struct_type.C().upper()}"
+    return declaration
 
 
 def _transform_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
@@ -2540,11 +2814,13 @@ def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list
 
 def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     # The module name is part of every generated name.
-    _check_user_name(p, _get_module_name(p), ast.position)
-    if _get_module_name(p) == "Array":
+    module_name = _get_module_name(p)
+    _check_user_name(p, module_name, ast.position)
+    if module_name == "Array":
         _type_error(p, ast, "'Array' is reserved and cannot be a module name")
 
     scope = Scope(ScopeType.GLOBAL)
+    t.global_scope = scope
 
     # Remove the `pub` wrappers first, so later passes only see declarations.
     declarations = _unwrap_public(ast.a)
@@ -2563,9 +2839,15 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
 
     _check_reserved_global_names(p, declarations)
 
+    for node in declarations:
+        if node.ast_type == AstType.STRUCT_DECLARATION and node.c is not None:
+            t.generic_structs[node.a.value] = GenericStructTemplate(
+                p, node, None, dict(t.imports)
+            )
+
     # Pass 1: register all struct and union types.
     for node in declarations:
-        if node.ast_type == AstType.STRUCT_DECLARATION:
+        if node.ast_type == AstType.STRUCT_DECLARATION and node.c is None:
             _forward_struct_declaration(p, t, scope, node)
         elif node.ast_type == AstType.UNION_DECLARATION:
             _forward_union_declaration(p, t, scope, node)
@@ -2581,9 +2863,29 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     # Pass 2: transform, keeping the returned nodes.
     transformed = []
     for node in declarations:
+        if node.ast_type == AstType.STRUCT_DECLARATION and node.c is not None:
+            continue
         result = Transformer.visitor(p, t, scope, node)
         result.is_public = node.is_public  # some results are new nodes
         transformed.append(result)
+
+    generated_index = 0
+    while generated_index < len(t.generated_structs):
+        instance = t.generated_structs[generated_index]
+        generated_index += 1
+        previous_imports = t.imports
+        previous_module = t.active_generic_module
+        t.imports = instance.imports
+        t.active_generic_module = instance.module
+        try:
+            transformed.append(
+                _transform_struct_declaration(
+                    instance.parser, t, scope, instance.declaration
+                )
+            )
+        finally:
+            t.imports = previous_imports
+            t.active_generic_module = previous_module
 
     ast.a = _link_nodes(transformed)
     ast.array_types = list(t.array_types.values())  # cgen defines them

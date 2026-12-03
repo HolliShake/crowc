@@ -2,7 +2,7 @@ import re
 import string
 from typing import Callable, Literal, NoReturn, Optional
 
-from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_ternary, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement, ast_include_statement, ast_c_function_proto, ast_struct_literal, ast_field_initializer, ast_new
+from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_ternary, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_generic_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement, ast_include_statement, ast_c_function_proto, ast_struct_literal, ast_field_initializer, ast_new
 from compiler.error import raise_compile_error
 from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_INCLUDE, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_USIZE, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, KEY_NEW, is_keyword
 from compiler.position import Position
@@ -541,6 +541,16 @@ def _parse_list(
     return head
 
 
+#[private]
+def _link_ast_nodes(nodes: list[Ast]) -> Ast | None:
+    if not nodes:
+        return None
+    for current, following in zip(nodes, nodes[1:]):
+        current.next = following
+    nodes[-1].next = None
+    return nodes[0]
+
+
 # ---------------------------------------------------------------------------
 # Expressions
 # ---------------------------------------------------------------------------
@@ -604,6 +614,8 @@ def _parse_primary(p: Parser) -> Optional[Ast]:
             _expect(p, ".")
             member = _parse_identifier(p, optional=False)
             name = ast_member(name, member)
+        if _check(p, "<") and _generic_literal_ahead(p):
+            name = _parse_generic_type(p, name)
         if _check(p, "{"):
             return _parse_struct_literal(p, name)
         return name
@@ -615,13 +627,7 @@ def _parse_new(p: Parser) -> Ast:
     """Parse `new Type { field = value, ... }`."""
     pos = p.lookahead.position
     _expect(p, KEY_NEW)
-    type_name = _parse_identifier(p, optional=False)
-    if _check(p, "."):
-        _expect(p, ".")
-        type_name = ast_member(
-            type_name,
-            _parse_identifier(p, optional=False),
-        )
+    type_name = _parse_named_type(p)
     return ast_new(pos, _parse_struct_literal(p, type_name))
 
 #[private]
@@ -879,7 +885,7 @@ def _parse_type(p: Parser) -> Ast:
     def _basic_type(p: Parser) -> Ast:
         token = p.lookahead
         if token.ttype == TokenType.IDN:
-            return _parse_identifier(p, optional=False)
+            return _parse_named_type(p)
         if token.ttype == TokenType.KEY and token.value in _TYPE_AST_TYPES:
             _consume(p)
             return ast_terminal(_TYPE_AST_TYPES[token.value], token.position, token.value)
@@ -904,12 +910,71 @@ def _parse_type(p: Parser) -> Ast:
         array_of_type = _parse_type(p)
         return ast_array_type(arpos, const_size, array_of_type)
 
-    base = _basic_type(p)
-    if base.ast_type == AstType.IDN and _check(p, "."):
+    return _basic_type(p)
+
+
+#[private]
+def _parse_named_type(p: Parser) -> Ast:
+    base = _parse_identifier(p, optional=False)
+    if _check(p, "."):
         _expect(p, ".")
-        member = _parse_identifier(p, optional=False)
-        return ast_member(base, member)
+        base = ast_member(base, _parse_identifier(p, optional=False))
+    if _check(p, "<"):
+        return _parse_generic_type(p, base)
     return base
+
+
+#[private]
+def _parse_generic_close(p: Parser) -> None:
+    if _check(p, ">"):
+        _expect(p, ">")
+        return
+    if _check(p, ">>"):
+        token = p.lookahead
+        p.index -= 1
+        p.position = Position(token.position.line, token.position.column + 1)
+        p.lookahead = Token(TokenType.SYM, ">", token.position)
+        _expect(p, ">")
+        return
+    _raise_expected(p, "'>'")
+
+
+#[private]
+def _parse_generic_type(p: Parser, base: Ast) -> Ast:
+    pos = p.lookahead.position
+    _expect(p, "<")
+    arguments: list[Ast] = [_parse_type(p)]
+    while _check(p, ","):
+        _expect(p, ",")
+        arguments.append(_parse_type(p))
+    _parse_generic_close(p)
+    return ast_generic_type(pos, base, _link_ast_nodes(arguments))
+
+
+#[private]
+def _generic_literal_ahead(p: Parser) -> bool:
+    """Distinguish `Type<Args> {}` from a comparison expression."""
+    saved_index = p.index
+    saved_position = Position(p.position.line, p.position.column)
+    saved_lookahead = p.lookahead
+    try:
+        if not _check(p, "<"):
+            return False
+        _expect(p, "<")
+        depth = 1
+        while depth and p.lookahead.ttype != TokenType.EOF:
+            token = _consume(p)
+            if token.value == "<":
+                depth += 1
+            elif token.value == ">":
+                depth -= 1
+            elif token.value == ">>":
+                depth -= 2
+        return depth <= 0 and _check(p, "{")
+    finally:
+        p.index = saved_index
+        p.position = saved_position
+        p.lookahead = saved_lookahead
 
 
 # ---------------------------------------------------------------------------
@@ -1076,10 +1141,32 @@ def _parse_struct_declaration(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_STRUCT)
     struct_sname = _parse_identifier(p, optional=False)
+    type_parameters = None
+    if _check(p, "<"):
+        _expect(p, "<")
+        parameters: list[Ast] = []
+        names: set[str] = set()
+        while True:
+            parameter = _parse_identifier(p, optional=False)
+            if parameter.value in names:
+                raise_compile_error(
+                    p.source_file,
+                    f"duplicate type parameter '{parameter.value}'",
+                    parameter.position,
+                )
+            names.add(parameter.value)
+            parameters.append(parameter)
+            if not _check(p, ","):
+                break
+            _expect(p, ",")
+        _parse_generic_close(p)
+        type_parameters = _link_ast_nodes(parameters)
     _expect(p, "{")
     struct_field = _parse_list(p, _parse_struct_field)
     _expect(p, "}")
-    return ast_struct_declaration(pos, struct_sname, struct_field)
+    return ast_struct_declaration(
+        pos, struct_sname, struct_field, type_parameters
+    )
 
 #[private]
 def _parse_union_declaration(p: Parser) -> Ast:

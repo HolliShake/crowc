@@ -116,6 +116,21 @@ const LIMIT: i32 = 10;
 var origin: Point;
 ```
 
+Structs can declare type parameters. Supply every type argument explicitly in
+type annotations, literals, and `new` expressions; nested generic structs are
+supported. Unions remain non-generic.
+
+```text
+struct Box<T> {
+    value: T;
+}
+
+let integer: Box<i32> = Box<i32> { value = 42 };
+let nested: Box<Box<str>> = Box<Box<str>> {
+    value = Box<str> { value = "text" }
+};
+```
+
 Struct literals create values through `__create`. A struct may define
 `construct()` to initialize itself before the supplied field values are copied
 over.

@@ -233,8 +233,9 @@ class StructType(TypeTag):
         name: str,
         fields: list[StructField],
         is_public: bool = False,
+        c_name: str | None = None,
     ):
-        super().__init__(name, module_name + "_" + name)
+        super().__init__(name, c_name or module_name + "_" + name)
         self.module_name: str = module_name
         self.fields: list[StructType.StructField] = fields
 

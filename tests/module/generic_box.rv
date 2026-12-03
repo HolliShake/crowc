@@ -1,0 +1,28 @@
+pub struct Box<T> {
+    pub value: T;
+
+    pub fn get(): T {
+        return self.value;
+    }
+
+    pub fn copy(): T {
+        let current: T = self.value;
+        return current;
+    }
+}
+
+pub struct Wrapped<T> {
+    item: Box<T>;
+
+    pub fn set(item: Box<T>): void {
+        self.item = item;
+    }
+
+    pub fn copy(): T {
+        return self.item.copy();
+    }
+}
+
+pub fn make_box(): Box<i32> {
+    return Box<i32> { value = 42 };
+}

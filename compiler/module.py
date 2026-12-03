@@ -1,7 +1,7 @@
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from compiler.ast import Ast, AstType
@@ -23,6 +23,8 @@ class Module:
     dependencies: list["Module"]
     exports: dict[str, Ast]
     types: dict[str, object]
+    imports: dict[str, "Module"] = field(default_factory=dict)
+    generic_structs: dict[str, Ast] = field(default_factory=dict)
 
 
 def decode_string(token: str) -> str:
@@ -153,7 +155,19 @@ class ModuleGraph:
             dependencies=[],
             exports={},
             types={},
+            imports={},
         )
+        for declaration_node in self._top_level(ast):
+            declaration = (
+                declaration_node.a
+                if declaration_node.ast_type == AstType.PUBLIC_MODIFIER
+                else declaration_node
+            )
+            if (
+                declaration.ast_type == AstType.STRUCT_DECLARATION
+                and declaration.c is not None
+            ):
+                module.generic_structs[declaration.a.value] = declaration
         self.by_path[path] = module
         self._loading.add(path)
 
@@ -211,6 +225,7 @@ class ModuleGraph:
                     else spec.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
                 )
                 imported.aliases.add(alias)
+                module.imports[alias] = imported
 
         self._loading.discard(path)
         self.modules.append(module)

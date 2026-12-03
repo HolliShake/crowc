@@ -72,6 +72,7 @@ class AstType(enum.Enum):
     VOID                  = enum.auto()
     POINTER_TYPE          = enum.auto()
     ARRAY_TYPE            = enum.auto()
+    GENERIC_TYPE          = enum.auto()
     # Top-level
     C_FUNCTION_PROTOTYPE = enum.auto()
     INCLUDE_DECLARATION  = enum.auto()
@@ -230,6 +231,8 @@ class Ast:
         self.helper: str | None = None
         self.has_construct: bool = False
         self.variadic: bool = False
+        self.generic_type_guard: str | None = None
+        self.generic_function_guard: str | None = None
         self.array_types: list[object] = []
         self.include_headers: list[str] = []
         self.variable: Variable | None = None
@@ -411,11 +414,25 @@ def ast_array_type(position: Position, size: Ast | None, element_type: Ast) -> A
     node.b = element_type
     return node
 
-def ast_struct_declaration(position: Position, name: Ast, fields: Ast | None) -> Ast:
+def ast_struct_declaration(
+    position: Position,
+    name: Ast,
+    fields: Ast | None,
+    type_parameters: Ast | None = None,
+) -> Ast:
     node = Ast(AstType.STRUCT_DECLARATION, position)
     node.a = name
     node.b = fields
+    node.c = type_parameters
     return node
+
+
+def ast_generic_type(position: Position, name: Ast, arguments: Ast | None) -> Ast:
+    node = Ast(AstType.GENERIC_TYPE, position)
+    node.a = name
+    node.b = arguments
+    return node
+
 
 def ast_union_declaration(position: Position, name: Ast, fields: Ast | None) -> Ast:
     node = Ast(AstType.UNION_DECLARATION, position)

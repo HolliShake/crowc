@@ -838,6 +838,10 @@ def _type_definition(
     return "\n".join([f"struct {name} {{", *fields, "};"])
 
 
+def _guarded(code: str, guard: str) -> str:
+    return f"#ifndef {guard}\n#define {guard}\n{code}\n#endif"
+
+
 def _array_definition(array_type: ArrayType) -> str:
     element = array_type.element_type.C()
     return (
@@ -976,10 +980,16 @@ def generate_program(
             )
 
         name = _name(p, node.a, node.position)
-        typedefs.append(
+        typedef = (
             f"{_line_directive(p, node.position)}\ntypedef struct {name} {name};"
         )
+        generic_guard = node.generic_type_guard
+        if generic_guard is not None:
+            typedef = _guarded(typedef, f"{generic_guard}_TYPEDEF")
+        typedefs.append(typedef)
         code = f"{_line_directive(p, node.position)}\n{_type_definition(p, keyword, node, name, functions)}"
+        if generic_guard is not None:
+            code = _guarded(code, f"{generic_guard}_DEFINITION")
         definitions[name] = (code, _value_types(node))
 
     for array_type in program.array_types:
@@ -989,11 +999,17 @@ def generate_program(
 
     module_name = _get_module_name(p)
     init_name = initializer_name or f"{module_name}_initializer"
-    prototypes = [
-        f"{_line_directive(p, f.position)}\n{_signature(p, f)};"
-        for f in functions
-    ]
-    definitions_of_functions = [_function_definition(p, f) for f in functions]
+    prototypes = []
+    definitions_of_functions = []
+    for function in functions:
+        prototype = f"{_line_directive(p, function.position)}\n{_signature(p, function)};"
+        definition = _function_definition(p, function)
+        generic_guard = function.generic_function_guard
+        if generic_guard is not None:
+            prototype = _guarded(prototype, f"{generic_guard}_PROTOTYPE")
+            definition = _guarded(definition, f"{generic_guard}_IMPLEMENTATION")
+        prototypes.append(prototype)
+        definitions_of_functions.append(definition)
 
     # Every array type gets a `__create` helper, like struct and union types.
     for array_type in program.array_types:
