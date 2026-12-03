@@ -84,7 +84,7 @@ pub struct List<T> {
     /**
      * Releases the backing allocation and resets the list for reuse.
      */
-    pub fn free(): void {
+    pub fn destroy(): void {
         free(self.elements);
         self.elements = null;
         self.len = 0;

@@ -76,6 +76,27 @@ pub struct String {
     }
 
     /**
+     * @brief Returns a separately allocated copy of this string.
+     *
+     * The caller owns the returned buffer and must release it with
+     * `io.free_string()` or C `free()`. Returns null if allocation fails.
+     *
+     * @return An independent null-terminated copy, or null on allocation failure.
+     */
+    pub fn to_string(): str {
+        if (self.buffer == null) {
+            return null;
+        }
+
+        const copy: str = malloc(self.len + 1);
+        if (copy == null) {
+            return null;
+        }
+        memcpy(copy, self.buffer, self.len + 1);
+        return copy;
+    }
+
+    /**
      * @brief Appends a C string to the end of this string.
      *
      * Grows the buffer if needed (doubling, or exactly enough if doubling

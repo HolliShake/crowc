@@ -905,6 +905,9 @@ def _parse_type(p: Parser) -> Ast:
         _raise_expected(p, "type")
 
 
+    if _check(p, KEY_CONST):
+        _expect(p, KEY_CONST)
+
     if _check(p, "*"):
         ptpos = p.lookahead.position
         depth = 0

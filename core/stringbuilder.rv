@@ -9,6 +9,7 @@ include "<string.h>" {
     fn strcmp(a: const str, b: const str): i32;
     fn strstr(haystack: const str, needle: const str): *char;
     fn memcmp(a: const str, b: const str, n: usize): i32;
+    fn memcpy(dst: *void, src: const str, n: usize): *void;
     fn memmove(dst: *void, src: const str, n: usize): *void;
 }
 
@@ -69,14 +70,24 @@ pub struct StringBuilder {
     }
 
     /**
-     * @brief Returns the internal buffer (borrowed, do not free). O(1).
+     * @brief Returns an owned copy of the current text. O(n).
      *
-     * The pointer is valid until the next mutating call or free().
-     * Returns null for a builder that failed to initialize.
-     * @return null-terminated character buffer
+     * The caller owns the returned buffer and must release it with
+     * `io.free_string()` or C `free()`. Returns null if allocation fails.
+     * The copy remains valid after this builder is mutated or freed.
+     * @return independently allocated null-terminated text
      */
     pub fn to_string(): str {
-        return self.buffer;
+        if (self.buffer == null) {
+            return null;
+        }
+
+        const copy: str = malloc(self.len + 1);
+        if (copy == null) {
+            return null;
+        }
+        memcpy(copy, self.buffer, self.len + 1);
+        return copy;
     }
 
     /**

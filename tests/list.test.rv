@@ -36,7 +36,7 @@ fn main(): i32 {
     if (!numbers.is_empty()) {
         return 4;
     }
-    numbers.free();
+    numbers.destroy();
 
     let items: lists.List<Item> = lists.List<Item> {};
     if (!items.push(Item { value = 42 })) {
@@ -45,7 +45,7 @@ fn main(): i32 {
     if (items.pop().value != 42) {
         return 6;
     }
-    items.free();
+    items.destroy();
 
     let heap: *lists.List<i32> = new lists.List<i32> {};
     if (heap.length() != 0 || !heap.is_empty()) {
@@ -53,13 +53,16 @@ fn main(): i32 {
         return 13;
     }
     if (!heap.push(99)) {
+        heap.destroy();
         heap.free();
         return 7;
     }
     if (heap.pop() != 99) {
+        heap.destroy();
         heap.free();
         return 8;
     }
+    heap.destroy();
     heap.free();
 
     return 0;

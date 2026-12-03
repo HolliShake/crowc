@@ -1,4 +1,5 @@
 import "../../core/stringbuilder" as sb;
+import "../../core/io" as io;
 
 fn main(): i32 {
     let builder: sb.StringBuilder = sb.StringBuilder {};
@@ -7,12 +8,38 @@ fn main(): i32 {
         builder.append("x");
         index++;
     }
-    if (builder.to_string() == null) {
+    builder.clear();
+    builder.append("safe");
+    const snapshot: str = builder.to_string();
+    if (snapshot == null) {
         builder.free();
         return 1;
     }
+
     builder.clear();
-    builder.append("safe");
+    if (
+        snapshot[0] != 's'
+        || snapshot[1] != 'a'
+        || snapshot[2] != 'f'
+        || snapshot[3] != 'e'
+        || snapshot[4] != '\0'
+    ) {
+        io.free_string(snapshot);
+        builder.free();
+        return 2;
+    }
     builder.free();
+
+    if (
+        snapshot[0] != 's'
+        || snapshot[1] != 'a'
+        || snapshot[2] != 'f'
+        || snapshot[3] != 'e'
+        || snapshot[4] != '\0'
+    ) {
+        io.free_string(snapshot);
+        return 3;
+    }
+    io.free_string(snapshot);
     return 0;
 }

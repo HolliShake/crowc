@@ -250,6 +250,15 @@ def _check_member_name(p: Parser, node: Ast) -> None:
     _check_user_name(p, node.value, node.position)
     _check_snake_case(p, node.value, node, "member")
 
+def _validate_unique_members(p: Parser, members: Ast | None) -> None:
+    names: set[str] = set()
+    while members is not None:
+        name = members.a
+        if name.value in names:
+            _type_error(p, name, f"duplicate member '{name.value}'")
+        names.add(name.value)
+        members = members.next
+
 
 def _check_method_name(p: Parser, node: Ast) -> None:
     _check_user_name(p, node.value, node.position)
@@ -3132,6 +3141,7 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     for node in declarations:
         if node.ast_type in (AstType.STRUCT_DECLARATION, AstType.UNION_DECLARATION):
             node.b = _link_nodes(_unwrap_public(node.b))
+            _validate_unique_members(p, node.b)
 
     declarations = _process_includes(p, t, scope, declarations)
     ast.a = _link_nodes(declarations)
