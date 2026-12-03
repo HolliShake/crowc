@@ -25,6 +25,7 @@ class Module:
     types: dict[str, object]
     imports: dict[str, "Module"] = field(default_factory=dict)
     generic_structs: dict[str, Ast] = field(default_factory=dict)
+    include_declarations: list[Ast] = field(default_factory=list)
 
 
 def decode_string(token: str) -> str:
@@ -158,6 +159,8 @@ class ModuleGraph:
             imports={},
         )
         for declaration_node in self._top_level(ast):
+            if declaration_node.ast_type == AstType.INCLUDE_DECLARATION:
+                module.include_declarations.append(declaration_node)
             declaration = (
                 declaration_node.a
                 if declaration_node.ast_type == AstType.PUBLIC_MODIFIER

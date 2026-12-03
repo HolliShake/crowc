@@ -119,16 +119,25 @@ var origin: Point;
 Structs can declare type parameters. Supply every type argument explicitly in
 type annotations, literals, and `new` expressions; nested generic structs are
 supported. Unions remain non-generic.
+Struct methods can declare their own type parameters. Calls infer those types
+from arguments, or accept explicit type arguments after the method name.
 
 ```text
 struct Box<T> {
     value: T;
+
+    pub fn echo<U>(value: U): U {
+        return value;
+    }
 }
 
 let integer: Box<i32> = Box<i32> { value = 42 };
 let nested: Box<Box<str>> = Box<Box<str>> {
     value = Box<str> { value = "text" }
 };
+
+let text: str = integer.echo("text");
+let number: i32 = integer.echo<i32>(42);
 ```
 
 Struct literals create values through `__create`. A struct may define
@@ -193,6 +202,7 @@ single- or double-quoted string literals; parenthesized expressions; and array
 literals. Calls, member access, indexing, and postfix `++`/`--` are supported.
 Strings support common escapes and Unicode `\u`/`\U` escapes. Line (`//`) and
 block (`/* ... */`) comments are supported.
+`sizeof(Type)` returns the size of an object type as `usize`.
 
 Supported operators, from lower to higher precedence:
 

@@ -504,6 +504,9 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
     if ast_type == AstType.NULL:
         return "NULL"
 
+    if ast_type == AstType.SIZEOF:
+        return f"sizeof({node.a.data_type.C()})"
+
     if ast_type == AstType.STRUCT_LITERAL:
         arguments = [
             _compound_literal(p, node),

@@ -1,0 +1,93 @@
+include "<stdlib.h>" {
+    fn realloc(ptr: *void, size: usize): *void;
+    fn free(ptr: *void): void;
+}
+
+pub struct List<T> {
+    elements: *T;
+    len: usize;
+    capacity: usize;
+
+    fn construct(): void {
+        self.elements = null;
+        self.len = 0;
+        self.capacity = 0;
+    }
+
+    /**
+     * Appends an element, growing the backing storage geometrically.
+     * Returns false if allocation fails; the list remains unchanged.
+     */
+    pub fn push(value: T): bool {
+        if (self.len == self.capacity) {
+            let new_capacity: usize = 4;
+            if (self.capacity > 0) {
+                new_capacity = self.capacity * 2;
+                if (new_capacity <= self.capacity) {
+                    return false;
+                }
+            }
+
+            const element_size: usize = sizeof(T);
+            const new_size: usize = new_capacity * element_size;
+            if (new_size / element_size != new_capacity) {
+                return false;
+            }
+
+            const allocated: *T = realloc(self.elements, new_size);
+            if (allocated == null) {
+                return false;
+            }
+            self.elements = allocated;
+            self.capacity = new_capacity;
+        }
+
+        self.elements[self.len] = value;
+        self.len = self.len + 1;
+        return true;
+    }
+
+    /**
+     * Removes and returns the last element. Requires a non-empty list.
+     */
+    pub fn pop(): T {
+        self.len = self.len - 1;
+        return self.elements[self.len];
+    }
+
+    /**
+     * Returns the element at index. Requires index < length().
+     */
+    pub fn get(index: usize): T {
+        return self.elements[index];
+    }
+
+    /**
+     * Replaces the element at index, returning false if index is out of range.
+     */
+    pub fn set(index: usize, value: T): bool {
+        if (index >= self.len) {
+            return false;
+        }
+        self.elements[index] = value;
+        return true;
+    }
+
+    pub fn length(): usize {
+        return self.len;
+    }
+
+    pub fn is_empty(): bool {
+        return self.len == 0;
+    }
+
+    /**
+     * Releases the backing allocation and resets the list for reuse.
+     */
+    pub fn free(): void {
+        free(self.elements);
+        self.elements = null;
+        self.len = 0;
+        self.capacity = 0;
+    }
+}

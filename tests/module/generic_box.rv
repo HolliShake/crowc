@@ -9,6 +9,10 @@ pub struct Box<T> {
         let current: T = self.value;
         return current;
     }
+
+    pub fn echo<U>(value: U): U {
+        return value;
+    }
 }
 
 pub struct Wrapped<T> {

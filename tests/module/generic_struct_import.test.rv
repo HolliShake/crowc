@@ -5,6 +5,9 @@ fn main(): i32 {
     if (integer.copy() != 42) {
         return 1;
     }
+    if (integer.echo("imported") == null) {
+        return 4;
+    }
 
     let wrapped: boxes.Wrapped<i32> = boxes.Wrapped<i32> {};
     wrapped.set(boxes.Box<i32> { value = 7 });

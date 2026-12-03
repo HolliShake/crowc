@@ -174,6 +174,12 @@ class FunctionType(TypeTag):
         self.param_types: list[FunctionType.FunctionParam] = param_types
         self.variadic: bool = variadic
         self.is_public: bool = False
+        self.generic_parameters: list[str] = []
+        self.generic_declaration = None
+        self.generic_scope = None
+        self.generic_parser = None
+        self.generic_module = None
+        self.generic_imports = None
 
 
 class TypeDef(TypeTag):
@@ -191,6 +197,13 @@ class TypeDef(TypeTag):
 
     def align(self) -> int:
         return self.type_tag.align()
+
+
+class GenericParameterType(TypeTag):
+    """A method type parameter, replaced with a concrete type at each call."""
+
+    def __init__(self, name: str):
+        super().__init__(name, name)
 
 
 def _round_up(offset: int, alignment: int) -> int:

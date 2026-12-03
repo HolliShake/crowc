@@ -11,6 +11,7 @@ class AstType(enum.Enum):
     STR                  = enum.auto()
     BOOL                 = enum.auto()
     NULL                 = enum.auto()
+    SIZEOF               = enum.auto()
     # Primary
     PARENTHESIZED        = enum.auto()
     ARRAY                = enum.auto()
@@ -233,6 +234,8 @@ class Ast:
         self.variadic: bool = False
         self.generic_type_guard: str | None = None
         self.generic_function_guard: str | None = None
+        self.generic_parameters: Ast | None = None
+        self.generic_arguments: Ast | None = None
         self.array_types: list[object] = []
         self.include_headers: list[str] = []
         self.variable: Variable | None = None
@@ -308,6 +311,11 @@ def ast_field_initializer(position: Position, name: Ast, value: Ast) -> Ast:
 def ast_new(position: Position, literal: Ast) -> Ast:
     node = Ast(AstType.NEW, position)
     node.a = literal
+    return node
+
+def ast_sizeof(position: Position, type_node: Ast) -> Ast:
+    node = Ast(AstType.SIZEOF, position)
+    node.a = type_node
     return node
 
 def ast_member(obj: Ast, member: Ast) -> Ast:
@@ -446,12 +454,14 @@ def ast_function_declaration(
     params: Ast | None,
     return_type: Ast,
     body: Ast | None,
+    generic_parameters: Ast | None = None,
 ) -> Ast:
     node = Ast(AstType.FN_DECLARATION, position)
     node.a = name
     node.b = params
     node.c = return_type
     node.d = body
+    node.generic_parameters = generic_parameters
     return node
 
 def ast_public_modifier(position: Position, declaration: Ast) -> Ast:

@@ -13,6 +13,10 @@ struct Box<T> {
         let current: T = self.value;
         return current;
     }
+
+    pub fn echo<T>(value: T): T {
+        return value;
+    }
 }
 
 struct Holder<T> {
@@ -36,6 +40,12 @@ fn main(): i32 {
     integer.set(43);
     if (integer.copy() != 43) {
         return 2;
+    }
+    if (integer.echo("inferred") == null) {
+        return 7;
+    }
+    if (integer.echo<i32>(44) != 44) {
+        return 8;
     }
 
     let nested: Box<Holder<i32>> = Box<Holder<i32>> {

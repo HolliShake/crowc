@@ -228,6 +228,28 @@ def assemble_release(executable: Path, runtime_library: Path) -> Path:
     return RELEASE_DIR
 
 
+def cleanup_package_artifacts() -> None:
+    for directory in (
+        ROOT / "build" / "tinycc",
+        ROOT / "build" / "pyinstaller",
+    ):
+        if directory.exists():
+            shutil.rmtree(directory)
+
+    spec_file = ROOT / "build" / "crowc.spec"
+    if spec_file.exists():
+        spec_file.unlink()
+
+    executable_name = "crowc.exe" if sys.platform.startswith("win") else "crowc"
+    dist_executable = ROOT / "dist" / executable_name
+    if dist_executable.exists():
+        dist_executable.unlink()
+
+    for directory in (ROOT / "build", ROOT / "dist"):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+
+
 def create_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="package.py",
@@ -295,6 +317,7 @@ def main() -> int:
             )
 
         release = assemble_release(executable, runtime_library)
+        cleanup_package_artifacts()
         print(f"release: {release}")
         return 0
     except (PackageError, OSError) as error:

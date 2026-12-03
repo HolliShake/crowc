@@ -46,6 +46,7 @@ from compiler.typetag import (
     Bool,
     Char,
     FunctionType,
+    GenericParameterType,
     PointerType,
     Str,
     StructType,
@@ -150,6 +151,9 @@ class Transformer:
         ] = {}
         self.generated_structs: list[GenericStructInstance] = []
         self.generated_structs_by_name: dict[str, GenericStructInstance] = {}
+        self.generated_method_functions: list[Ast] = []
+        self.generated_method_keys: set[tuple[str, str, tuple[str, ...]]] = set()
+        self.registered_module_includes: set[str] = set()
         self.active_generic_module: Module | None = None
         self.global_scope: Scope | None = None
 
@@ -509,6 +513,10 @@ def _get_datatype(
         data_type = _get_array_type(p, t, s, ast, module)
 
     elif ast.ast_type == AstType.IDN:
+        variable = s.retrieve(ast.value)
+        if variable is not None and type(variable.type_tag) is TypeDef:
+            return variable.type_tag.type_tag
+
         parameter_type = _get_struct_type_parameter(s, ast.value)
         if parameter_type is not None:
             return parameter_type
@@ -1308,6 +1316,9 @@ def _visit_imported_call(
     p: Parser, t: Transformer, s: Scope, call: Ast, callee: Ast, alias_node: Ast
 ) -> Ast:
     """Check `alias.function(args)` and lower it to `alias_function(args)`."""
+    if callee.generic_arguments is not None:
+        _type_error(p, callee, "generic type arguments are only supported on methods")
+
     alias = alias_node.value
     module = t.imports[alias]
     export_name = callee.b.value
@@ -1342,6 +1353,197 @@ def _address_of(node: Ast) -> Ast:
     wrapper.address_of = True
     wrapper.data_type = PointerType(node.data_type)
     return wrapper
+
+
+def _infer_method_type(
+    p: Parser,
+    pattern: TypeTag,
+    actual: TypeTag,
+    inferred: dict[str, TypeTag],
+    position_node: Ast,
+) -> None:
+    if isinstance(pattern, GenericParameterType):
+        existing = inferred.get(pattern.name)
+        if existing is None:
+            inferred[pattern.name] = actual
+        elif not same_type(existing, actual):
+            _type_error(
+                p,
+                position_node,
+                f"conflicting inferred types for '{pattern.name}'",
+            )
+        return
+
+    if isinstance(pattern, PointerType):
+        if not isinstance(actual, PointerType):
+            _type_error(p, position_node, "cannot infer generic type from this argument")
+        _infer_method_type(
+            p, pattern.element_type, actual.element_type, inferred, position_node
+        )
+        return
+
+    if isinstance(pattern, ArrayType):
+        if not isinstance(actual, ArrayType) or pattern.length != actual.length:
+            _type_error(p, position_node, "cannot infer generic type from this argument")
+        _infer_method_type(
+            p, pattern.element_type, actual.element_type, inferred, position_node
+        )
+
+
+def _substitute_method_type(
+    type_tag: TypeTag, substitutions: dict[str, TypeTag]
+) -> TypeTag:
+    if isinstance(type_tag, GenericParameterType):
+        return substitutions[type_tag.name]
+    if isinstance(type_tag, PointerType):
+        return PointerType(_substitute_method_type(type_tag.element_type, substitutions))
+    if isinstance(type_tag, ArrayType):
+        return ArrayType(
+            _substitute_method_type(type_tag.element_type, substitutions),
+            type_tag.length,
+        )
+    return type_tag
+
+
+def _specialize_method_type(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    call: Ast,
+    member: Ast,
+    method_type: FunctionType,
+) -> tuple[FunctionType, list[TypeTag]]:
+    parameters = method_type.generic_parameters
+    explicit_arguments = list(_iter_nodes(member.generic_arguments))
+
+    if not parameters:
+        if explicit_arguments:
+            _type_error(p, member, f"'{member.b.value}' is not a generic method")
+        return method_type, []
+
+    if explicit_arguments and len(explicit_arguments) != len(parameters):
+        _type_error(
+            p,
+            member,
+            f"generic method '{member.b.value}' expects {len(parameters)} "
+            f"type argument(s), got {len(explicit_arguments)}",
+        )
+
+    inferred: dict[str, TypeTag] = {}
+    if explicit_arguments:
+        inferred.update(
+            (
+                parameter,
+                _get_datatype(p, t, s, argument),
+            )
+            for parameter, argument in zip(parameters, explicit_arguments)
+        )
+
+    arguments = list(_iter_nodes(call.b))
+    for parameter, argument in zip(method_type.param_types[1:], arguments):
+        _infer_method_type(
+            p, parameter.type_tag, argument.data_type, inferred, argument
+        )
+
+    unresolved = [parameter for parameter in parameters if parameter not in inferred]
+    if unresolved:
+        _type_error(
+            p,
+            member,
+            f"cannot infer generic type parameter(s) "
+            f"{', '.join(unresolved)} for method '{member.b.value}'",
+        )
+
+    specialized = FunctionType(
+        _substitute_method_type(method_type.return_type, inferred),
+        [
+            FunctionType.FunctionParam(
+                parameter.name,
+                _substitute_method_type(parameter.type_tag, inferred),
+            )
+            for parameter in method_type.param_types
+        ],
+        method_type.variadic,
+    )
+    specialized.method_name = method_type.method_name
+    specialized.is_public = method_type.is_public
+    concrete_arguments = [inferred[parameter] for parameter in parameters]
+    return specialized, concrete_arguments
+
+
+def _generate_generic_method(
+    t: Transformer,
+    owner: StructType,
+    method_type: FunctionType,
+    specialized_type: FunctionType,
+    concrete_arguments: list[TypeTag],
+) -> str:
+    argument_names = tuple(argument.C() for argument in concrete_arguments)
+    key = (owner.C(), method_type.method_name, argument_names)
+    identity = "\0".join([owner.C(), method_type.method_name, *argument_names])
+    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    function_name = f"{owner.C()}_{method_type.method_name}__generic_{suffix}"
+    if key in t.generated_method_keys:
+        return function_name
+    t.generated_method_keys.add(key)
+
+    method_node = deepcopy(method_type.generic_declaration)
+    method_scope = Scope(ScopeType.FUNCTION, method_type.generic_scope.parent)
+    for parameter, argument in zip(
+        method_type.generic_parameters, concrete_arguments
+    ):
+        method_scope.add_variable(
+            Variable(
+                file_name=_get_module_name(method_type.generic_parser),
+                name=parameter,
+                type_tag=TypeDef(parameter, argument),
+                is_const=True,
+                position=method_node.position,
+            )
+        )
+
+    previous_imports = t.imports
+    previous_module = t.active_generic_module
+    previous_return_type = t.return_type
+    previous_loop_depth = t.loop_depth
+    previous_switch_depth = t.switch_depth
+    t.imports = method_type.generic_imports
+    t.active_generic_module = method_type.generic_module
+    try:
+        params = list(_iter_nodes(method_node.b))
+        for param, param_type in zip(
+            params, specialized_type.param_types[1:]
+        ):
+            param.b.data_type = param_type.type_tag
+            param.c = _visit_value(
+                method_type.generic_parser,
+                t,
+                method_scope,
+                param_type.type_tag,
+                param.c,
+            )
+        method_node.c.data_type = specialized_type.return_type
+        _transform_body(
+            method_type.generic_parser,
+            t,
+            method_scope,
+            specialized_type,
+            params,
+            method_node,
+        )
+        function = _transform_method(
+            method_type.generic_parser, owner.C(), specialized_type, method_node
+        )
+        function.a.value = function_name
+        function.generic_function_guard = f"GENERIC_METHOD_{suffix.upper()}"
+        t.generated_method_functions.append(function)
+    finally:
+        t.imports = previous_imports
+        t.active_generic_module = previous_module
+        t.return_type = previous_return_type
+        t.loop_depth = previous_loop_depth
+        t.switch_depth = previous_switch_depth
+    return function_name
 
 
 def _visit_method_call(
@@ -1393,6 +1595,19 @@ def _visit_method_call(
         )
 
     call.b = _visit_expression_list(p, t, s, call.b)
+    generic_method_type = method_type
+    method_type, concrete_arguments = _specialize_method_type(
+        p, t, s, call, member, method_type
+    )
+    method_c_name = f"{owner.C()}_{name}"
+    if concrete_arguments:
+        method_c_name = _generate_generic_method(
+            t,
+            owner,
+            generic_method_type,
+            method_type,
+            concrete_arguments,
+        )
     _check_arguments(p, method_type, call)
 
     if not is_pointer:
@@ -1408,7 +1623,7 @@ def _visit_method_call(
     callee = ast_terminal(
         ast_type=AstType.IDN,
         position=member.b.position,
-        value=f"{owner.C()}_{name}",
+        value=method_c_name,
     )
     callee.data_type = method_type
 
@@ -1649,6 +1864,13 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
     elif ast_type == AstType.NULL:
         ast.data_type = PointerType(Void())
+
+    elif ast_type == AstType.SIZEOF:
+        sized_type = _get_datatype(p, t, s, ast.a)
+        if isinstance(sized_type, (Void, FunctionType)):
+            _type_error(p, ast, "sizeof requires an object type")
+        ast.a.data_type = sized_type
+        ast.data_type = USize()
 
     elif ast_type == AstType.STRUCT_LITERAL:
         return _visit_struct_literal(p, t, s, ast)
@@ -2187,20 +2409,45 @@ def _resolve_method_type(
     node: Ast,
     module: Module | None = None,
 ) -> FunctionType:
+    method_scope = Scope(ScopeType.FUNCTION, s)
+    generic_parameters = []
+    for parameter in _iter_nodes(node.generic_parameters):
+        generic_parameters.append(parameter.value)
+        method_scope.add_variable(
+            Variable(
+                file_name=_get_module_name(p),
+                name=parameter.value,
+                type_tag=TypeDef(
+                    parameter.value, GenericParameterType(parameter.value)
+                ),
+                is_const=True,
+                position=parameter.position,
+            )
+        )
+
     params = [FunctionType.FunctionParam("self", PointerType(struct_type))]
     params.extend(
         FunctionType.FunctionParam(
-            param.a.value, _get_datatype(p, t, s, param.b, module)
+            param.a.value, _get_datatype(p, t, method_scope, param.b, module)
         )
         for param in _iter_nodes(node.b)
     )
     return_type = (
         Void()
         if node.c.ast_type == AstType.VOID
-        else _get_datatype(p, t, s, node.c, module)
+        else _get_datatype(p, t, method_scope, node.c, module)
     )
     method_type = FunctionType(return_type, params)
     method_type.method_name = node.a.value  # used by member access
+    method_type.generic_parameters = generic_parameters
+    if generic_parameters:
+        method_type.generic_declaration = node
+        method_type.generic_scope = method_scope
+        method_type.generic_parser = p
+        method_type.generic_module = module or t.active_generic_module
+        method_type.generic_imports = (
+            dict(module.imports) if module is not None else dict(t.imports)
+        )
     return method_type
 
 
@@ -2214,6 +2461,8 @@ def _forward_struct_declaration(
     module_context: Module | None = None,
 ) -> None:
     """Register a struct type in scope before the transform pass."""
+    _register_module_include_prototypes(p, t, s, module_context)
+
     if existing_type is None:
         _check_type_name(p, ast.a)
     struct_name = ast.a.value
@@ -2270,6 +2519,58 @@ def _forward_struct_declaration(
             fields.append(
                 StructType.StructField(member.a.value, field_type, member.is_public)
             )
+
+
+def _register_module_include_prototypes(
+    p: Parser, t: Transformer, s: Scope, module: Module | None
+) -> None:
+    if module is None or module.path in t.registered_module_includes:
+        return
+
+    for include in module.include_declarations:
+        for prototype in _iter_nodes(include.b):
+            name = prototype.a.value
+            _check_user_name(p, name, prototype.a.position)
+            _check_snake_case(p, name, prototype.a, "C function")
+            parameters = [
+                FunctionType.FunctionParam(
+                    parameter.a.value,
+                    _get_datatype(p, t, s, parameter.b, module),
+                )
+                for parameter in _iter_nodes(prototype.b)
+            ]
+            function_type = FunctionType(
+                (
+                    Void()
+                    if prototype.c.ast_type == AstType.VOID
+                    else _get_datatype(p, t, s, prototype.c, module)
+                ),
+                parameters,
+                variadic=prototype.variadic,
+            )
+            function_type.method_name = None
+
+            existing = s.variables.get(name)
+            if existing is not None:
+                if (
+                    not isinstance(existing.type_tag, FunctionType)
+                    or existing.type_tag.variadic != function_type.variadic
+                    or not same_type(existing.type_tag, function_type)
+                ):
+                    _type_error(p, prototype.a, f"'{name}' already exists in scope")
+                continue
+
+            s.add_variable(
+                Variable(
+                    file_name="",
+                    name=name,
+                    type_tag=function_type,
+                    is_const=True,
+                    position=prototype.position,
+                )
+            )
+
+    t.registered_module_includes.add(module.path)
 
 
 def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
@@ -2396,6 +2697,8 @@ def _transform_struct_declaration(
 
     for member, info in zip(_iter_nodes(ast.b), struct_type.fields):
         if member.ast_type == AstType.FN_DECLARATION:
+            if member.generic_parameters is not None:
+                continue
             for param, param_type in zip(_iter_nodes(member.b), info.param_types[1:]):
                 param.c = _visit_value(p, t, s, param_type.type_tag, param.c)
             _transform_body(
@@ -2887,6 +3190,7 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
             t.imports = previous_imports
             t.active_generic_module = previous_module
 
+    transformed.extend(t.generated_method_functions)
     ast.a = _link_nodes(transformed)
     ast.array_types = list(t.array_types.values())  # cgen defines them
 
