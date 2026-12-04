@@ -711,6 +711,23 @@ def _array_helper_prototype(array_type: ArrayType) -> str:
     ])
 
 
+def _array_get_helper_prototype(
+    array_type: ArrayType, result_type: ResultType
+) -> str:
+    return (
+        f"{result_type.C()} {array_type.C()}_get("
+        f"{array_type.C()} i, size_t index, const char* file, int line, int column);"
+    )
+
+
+def _array_set_helper_prototype(array_type: ArrayType) -> str:
+    return (
+        f"bool {array_type.C()}_set("
+        f"{array_type.C()}* self, size_t index, "
+        f"{array_type.element_type.C()} value);"
+    )
+
+
 def _array_helper_definition(array_type: ArrayType) -> str:
     """Generate `__create`. Arrays have no `dynamic` flag, so it returns a copy."""
     name = array_type.C()
@@ -721,6 +738,52 @@ def _array_helper_definition(array_type: ArrayType) -> str:
         "}",
         f"size_t {name}_length({name} i) {{",
         f"{_INDENT}return i.capacity;",
+        "}",
+    ])
+
+
+def _array_get_helper_definition(
+    array_type: ArrayType, result_type: ResultType
+) -> str:
+    array_name = array_type.C()
+    result_name = result_type.C()
+    element_name = array_type.element_type.C()
+    return "\n".join([
+        f"{result_name} {array_name}_get(",
+        f"{_INDENT}{array_name} i, size_t index,",
+        f"{_INDENT}const char* file, int line, int column) {{",
+        "    if (index >= i.capacity) {",
+        f"        return {result_name}__create(({result_name}){{",
+        f"            .result = ({element_name}){{0}},",
+        "            .is_error = true,",
+        "            .error = Error__create((Error){",
+        "                .file = file,",
+        '                .message = "array index is out of range",',
+        "                .line = line,",
+        "                .column = column",
+        "            })",
+        "        });",
+        "    }",
+        f"    return {result_name}__create(({result_name}){{",
+        "        .result = i.elements[index],",
+        "        .is_error = false,",
+        "        .error = (Error){0}",
+        "    });",
+        "}",
+    ])
+
+
+def _array_set_helper_definition(array_type: ArrayType) -> str:
+    array_name = array_type.C()
+    return "\n".join([
+        f"bool {array_name}_set(",
+        f"{_INDENT}{array_name}* self, size_t index,",
+        f"{_INDENT}{array_type.element_type.C()} value) {{",
+        "    if (index >= self->capacity) {",
+        "        return false;",
+        "    }",
+        "    self->elements[index] = value;",
+        "    return true;",
         "}",
     ])
 
@@ -863,6 +926,23 @@ def _call(p: Parser, node: Ast, outer: bool) -> str:
         return _panic_call(p, node)
     if getattr(node, "error_call", False):
         return _error_call(p, node)
+    if getattr(node, "array_helper", None) is not None:
+        receiver = node.a.a
+        arguments = list(_iter_nodes(node.b))
+        array_type = receiver.data_type
+        if node.array_helper == "get":
+            index = _expression_value(p, arguments[0])
+            return (
+                f"{array_type.C()}_get({_expression_value(p, receiver)}, {index}, "
+                f"{_c_string_literal(p.source_file.path)}, "
+                f"{node.position.line + 1}, {node.position.column + 1})"
+            )
+        index = _expression_value(p, arguments[0])
+        value = _expression_value(p, arguments[1])
+        return (
+            f"{array_type.C()}_set(&({_expression_value(p, receiver)}), "
+            f"{index}, {value})"
+        )
 
     # The transformer has already lowered method calls to plain calls.
     arguments = ", ".join(_expression_value(p, item) for item in _iter_nodes(node.b))
@@ -1261,6 +1341,14 @@ def generate_program(
     for array_type in program.array_types:
         prototypes.append(_array_helper_prototype(array_type))
         bodies.append(_array_helper_definition(array_type))
+
+    for array_type, result_type in getattr(program, "array_get_types", []):
+        prototypes.append(_array_get_helper_prototype(array_type, result_type))
+        bodies.append(_array_get_helper_definition(array_type, result_type))
+
+    for array_type in getattr(program, "array_set_types", []):
+        prototypes.append(_array_set_helper_prototype(array_type))
+        bodies.append(_array_set_helper_definition(array_type))
 
     prototypes.append(f"void {init_name}(void);")
     bodies.append(_module_init(init_name, runtime))

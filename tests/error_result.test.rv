@@ -44,12 +44,15 @@ fn main(): i32 {
         return 3;
     }
 
+    
+
     let heap_error: *Error = new Error {
         file = "heap",
         message = "owned",
         line = 1,
         column = 1
     };
+
     heap_error.free();
     return 0;
 }

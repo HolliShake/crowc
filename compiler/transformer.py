@@ -9,7 +9,7 @@ The pass runs in this order (see `_transform_program`):
 
 Every expression that is transformed gets a `data_type`. The code is split into
 regions, and the region "Intrinsics" holds everything the compiler defines by
-itself: `error()`, `panic()`, `sizeof`, `array.length()` and the default `free`.
+itself: `error()`, `panic()`, `sizeof`, array helpers and the default `free`.
 """
 
 from __future__ import annotations
@@ -287,6 +287,8 @@ class Transformer:
 
         # Every array type used, by C name. Element types come first.
         self.array_types: dict[str, ArrayType] = {}
+        self.array_get_types: dict[str, tuple[ArrayType, ResultType]] = {}
+        self.array_set_types: dict[str, ArrayType] = {}
 
         # Queued warnings: (line, column, message) -> position.
         self.warnings: dict[tuple[int, int, str], object] = {}
@@ -1618,6 +1620,8 @@ def _fold_binary(p: Parser, ast: Ast) -> Ast:
 #   panic(error)     stops the program with an `Error`   (_visit_panic_call)
 #   sizeof(Type)     the size of a type, as a `usize`    (_visit_sizeof)
 #   array.length()   the item count, as a `usize`        (_lower_array_length)
+#   array.get(i)     a checked `!T` value                (_lower_array_get)
+#   array.set(i, v)  a checked write, as a `bool`        (_lower_array_set)
 #   value.free()     the default `free` of a struct      (_intrinsic_member)
 #
 # A function that the program declares under the same name wins over
@@ -1712,6 +1716,76 @@ def _lower_array_length(p: Parser, call: Ast, member: Ast, receiver: Ast) -> Ast
     call.a = callee
     call.b = _link_nodes([receiver])
     call.data_type = USize()
+    return call
+
+
+def _lower_array_get(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    call: Ast,
+    member: Ast,
+    receiver: Ast,
+) -> Ast:
+    array_type = receiver.data_type
+    assert isinstance(array_type, ArrayType)
+
+    call.b = _visit_expression_list(p, t, s, call.b)
+    method_type = FunctionType(
+        Void(),
+        [
+            FunctionType.FunctionParam("self", array_type),
+            FunctionType.FunctionParam("index", USize()),
+        ],
+    )
+    method_type.method_name = "get"
+    _check_arguments(p, method_type, call)
+
+    error_type = _ensure_error_type(p, t, s, call)
+    result_type = ResultType(
+        array_type.element_type,
+        error_type,
+        f"_result_{_generic_type_argument_name(array_type.element_type)}",
+    )
+    t.result_types.setdefault(result_type.C(), result_type)
+    result_type = t.result_types[result_type.C()]
+    t.array_get_types[array_type.C()] = (array_type, result_type)
+
+    member.a = receiver
+    call.array_helper = "get"
+    call.data_type = result_type
+    return call
+
+
+def _lower_array_set(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    call: Ast,
+    member: Ast,
+    receiver: Ast,
+) -> Ast:
+    array_type = receiver.data_type
+    assert isinstance(array_type, ArrayType)
+
+    call.b = _visit_expression_list(p, t, s, call.b)
+    method_type = FunctionType(
+        Bool(),
+        [
+            FunctionType.FunctionParam("self", array_type),
+            FunctionType.FunctionParam("index", USize()),
+            FunctionType.FunctionParam("value", array_type.element_type),
+        ],
+    )
+    method_type.method_name = "set"
+    _check_arguments(p, method_type, call)
+    if not _is_assignable(receiver):
+        _type_error(p, member, "cannot call 'set': the array is not assignable")
+
+    t.array_set_types[array_type.C()] = array_type
+    member.a = receiver
+    call.array_helper = "set"
+    call.data_type = Bool()
     return call
 
 
@@ -2045,6 +2119,11 @@ def _visit_method_call(
 
     if _is_array_length(receiver.data_type, name):
         return _lower_array_length(p, call, member, receiver)
+    if isinstance(receiver.data_type, ArrayType):
+        if name == "get":
+            return _lower_array_get(p, t, s, call, member, receiver)
+        if name == "set":
+            return _lower_array_set(p, t, s, call, member, receiver)
 
     owner = receiver.data_type
     is_pointer = isinstance(owner, PointerType)
@@ -3766,6 +3845,8 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
 
     ast.a = _link_nodes(transformed)
     ast.array_types = list(t.array_types.values())  # cgen defines them
+    ast.array_get_types = list(t.array_get_types.values())
+    ast.array_set_types = list(t.array_set_types.values())
     ast.panic_used = t.panic_used
 
     _report_unreferenced_allocations(t)

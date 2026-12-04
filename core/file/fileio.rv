@@ -22,7 +22,7 @@ pub struct File {
     }
 
     pub fn destroy(): void {
-        c.memory_free(self.file_path);
+        c.memo(self.file_path);
         c.memory_free(self.file_data);
         self.file_path = null;
         self.file_data = null;

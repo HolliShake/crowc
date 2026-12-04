@@ -300,6 +300,20 @@ if (values.length() != 10) {
 }
 ```
 
+`get(index)` returns a checked `!T` result and carries an `Error` when the
+index is out of range. `set(index, value)` validates the index and returns
+`false` without changing the array when it is out of range:
+
+```text
+let item: !i32 = values.get(2);
+if (item.is_error) {
+    return 1;
+}
+if (!values.set(2, 42)) {
+    return 2;
+}
+```
+
 ### Statements
 
 Supported statements include blocks, variable declarations, expression and
