@@ -31,6 +31,18 @@ python3 main.py -f file.rv -s 'path/to/**/*.c'
 With `--file` only, the executable is named after the source stem. The default
 transpile output is `out.c`.
 
+## Language server
+
+Start the CROWC language server with:
+
+```text
+python3 -m compiler.lsp
+```
+
+It communicates over standard input/output using LSP framing and publishes
+parser diagnostics for open `.rv` documents. The server supports full-document
+open, change, and close notifications.
+
 ## Supported syntax
 
 ### Types and declarations
