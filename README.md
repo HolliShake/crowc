@@ -386,8 +386,10 @@ let value: i32 = lib.value;
 lib.println("hello");
 ```
 
-Public struct fields and methods are accessible outside the defining module.
-Private fields and methods remain unavailable through an imported type.
+Public struct fields and methods are accessible wherever the type is available.
+Private struct fields and methods can only be accessed through `self` inside a
+method of that struct. Union fields have no `self` context, so only public union
+fields can be accessed.
 
 ### Test suite
 

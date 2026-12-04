@@ -44,7 +44,7 @@ pub struct String {
      *
      * @return void
      */
-    pub fn construct(): void {
+    fn construct(): void {
         self.destroyed = false;
     }
 
@@ -163,13 +163,9 @@ pub struct String {
  * @return A new String containing a copy of s.
  */
 pub fn string(s: *char): String {
-    const n: usize = strlen(s);
-    const buffer: *char = malloc(n + 1);
-    // handle null here according to your language's error model
-    memcpy(buffer, s, n + 1);
-    return String {
-        buffer = buffer, 
-        len = n, 
-        capacity = n + 1 
-    };
+    let value: String = String {};
+    if (!value.append(s)) {
+        value.destroy();
+    }
+    return value;
 }

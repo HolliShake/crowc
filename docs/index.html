@@ -478,7 +478,7 @@ do {
           summary: "Declare aggregate types, initialize named fields, attach struct methods, and allocate a struct on the heap.",
           content: `
             <h3>Struct fields and visibility</h3>
-            <p>A struct contains typed fields and can contain methods. Prefix an individual field or method with <code>pub</code> to expose it through an imported public struct. A top-level struct can itself be exported with <code>pub</code>.</p>
+            <p>A struct contains typed fields and can contain methods. Prefix an individual field or method with <code>pub</code> to make it accessible wherever the type is available. A private field or method can only be accessed through <code>self</code> inside a method of that struct. A top-level struct can itself be exported with <code>pub</code>.</p>
             <div class="code-card"><div class="code-head"><span class="code-language">struct declaration</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>pub struct Point {
     pub x: i32;
     pub y: i32;
@@ -614,7 +614,7 @@ fn main(): i32 {
               <li>Imported functions and public values use the alias: <code>math.answer()</code>, <code>math.version</code>, <code>math.Point</code>.</li>
             </ul>
             <h3>Public API</h3>
-            <p>Only top-level declarations marked <code>pub</code> are exported. Functions, variables, constants, structs, and unions can be exported. For a public struct, mark each field or method that external modules should access with <code>pub</code>; private members remain inaccessible through an imported type.</p>
+            <p>Only top-level declarations marked <code>pub</code> are exported. Functions, variables, constants, structs, and unions can be exported. Public struct fields and methods are accessible wherever the type is available. A private struct field or method can only be accessed through <code>self</code> inside a method of that struct. Union fields have no <code>self</code> context, so only public union fields can be accessed.</p>
             <div class="code-card"><div class="code-head"><span class="code-language">math.rv</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>pub const ANSWER: i32 = 42;
 
 pub struct Point {

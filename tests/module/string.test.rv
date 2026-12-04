@@ -2,8 +2,8 @@ import "core:string";
 import "core:io";
 
 struct Constructed {
-    initialized: bool;
-    value: i32;
+    pub initialized: bool;
+    pub value: i32;
 
     fn construct(): void {
         self.initialized = true;

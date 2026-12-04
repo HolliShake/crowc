@@ -275,6 +275,7 @@ class Transformer:
         self.return_type: TypeTag | None = None
         self.loop_depth: int = 0
         self.switch_depth: int = 0
+        self.current_method_owner: StructType | None = None
 
         # Modules.
         self.require_main = True
@@ -338,6 +339,16 @@ def _function_state(t: Transformer) -> Iterator[None]:
         yield
     finally:
         t.return_type, t.loop_depth, t.switch_depth = previous
+
+
+@contextmanager
+def _method_context(t: Transformer, owner: StructType) -> Iterator[None]:
+    previous = t.current_method_owner
+    t.current_method_owner = owner
+    try:
+        yield
+    finally:
+        t.current_method_owner = previous
 
 
 # endregion
@@ -1298,26 +1309,41 @@ def _find_member(
     p: Parser,
     owner: StructType | UnionType,
     name: str,
+    allow_private: bool = False,
 ) -> TypeTag | None:
     """Return the type of a field or method, or None if there is no such member.
 
     A method has a FunctionType. A field never does.
     """
-    same_module = owner.module_name == _get_module_name(p)
-
     for field in owner.fields:
-        if not (field.is_public or same_module):
-            continue
         if isinstance(field, FunctionType):
-            if field.method_name == name:
-                return field
-        elif field.name == name:
-            return field.type_tag
+            matches = field.method_name == name
+            member_type = field
+        else:
+            matches = field.name == name
+            member_type = field.type_tag
+
+        if matches:
+            if not (field.is_public or allow_private):
+                return None
+            return member_type
 
     return _intrinsic_member(owner, name)
 
 
-def _member_type(p: Parser, ast: Ast) -> TypeTag:
+def _private_member_access_allowed(
+    t: Transformer, receiver: Ast, owner: StructType | UnionType
+) -> bool:
+    receiver = _strip_parentheses(receiver)
+    return (
+        isinstance(owner, StructType)
+        and t.current_method_owner is owner
+        and receiver.ast_type == AstType.IDN
+        and receiver.value == "self"
+    )
+
+
+def _member_type(p: Parser, t: Transformer, ast: Ast) -> TypeTag:
     """Return the type of a field access."""
     owner = ast.a.data_type
     if isinstance(owner, PointerType):  # `self.age` works through a pointer
@@ -1333,7 +1359,9 @@ def _member_type(p: Parser, ast: Ast) -> TypeTag:
             p, ast, f"cannot access '{name}': the object is not a struct or union"
         )
 
-    member_type = _find_member(p, owner, name)
+    member_type = _find_member(
+        p, owner, name, _private_member_access_allowed(t, ast.a, owner)
+    )
 
     if member_type is None:
         _type_error(p, ast.b, f"'{owner.name}' has no member '{name}'")
@@ -2068,7 +2096,7 @@ def _generate_generic_method(
 
     with _module_context(
         t, method_type.generic_imports, method_type.generic_module
-    ), _function_state(t):
+    ), _function_state(t), _method_context(t, owner):
         params = list(_iter_nodes(method_node.b))
         for param, param_type in zip(params, specialized_type.param_types[1:]):
             param.b.data_type = param_type.type_tag
@@ -2138,8 +2166,9 @@ def _visit_method_call(
     if name == "free":  # `p.free()` and `new T {}.free()` free by hand
         _mark_freed(receiver)
 
+    allow_private = _private_member_access_allowed(t, member.a, owner)
     member.a = receiver
-    method_type = _find_member(p, owner, name)
+    method_type = _find_member(p, owner, name, allow_private)
 
     if method_type is None:
         _type_error(p, member.b, f"'{owner.name}' has no method '{name}'")
@@ -2532,7 +2561,7 @@ def _visit_member(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
         return _visit_imported_member(p, t, s, ast)
 
     ast.a = Transformer.expression_visitor(p, t, s, ast.a)
-    ast.data_type = ast.b.data_type = _member_type(p, ast)
+    ast.data_type = ast.b.data_type = _member_type(p, t, ast)
     return ast
 
 
@@ -3192,7 +3221,9 @@ def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) ->
     union_scope = Scope(ScopeType.UNION, s)
     module_name = _get_module_name(p)
     fields = []
-    union_type = UnionType(module_name, union_name, fields, is_public=ast.is_public)
+    union_type = UnionType(
+        module_name, union_name, fields, is_public=ast.is_public
+    )
 
     for member in _iter_nodes(ast.b):
         _check_member_name(p, member.a)
@@ -3291,9 +3322,10 @@ def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast)
                 continue  # generated when it is called
             for param, param_type in zip(_iter_nodes(member.b), info.param_types[1:]):
                 param.c = _visit_value(p, t, s, param_type.type_tag, param.c)
-            _transform_body(
-                p, t, method_scope, info, list(_iter_nodes(member.b)), member
-            )
+            with _method_context(t, struct_type):
+                _transform_body(
+                    p, t, method_scope, info, list(_iter_nodes(member.b)), member
+                )
             method = _transform_method(p, struct_type.C(), info, member)
             method.is_public = member.is_public
             members.append(method)

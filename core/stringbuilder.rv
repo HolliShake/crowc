@@ -41,7 +41,7 @@ pub struct StringBuilder {
      * @brief Initializes an empty builder. Must be called before use.
      * @return void
      */
-    pub fn construct(): void {
+    fn construct(): void {
         self.buffer = null;
         self.len = 0;
         self.buffer_capacity = 0;
@@ -98,17 +98,25 @@ pub struct StringBuilder {
      * returned builder is empty (buffer == null).
      * @return heap-allocated StringBuilder copy
      */
-        pub fn clone(): StringBuilder {
+    pub fn clone(): StringBuilder {
+        let copy: StringBuilder = StringBuilder {};
         if (self.buffer == null) {
-                return StringBuilder { buffer = null, len = 0, buffer_capacity = 0 };
+            copy.free();
+            return copy;
         }
-        const size: usize = self.len + 1;
-        const copy: str = malloc(size);
-        if (copy == null) {
-            return StringBuilder { buffer = null, len = 0, buffer_capacity = 0 };
+
+        const text: str = self.to_string();
+        if (text == null) {
+            copy.free();
+            return copy;
         }
-        memmove(copy, self.buffer, size);
-        return StringBuilder { buffer = copy, len = self.len, buffer_capacity = size };
+
+        const copied: bool = copy.append(text);
+        free(text);
+        if (!copied) {
+            copy.free();
+        }
+        return copy;
     }
 
     // ------------------------------------------------------------------

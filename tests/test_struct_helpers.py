@@ -71,7 +71,7 @@ fn main(): i32 {
     def test_construct_without_parameters_and_void_return_is_accepted(self) -> None:
         result, _ = self.transpile(
             """struct Item {
-    value: i32;
+                pub value: i32;
     fn construct(): void {
         self.value = 1;
     }
@@ -94,8 +94,8 @@ fn main(): i32 {
     def test_custom_free_replaces_default_and_is_callable(self) -> None:
         result, generated = self.transpile(
             """struct Item {
-    value: i32;
-    fn free(): void {
+                pub value: i32;
+                pub fn free(): void {
         self.value = 0;
     }
 }
@@ -117,11 +117,11 @@ fn main(): i32 {
     def test_default_free_is_available_for_structs_and_unions(self) -> None:
         result, _ = self.transpile(
             """struct Item {
-    value: i32;
+    pub value: i32;
 }
 
 union Value {
-    integer: i32;
+    pub integer: i32;
 }
 
 fn main(): i32 {
