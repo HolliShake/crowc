@@ -28,6 +28,7 @@ from compiler.ast import (
 from compiler.error import emit_warning, raise_compile_error
 from compiler.keyword import is_keyword
 from compiler.module import Module, ModuleGraph, decode_string, resolve_module_path
+from compiler.position import Position
 from compiler.parser import Parser, parse
 from compiler.scope import Allocation, Scope, ScopeType, Variable
 from compiler.typetag import (
@@ -47,7 +48,9 @@ from compiler.typetag import (
     Char,
     FunctionType,
     GenericParameterType,
+    ErrorType,
     PointerType,
+    ResultType,
     Str,
     StructType,
     TypeDef,
@@ -154,6 +157,10 @@ class Transformer:
         self.generated_method_functions: list[Ast] = []
         self.generated_method_keys: set[tuple[str, str, tuple[str, ...]]] = set()
         self.registered_module_includes: set[str] = set()
+        self.error_type = ErrorType()
+        self.error_type_used = False
+        self.panic_used = False
+        self.result_types: dict[str, ResultType] = {}
         self.active_generic_module: Module | None = None
         self.global_scope: Scope | None = None
 
@@ -524,6 +531,31 @@ def _get_struct_type_parameter(s: Scope, name: str) -> TypeTag | None:
     return None
 
 
+def _ensure_error_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> ErrorType:
+    scope = t.global_scope or s
+    existing = scope.variables.get("Error")
+    if existing is not None:
+        if (
+            type(existing.type_tag) is not TypeDef
+            or not isinstance(existing.type_tag.type_tag, ErrorType)
+        ):
+            _type_error(p, ast, "'Error' is reserved for result types")
+    elif "Error" in t.generic_structs:
+        _type_error(p, ast, "'Error' is reserved for result types")
+    else:
+        scope.add_variable(
+            Variable(
+                file_name="",
+                name="Error",
+                type_tag=TypeDef("Error", t.error_type),
+                is_const=True,
+                position=ast.position,
+            )
+        )
+    t.error_type_used = True
+    return t.error_type
+
+
 def _get_datatype(
     p: Parser,
     t: Transformer,
@@ -535,6 +567,19 @@ def _get_datatype(
 
     if ast.ast_type == AstType.GENERIC_TYPE:
         data_type = _instantiate_generic_struct(p, t, s, ast, module)
+
+    elif ast.ast_type == AstType.RESULT_TYPE:
+        error_type = _ensure_error_type(p, t, s, ast)
+        result_value_type = _get_datatype(p, t, s, ast.a, module)
+        if isinstance(result_value_type, Void):
+            _type_error(p, ast, "a result type cannot wrap 'void'")
+        result_name = _generic_type_argument_name(result_value_type)
+        data_type = ResultType(
+            result_value_type,
+            error_type,
+            f"_result_{result_name}",
+        )
+        t.result_types.setdefault(data_type.C(), data_type)
 
     elif ast.ast_type == AstType.POINTER_TYPE:
         # `void` is only a type of its own behind a pointer.
@@ -551,7 +596,10 @@ def _get_datatype(
     elif ast.ast_type == AstType.IDN:
         variable = s.retrieve(ast.value)
         if variable is not None and type(variable.type_tag) is TypeDef:
-            return variable.type_tag.type_tag
+            data_type = variable.type_tag.type_tag
+            if isinstance(data_type, ErrorType):
+                t.error_type_used = True
+            return data_type
 
         parameter_type = _get_struct_type_parameter(s, ast.value)
         if parameter_type is not None:
@@ -956,7 +1004,7 @@ def _find_member(
         elif field.name == name:
             return field.type_tag
 
-    if name == "free":  # the generated default method
+    if name == "free" and not isinstance(owner, ResultType):
         self_param = FunctionType.FunctionParam("self", PointerType(owner))
         method_type = FunctionType(Void(), [self_param])
         method_type.method_name = name
@@ -1913,6 +1961,8 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
     elif ast_type == AstType.NEW:
         ast.a = visit(ast.a)
+        if isinstance(ast.a.data_type, ResultType):
+            _type_error(p, ast, "generated result types cannot be heap allocated")
         ast.data_type = PointerType(ast.a.data_type)
         ast.allocation = Allocation(ast.a.data_type.name, ast.position)
         t.allocations.append(ast.allocation)
@@ -1997,6 +2047,37 @@ def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
             if _is_module_alias(t, alias_node):
                 return _visit_imported_call(p, t, s, ast, callee, alias_node)
             return _visit_method_call(p, t, s, ast, callee)
+
+        if (
+            callee.ast_type == AstType.IDN
+            and callee.value == "error"
+            and not s.exists("error", recurse=True)
+        ):
+            ast.b = _visit_expression_list(p, t, s, ast.b)
+            arguments = list(_iter_nodes(ast.b))
+            if len(arguments) != 1:
+                _type_error(p, ast, f"error() takes 1 argument, got {len(arguments)}")
+            _check_store(p, Str(), arguments[0])
+            _ensure_error_type(p, t, s, ast)
+            ast.error_call = True
+            ast.data_type = t.error_type
+            return ast
+
+        if (
+            callee.ast_type == AstType.IDN
+            and callee.value == "panic"
+            and not s.exists("panic", recurse=True)
+        ):
+            _ensure_error_type(p, t, s, ast)
+            ast.b = _visit_expression_list(p, t, s, ast.b)
+            arguments = list(_iter_nodes(ast.b))
+            if len(arguments) != 1:
+                _type_error(p, ast, f"panic() takes 1 argument, got {len(arguments)}")
+            _check_store(p, t.error_type, arguments[0])
+            ast.panic_call = True
+            ast.data_type = Void()
+            t.panic_used = True
+            return ast
 
         ast.a = visit(ast.a)
         ast.b = _visit_expression_list(p, t, s, ast.b)
@@ -2155,6 +2236,25 @@ def _visit_return(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
             _type_error(p, ast, "a void function cannot return a value")
     elif ast.a is None:
         _type_error(p, ast, "missing return value")
+    elif isinstance(t.return_type, ResultType):
+        ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+        if isinstance(ast.a.data_type, ErrorType):
+            _check_store(p, t.error_type, ast.a)
+            ast.result_wrap = True
+            ast.result_is_error = True
+        elif isinstance(ast.a.data_type, ResultType):
+            if not same_type(t.return_type, ast.a.data_type):
+                _type_error(
+                    p,
+                    ast.a,
+                    f"type mismatch: cannot return '{ast.a.data_type.name}' "
+                    f"from a function returning '{t.return_type.name}'",
+                )
+        else:
+            _check_store(p, t.return_type.result_type, ast.a)
+            ast.result_wrap = True
+            ast.result_is_error = False
+        ast.data_type = t.return_type
     else:
         ast.a = _visit_value(p, t, s, t.return_type, ast.a)
 
@@ -3146,6 +3246,49 @@ def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list
     return remaining
 
 
+def _generated_value_type_declaration(
+    type_tag: StructType, position: Position, guard: str
+) -> Ast:
+    fields = []
+    for field in type_tag.fields:
+        if isinstance(field, FunctionType):
+            continue
+        name = ast_terminal(AstType.IDN, position, field.name)
+        field_type = ast_terminal(AstType.IDN, position, field.type_tag.name)
+        declaration = ast_variable_initializer(
+            position, name, field_type, None
+        )
+        declaration.b.data_type = field.type_tag
+        declaration.c_type_override = (
+            "const char*" if isinstance(type_tag, ErrorType) and field.name == "file"
+            else "int" if isinstance(type_tag, ErrorType) and field.name in ("line", "column")
+            else None
+        )
+        fields.append(declaration)
+
+    declaration_fields = list(fields)
+    if isinstance(type_tag, ErrorType):
+        helpers = _create_struct_and_union_helper_function(type_tag, position)
+        helpers.append(_create_free_method(type_tag, position))
+        for helper in helpers:
+            helper.generic_function_guard = f"{guard}_{helper.a.value.upper()}"
+        declaration_fields.extend(helpers)
+    elif isinstance(type_tag, ResultType):
+        helper = _create_struct_and_union_helper_function(type_tag, position)[0]
+        helper.has_dynamic = False
+        helper.generic_function_guard = f"{guard}_{helper.a.value.upper()}"
+        declaration_fields.append(helper)
+
+    declaration = ast_struct_declaration(
+        position,
+        ast_terminal(AstType.IDN, position, type_tag.C()),
+        _link_nodes(declaration_fields),
+    )
+    declaration.generic_type_guard = guard
+    declaration.has_dynamic = isinstance(type_tag, ErrorType)
+    return declaration
+
+
 # ---------------------------------------------------------------------------
 # Program and dispatch
 # ---------------------------------------------------------------------------
@@ -3227,9 +3370,25 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
             t.imports = previous_imports
             t.active_generic_module = previous_module
 
+    if t.error_type_used:
+        transformed.append(
+            _generated_value_type_declaration(
+                t.error_type, ast.position, "CROW_ERROR_TYPE"
+            )
+        )
+        transformed.extend(
+            _generated_value_type_declaration(
+                result_type,
+                ast.position,
+                f"RESULT_TYPE_{result_type.C().upper()}",
+            )
+            for result_type in t.result_types.values()
+        )
+
     transformed.extend(t.generated_method_functions)
     ast.a = _link_nodes(transformed)
     ast.array_types = list(t.array_types.values())  # cgen defines them
+    ast.panic_used = t.panic_used
 
     # An allocation that no variable ever held has a count of 0 from the start.
     for allocation in t.allocations:

@@ -231,6 +231,40 @@ let value: i32 = enabled ? 10 : 20;
 Assignments are right-associative; the other binary operators are
 left-associative.
 
+### Error results
+
+Prefix a return type with `!` to return either a value or an `Error`. Returning
+a value constructs a successful result; returning `error("message")` constructs
+an error using the call site's file, line, and column. The generated result
+exposes `result`, `is_error`, and `error` fields. `Error` contains `file`,
+`message`, `line`, and `column`.
+Call `panic(err)` to print an error's source location and message to standard
+error, then terminate with a failure status.
+
+```text
+fn parse_value(fail: bool): !i32 {
+    if (fail) {
+        return error("invalid value");
+    }
+    return 42;
+}
+
+fn main(): i32 {
+    let outcome: !i32 = parse_value(false);
+    if (outcome.is_error) {
+        return 1;
+    }
+    let value: i32 = outcome.result;
+    if (value != 42) {
+        return 2;
+    }
+    return 0;
+}
+```
+
+Result values can be returned directly from another function with the same
+`!T` type to pass the success or error through unchanged.
+
 Fixed arrays provide a real `length()` method that returns `usize`:
 
 ```text

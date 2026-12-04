@@ -26,7 +26,9 @@ from compiler.typetag import (
     ArrayType,
     Char,
     FunctionType,
+    ErrorType,
     PointerType,
+    ResultType,
     Str,
     StructType,
     TypeTag,
@@ -390,6 +392,11 @@ def _text_literal(node: Ast) -> str:
     if isinstance(node.data_type, Char):
         return f"'{_escape(value, _CHAR_ESCAPES)}'"
 
+    return _c_string_literal(value)
+
+
+def _c_string_literal(value: str) -> str:
+    """Return a Python string as a C string literal."""
     return f'"{"".join(_escape(char, _STRING_ESCAPES) for char in value)}"'
 
 
@@ -508,6 +515,8 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         return f"sizeof({node.a.data_type.C()})"
 
     if ast_type == AstType.STRUCT_LITERAL:
+        if isinstance(node.data_type, ResultType):
+            return _compound_literal(p, node)
         arguments = [
             _compound_literal(p, node),
             *_constructor_field_arguments(node),
@@ -565,6 +574,18 @@ def _expression(p: Parser, node: Ast, outer: bool = False) -> str:
         return f"{base}[{_expression(p, node.b, True)}]"
 
     if ast_type == AstType.CALL:
+        if getattr(node, "panic_call", False):
+            error_value = _expression(p, node.b, True)
+            return f"CROW_panic({error_value})"
+        if getattr(node, "error_call", False):
+            message = _expression(p, node.b, True)
+            return (
+                f"Error__create((Error){{ "
+                f".file = {_c_string_literal(p.source_file.path)}, "
+                f".message = {message}, "
+                f".line = {node.position.line + 1}, "
+                f".column = {node.position.column + 1} }})"
+            )
         return _call(p, node)
 
     raise_compile_error(p.source_file, "unsupported expression", node.position)
@@ -682,6 +703,26 @@ def _statement_lines(p: Parser, node: Ast) -> list[str]:
     if ast_type == AstType.RETURN_STATEMENT:
         if node.a is None:
             return ["return;"]
+        if node.result_wrap:
+            result_type = node.data_type
+            value = _expression(p, node.a, True)
+            if node.result_is_error:
+                payload_type = result_type.result_type
+                if isinstance(payload_type, (StructType, UnionType, ArrayType)):
+                    result_value = f"({payload_type.C()}){{0}}"
+                else:
+                    result_value = "0"
+                error_value = value
+            else:
+                result_value = value
+                error_value = "{0}"
+            return [
+                f"return {result_type.C()}__create(({result_type.C()}){{ "
+                f".result = {result_value}, "
+                f".is_error = {str(node.result_is_error).lower()}, "
+                f".error = {error_value} "
+                "});"
+            ]
         return [f"return {_expression(p, node.a, True)};"]
 
     if ast_type == AstType.BLOCK_STATEMENT:
@@ -749,10 +790,10 @@ def _helper_body(node: Ast) -> list[str]:
                 ])
         else:
             lines = [f"{type_name} instance = i;"]
-        lines.extend([
-            "instance.dynamic = false;",  # `i` may be a copy of a heap object
-            "return instance;",
-        ])
+        if getattr(node, "has_dynamic", True):
+            # `i` may be a copy of a heap object.
+            lines.append("instance.dynamic = false;")
+        lines.append("return instance;")
         return lines
 
     lines = [
@@ -822,7 +863,10 @@ def _type_definition(
             functions.append(member)
         else:
             field_name = _name(p, member.a, member.position)
-            fields.append(f"{_INDENT}{member.b.data_type.C()} {field_name};")
+            field_type = getattr(
+                member, "c_type_override", None
+            ) or member.b.data_type.C()
+            fields.append(f"{_INDENT}{field_type} {field_name};")
 
     if keyword == "union":
         # Standard C does not allow an empty union.
@@ -836,7 +880,8 @@ def _type_definition(
             f"{_INDENT}}};",
         ]
 
-    fields.append(f"{_INDENT}bool dynamic;")
+    if node.has_dynamic:
+        fields.append(f"{_INDENT}bool dynamic;")
 
     return "\n".join([f"struct {name} {{", *fields, "};"])
 
@@ -1013,6 +1058,21 @@ def generate_program(
             definition = _guarded(definition, f"{generic_guard}_IMPLEMENTATION")
         prototypes.append(prototype)
         definitions_of_functions.append(definition)
+
+    if getattr(program, "panic_used", False):
+        definitions_of_functions.insert(0, _guarded(
+            "\n".join([
+                "static void CROW_panic(Error err) {",
+                f'{_INDENT}fprintf(stderr, "%s:%d:%d: %s\\n",',
+                f'{_INDENT * 2}(err.file != NULL ? err.file : "<unknown>"),',
+                f"{_INDENT * 2}err.line,",
+                f"{_INDENT * 2}err.column,",
+                f'{_INDENT * 2}(err.message != NULL ? err.message : "<no message>"));',
+                f"{_INDENT}exit(EXIT_FAILURE);",
+                "}",
+            ]),
+            "CROW_PANIC_IMPLEMENTATION",
+        ))
 
     # Every array type gets a `__create` helper, like struct and union types.
     for array_type in program.array_types:

@@ -74,6 +74,7 @@ class AstType(enum.Enum):
     POINTER_TYPE          = enum.auto()
     ARRAY_TYPE            = enum.auto()
     GENERIC_TYPE          = enum.auto()
+    RESULT_TYPE           = enum.auto()
     # Top-level
     C_FUNCTION_PROTOTYPE = enum.auto()
     INCLUDE_DECLARATION  = enum.auto()
@@ -236,6 +237,9 @@ class Ast:
         self.generic_function_guard: str | None = None
         self.generic_parameters: Ast | None = None
         self.generic_arguments: Ast | None = None
+        self.has_dynamic: bool = True
+        self.result_wrap: bool = False
+        self.result_is_error: bool = False
         self.array_types: list[object] = []
         self.include_headers: list[str] = []
         self.variable: Variable | None = None
@@ -420,6 +424,11 @@ def ast_array_type(position: Position, size: Ast | None, element_type: Ast) -> A
     node = Ast(AstType.ARRAY_TYPE, position)
     node.a = size
     node.b = element_type
+    return node
+
+def ast_result_type(position: Position, result_type: Ast) -> Ast:
+    node = Ast(AstType.RESULT_TYPE, position)
+    node.a = result_type
     return node
 
 def ast_struct_declaration(

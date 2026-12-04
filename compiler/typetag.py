@@ -269,6 +269,47 @@ class StructType(TypeTag):
         return self._layout()[1]
 
 
+class ErrorType(StructType):
+    def __init__(self):
+        fields = [
+            StructType.StructField("file", Str(), is_public=True),
+            StructType.StructField("message", Str(), is_public=True),
+            StructType.StructField("line", I32(), is_public=True),
+            StructType.StructField("column", I32(), is_public=True),
+        ]
+        super().__init__("", "Error", fields, c_name="Error")
+
+    def _layout(self) -> tuple[int, int]:
+        return _struct_layout(
+            [
+                (field.type_tag.size(), field.type_tag.align())
+                for field in self.fields
+            ] + [_DYNAMIC_FLAG]
+        )
+
+
+class ResultType(StructType):
+    def __init__(
+        self, result_type: TypeTag, error_type: ErrorType, c_name: str
+    ):
+        self.result_type = result_type
+        self.error_type = error_type
+        fields = [
+            StructType.StructField("result", result_type, is_public=True),
+            StructType.StructField("is_error", Bool(), is_public=True),
+            StructType.StructField("error", error_type, is_public=True),
+        ]
+        super().__init__("", f"!{result_type.name}", fields, c_name=c_name)
+
+    def _layout(self) -> tuple[int, int]:
+        return _struct_layout(
+            [
+                (field.type_tag.size(), field.type_tag.align())
+                for field in self.fields
+            ]
+        )
+
+
 class UnionType(TypeTag):
 
     class UnionField:
