@@ -3161,6 +3161,17 @@ def _forward_struct_declaration(
             method_type = _resolve_method_type(
                 p, t, struct_scope, struct_type, member, module_context
             )
+            if member.a.value == "construct" and member.is_public:
+                _type_error(p, member, "'construct' method cannot be public")
+            if member.a.value in ("construct", "free") and (
+                any(_iter_nodes(member.b))
+                or not isinstance(method_type.return_type, Void)
+            ):
+                _type_error(
+                    p,
+                    member,
+                    f"'{member.a.value}' method must take no parameters and return void",
+                )
             method_type.is_public = member.is_public
             fields.append(method_type)
         else:

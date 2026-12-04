@@ -6,10 +6,15 @@ struct Dog {
     age:i32;
     fn construct(): void {
         self.age = 1;
+    
     }
 
     fn bark(a:i32):i32 {
         return 1;
+    }
+
+    pub fn free(): void {
+        return;
     }
 }
 
@@ -24,6 +29,8 @@ var dd: Dog = Dog {
     age = 1 + add(1,3)
 };
 
+
+
 var v:*Value = new Value { intt = 1000 };
 
 fn add(a: i32, b:i32): i32 {
@@ -32,7 +39,7 @@ fn add(a: i32, b:i32): i32 {
     let d: Dog = Dog {
         age = 2 + 2
     };
-    d.free();
+    d.bark(2);
     return a + b;
 }
 

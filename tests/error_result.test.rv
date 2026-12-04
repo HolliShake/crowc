@@ -44,8 +44,6 @@ fn main(): i32 {
         return 3;
     }
 
-    
-
     let heap_error: *Error = new Error {
         file = "heap",
         message = "owned",
