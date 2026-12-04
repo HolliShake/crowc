@@ -29,9 +29,9 @@ include "<string.h>" {
  * All indices are byte indices; the string is not UTF-8 aware.
  */
 pub struct StringBuilder {
-    buffer: str;      // heap buffer, always null-terminated while non-null
+    buffer: *char;    // heap buffer, always null-terminated while non-null
     len: usize;       // characters stored, excluding the terminator
-    capacity: usize;  // bytes allocated, including the terminator
+    buffer_capacity: usize;  // bytes allocated, including the terminator
 
     // ------------------------------------------------------------------
     // Construction and lifecycle
@@ -44,7 +44,7 @@ pub struct StringBuilder {
     pub fn construct(): void {
         self.buffer = null;
         self.len = 0;
-        self.capacity = 0;
+        self.buffer_capacity = 0;
 
         const allocated: *void = malloc(1);
         if (allocated == null) {
@@ -52,7 +52,7 @@ pub struct StringBuilder {
         }
         self.buffer = allocated;
         self.buffer[0] = '\0';
-        self.capacity = 1;
+        self.buffer_capacity = 1;
     }
 
     /**
@@ -66,7 +66,7 @@ pub struct StringBuilder {
         }
         self.buffer = null;
         self.len = 0;
-        self.capacity = 0;
+        self.buffer_capacity = 0;
     }
 
     /**
@@ -100,15 +100,15 @@ pub struct StringBuilder {
      */
         pub fn clone(): StringBuilder {
         if (self.buffer == null) {
-                return StringBuilder { buffer = null, len = 0, capacity = 0 };
+                return StringBuilder { buffer = null, len = 0, buffer_capacity = 0 };
         }
         const size: usize = self.len + 1;
         const copy: str = malloc(size);
         if (copy == null) {
-            return StringBuilder { buffer = null, len = 0, capacity = 0 };
+            return StringBuilder { buffer = null, len = 0, buffer_capacity = 0 };
         }
         memmove(copy, self.buffer, size);
-        return StringBuilder { buffer = copy, len = self.len, capacity = size };
+        return StringBuilder { buffer = copy, len = self.len, buffer_capacity = size };
     }
 
     // ------------------------------------------------------------------
@@ -128,7 +128,7 @@ pub struct StringBuilder {
      * @return capacity in bytes
      */
     pub fn capacity(): usize {
-        return self.capacity;
+        return self.buffer_capacity;
     }
 
     /**
@@ -237,7 +237,7 @@ pub struct StringBuilder {
      * @return true on success, false on allocation failure.
      */
     pub fn append_int(value: i32): bool {
-        const scratch: str = malloc(12);
+        const scratch: *char = malloc(12);
         if (scratch == null) {
             return false;
         }
@@ -246,10 +246,10 @@ pub struct StringBuilder {
         let magnitude: usize = 0;
         if (value < 0) {
             negative = true;
-            magnitude = 0 - (value + 1);
+            magnitude = (-(value + 1)) as usize;
             magnitude = magnitude + 1;
         } else {
-            magnitude = value;
+            magnitude = value as usize;
         }
 
         let at: usize = 11;
@@ -260,7 +260,7 @@ pub struct StringBuilder {
         }
         while (magnitude > 0) {
             at = at - 1;
-            scratch[at] = (char)('0' + (magnitude % 10));
+            scratch[at] = ('0' as i32 + (magnitude % 10)) as char;
             magnitude = magnitude / 10;
         }
         if (negative) {
@@ -453,7 +453,7 @@ pub struct StringBuilder {
             final_len = self.len - count * (old_len - new_len);
         }
 
-        const out: str = malloc(final_len + 1);
+        const out: *char = malloc(final_len + 1);
         if (out == null) {
             return false;
         }
@@ -475,7 +475,7 @@ pub struct StringBuilder {
 
         free(self.buffer);
         self.buffer = out;
-        self.capacity = final_len + 1;
+        self.buffer_capacity = final_len + 1;
         self.len = final_len;
         return true;
     }
@@ -535,7 +535,7 @@ pub struct StringBuilder {
         while (i < self.len) {
             const c: char = self.buffer[i];
             if (c >= 'a' && c <= 'z') {
-                self.buffer[i] = (char)(c - 32);
+                self.buffer[i] = (c as i32 - 32) as char;
             }
             i = i + 1;
         }
@@ -553,7 +553,7 @@ pub struct StringBuilder {
         while (i < self.len) {
             const c: char = self.buffer[i];
             if (c >= 'A' && c <= 'Z') {
-                self.buffer[i] = (char)(c + 32);
+                self.buffer[i] = (c as i32 + 32) as char;
             }
             i = i + 1;
         }
@@ -579,7 +579,7 @@ pub struct StringBuilder {
         if (found == null) {
             return -1;
         }
-        return (i32)(found - self.buffer);
+        return (found - self.buffer) as i32;
     }
 
     /**
@@ -595,7 +595,7 @@ pub struct StringBuilder {
         let i: usize = 0;
         while (i < self.len) {
             if (self.buffer[i] == c) {
-                return (i32)i;
+                return i as i32;
             }
             i = i + 1;
         }
@@ -616,14 +616,14 @@ pub struct StringBuilder {
         }
         const n: usize = strlen(s);
         if (n == 0) {
-            return (i32)self.len;
+            return self.len as i32;
         }
         if (n > self.len) {
             return -1;
         }
-        let i: i32 = (i32)(self.len - n);
+        let i: i32 = (self.len - n) as i32;
         while (i >= 0) {
-            if (memcmp(self.buffer + (usize)i, s, n) == 0) {
+            if (memcmp(self.buffer + (i as usize), s, n) == 0) {
                 return i;
             }
             i = i - 1;
@@ -743,7 +743,7 @@ pub struct StringBuilder {
             return null;
         }
         const n: usize = end - start;
-        const copy: str = malloc(n + 1);
+        const copy: *char = malloc(n + 1);
         if (copy == null) {
             return null;
         }
@@ -779,7 +779,7 @@ pub struct StringBuilder {
             return;
         }
         const needed: usize = self.len + 1;
-        if (self.capacity <= needed) {
+        if (self.buffer_capacity <= needed) {
             return;
         }
         const shrunk: str = realloc(self.buffer, needed);
@@ -787,7 +787,7 @@ pub struct StringBuilder {
             return;
         }
         self.buffer = shrunk;
-        self.capacity = needed;
+        self.buffer_capacity = needed;
     }
 
     // ------------------------------------------------------------------
@@ -802,10 +802,10 @@ pub struct StringBuilder {
      * @return true on success, false on OOM.
      */
     fn ensure_capacity(required: usize): bool {
-        if (self.capacity >= required) {
+        if (self.buffer_capacity >= required) {
             return true;
         }
-        let next: usize = self.capacity;
+        let next: usize = self.buffer_capacity;
         if (next < 8) {
             next = 8;
         }
@@ -817,7 +817,7 @@ pub struct StringBuilder {
             return false;
         }
         self.buffer = grown;
-        self.capacity = next;
+        self.buffer_capacity = next;
         return true;
     }
 
@@ -841,6 +841,6 @@ pub struct StringBuilder {
     fn owns(p: const str): bool {
         return self.buffer != null
             && p >= self.buffer
-            && p < self.buffer + self.capacity;
+            && p < self.buffer + self.buffer_capacity;
     }
 }

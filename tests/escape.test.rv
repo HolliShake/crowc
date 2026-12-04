@@ -1,0 +1,11 @@
+fn main(): i32 {
+    let vertical_tab: char = '\v';
+    let form_feed: char = '\f';
+    let text: str = "a\v\f";
+
+    if (text[1] != vertical_tab || text[2] != form_feed) {
+        return 1;
+    }
+
+    return 0;
+}

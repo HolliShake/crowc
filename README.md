@@ -201,8 +201,9 @@ pub fn append_text(s: str): void {}
 Expressions include identifiers; integer, decimal, boolean, null, and
 single- or double-quoted string literals; parenthesized expressions; and array
 literals. Calls, member access, indexing, and postfix `++`/`--` are supported.
-Strings support common escapes and Unicode `\u`/`\U` escapes. Line (`//`) and
-block (`/* ... */`) comments are supported.
+Strings support `\n`, `\t`, `\r`, `\v`, `\f`, `\0`, `\\`, `\'`, `\"`, and
+Unicode `\u`/`\U` escapes. Line (`//`) and block (`/* ... */`) comments are
+supported.
 `sizeof(Type)` returns the size of an object type as `usize`.
 
 Supported operators, from lower to higher precedence:
@@ -220,6 +221,14 @@ Supported operators, from lower to higher precedence:
 10. Addition and subtraction: `+`, `-`
 11. Multiplication, division, and remainder: `*`, `/`, `%`
 12. Unary: `!`, `+`, `-`
+13. Casts: `as Type`
+
+Use `as` to convert between arithmetic types, between pointer types, or between
+integer and pointer types:
+
+```text
+let value: i32 = 100 as i8;
+```
 
 Ternary expressions use `condition ? true_value : false_value`. They are
 right-associative and require matching branch types:

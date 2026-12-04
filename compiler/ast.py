@@ -22,6 +22,7 @@ class AstType(enum.Enum):
     MEMBER               = enum.auto()
     INDEX                = enum.auto()
     CALL                 = enum.auto()
+    CAST                 = enum.auto()
     TERNARY              = enum.auto()
 
     # Postfix
@@ -338,6 +339,13 @@ def ast_call(callee: Ast, args: Ast) -> Ast:
     node = Ast(AstType.CALL, callee.position)
     node.a = callee
     node.b = args
+    return node
+
+
+def ast_cast(position: Position, expression: Ast, target_type: Ast) -> Ast:
+    node = Ast(AstType.CAST, position)
+    node.a = expression
+    node.b = target_type
     return node
 
 

@@ -1,4 +1,4 @@
-"""Type tags: C names, memory layout and assignment compatibility.
+"""Type tags: C names, memory layout and type compatibility.
 
 Sizes and alignments are in bytes. They assume a typical 64-bit target:
 8-byte pointers, 1-byte `bool`, IEEE 754 `float` / `double`, and natural
@@ -438,6 +438,24 @@ def same_type(left: TypeTag, right: TypeTag) -> bool:
         )
 
     return left.name == right.name
+
+
+def can_cast(source: TypeTag, target: TypeTag) -> bool:
+    """Return whether an explicit cast between these types is supported."""
+    source, target = _unwrap(source), _unwrap(target)
+    source_arithmetic = isinstance(source, (IntegerType, FloatType, Bool, Char))
+    target_arithmetic = isinstance(target, (IntegerType, FloatType, Bool, Char))
+    source_integral = isinstance(source, (IntegerType, Bool, Char))
+    target_integral = isinstance(target, (IntegerType, Bool, Char))
+    source_pointer = isinstance(source, (PointerType, Str))
+    target_pointer = isinstance(target, (PointerType, Str))
+
+    return (
+        (source_arithmetic and target_arithmetic)
+        or (source_pointer and target_pointer)
+        or (source_pointer and target_integral)
+        or (source_integral and target_pointer)
+    )
 
 
 def can_store(dst: TypeTag, src: TypeTag) -> bool:

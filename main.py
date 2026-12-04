@@ -186,11 +186,12 @@ def main() -> int:
                     raise TinyCError(
                         f"failed to add library path: {library_path}"
                     )
-            for library in args.libraries:
-                tinyc.add_library(library)
             tinyc.compile_string(c_source, 2)
             for c_source_path in c_sources:
                 tinyc.add_file(c_source_path)
+            for library in args.libraries:
+                if tinyc.add_library(library) != 0:
+                    raise TinyCError(f"failed to add library: {library}")
             tinyc.output_file(out_path)
     except TinyCError as error:
         print(f"error: {error}", file=sys.stderr)

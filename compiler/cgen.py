@@ -119,7 +119,14 @@ _POSTFIX_OPERATORS = {
     AstType.POSTDEC: "--",
 }
 
-_COMMON_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_COMMON_ESCAPES = {
+    "\\": "\\\\",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+    "\v": "\\v",
+    "\f": "\\f",
+}
 _STRING_ESCAPES = {**_COMMON_ESCAPES, '"': '\\"'}
 _CHAR_ESCAPES = {**_COMMON_ESCAPES, "'": "\\'"}
 
@@ -862,6 +869,10 @@ def _call(p: Parser, node: Ast, outer: bool) -> str:
     return f"{_expression(p, node.a)}({arguments})"
 
 
+def _cast(p: Parser, node: Ast, outer: bool) -> str:
+    return f"(({node.b.data_type.C()})({_expression_value(p, node.a)}))"
+
+
 _EXPRESSION_HANDLERS: dict[AstType, Callable[[Parser, Ast, bool], str]] = {
     # Names and literals
     AstType.IDN: lambda p, node, outer: _name(p, node, node.position),
@@ -879,6 +890,7 @@ _EXPRESSION_HANDLERS: dict[AstType, Callable[[Parser, Ast, bool], str]] = {
     AstType.PARENTHESIZED: _parenthesized,
     AstType.MEMBER: _member,
     AstType.INDEX: _index,
+    AstType.CAST: _cast,
     AstType.TERNARY: _ternary,
     AstType.CALL: _call,
 }

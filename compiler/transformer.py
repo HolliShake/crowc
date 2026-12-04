@@ -62,9 +62,11 @@ from compiler.typetag import (
     ArrayType,
     Bool,
     Char,
+    FloatType,
     FunctionType,
     GenericParameterType,
     ErrorType,
+    IntegerType,
     PointerType,
     ResultType,
     Str,
@@ -74,6 +76,7 @@ from compiler.typetag import (
     UnionType,
     USize,
     Void,
+    can_cast,
     can_store,
     same_type,
 )
@@ -124,6 +127,8 @@ _SOURCE_ESCAPES = {
     "n": "\n",
     "t": "\t",
     "r": "\r",
+    "v": "\v",
+    "f": "\f",
     "0": "\0",
     "\\": "\\",
     "'": "'",
@@ -483,12 +488,20 @@ def _check_method_name(p: Parser, node: Ast) -> None:
 
 
 def _validate_unique_members(p: Parser, members: Ast | None) -> None:
-    names: set[str] = set()
+    names: dict[str, str] = {}
     for member in _iter_nodes(members):
         name = member.a
-        if name.value in names:
+        kind = "function" if member.ast_type == AstType.FN_DECLARATION else "field"
+        previous_kind = names.get(name.value)
+        if previous_kind is not None:
+            if previous_kind != kind:
+                _type_error(
+                    p,
+                    name,
+                    f"a field and function cannot share the name '{name.value}'",
+                )
             _type_error(p, name, f"duplicate member '{name.value}'")
-        names.add(name.value)
+        names[name.value] = kind
 
 
 # endregion
@@ -989,6 +1002,10 @@ def _allocations_of(node: Ast) -> set[Allocation]:
 
     if node.ast_type == AstType.NEW:
         return {node.allocation}
+    if node.ast_type == AstType.CAST and isinstance(
+        node.data_type, (PointerType, Str)
+    ):
+        return _allocations_of(node.a)
     if node.ast_type == AstType.IDN:
         variable = getattr(node, "variable", None)
         return set(variable.allocations) if variable is not None else set()
@@ -1080,6 +1097,8 @@ def _has_side_effects(node: Ast) -> bool:
     ):
         return True
     if ast_type == AstType.PARENTHESIZED:
+        return _has_side_effects(node.a)
+    if ast_type == AstType.CAST:
         return _has_side_effects(node.a)
     if ast_type == AstType.TERNARY:
         return any(_has_side_effects(child) for child in (node.a, node.b, node.c))
@@ -1430,6 +1449,21 @@ def _constant_value(p: Parser, node: Ast) -> bool | int | float | None:
         return float(str(node.value).replace("_", ""))
     if ast_type == AstType.BOOL:
         return str(node.value).lower() == "true"
+    if ast_type == AstType.CAST:
+        value = _constant_value(p, node.a)
+        if value is None:
+            return None
+        if isinstance(node.data_type, Bool):
+            return bool(value)
+        if isinstance(node.data_type, IntegerType):
+            bits, signed = _INTEGER_INFO[type(node.data_type)]
+            value = int(value) % 2**bits
+            if signed and value >= 2 ** (bits - 1):
+                value -= 2**bits
+            return value
+        if isinstance(node.data_type, FloatType):
+            return float(value)
+        return None
 
     if ast_type not in (
         AstType.PARENTHESIZED,
@@ -2312,6 +2346,29 @@ def _visit_parenthesized(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     return ast
 
 
+def _visit_cast(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    if isinstance(ast.a.data_type, Str) and _is_char_literal(ast.a):
+        _adapt_literal(p, Char(), ast.a)
+
+    target_type = _get_datatype(p, t, s, ast.b)
+    ast.b.data_type = target_type
+    if not can_cast(ast.a.data_type, target_type):
+        _type_error(
+            p,
+            ast,
+            f"cannot cast '{ast.a.data_type.name}' to '{target_type.name}'",
+        )
+
+    if isinstance(ast.a.data_type, (PointerType, Str)) and not isinstance(
+        target_type, (PointerType, Str)
+    ):
+        _escape(ast.a)
+
+    ast.data_type = target_type
+    return ast
+
+
 def _visit_unary(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     """Visit a prefix, postfix or unary operator."""
     ast.a = Transformer.expression_visitor(p, t, s, ast.a)
@@ -2439,6 +2496,7 @@ def _build_expression_visitors() -> (
         AstType.STRUCT_LITERAL: _visit_struct_literal,
         AstType.NEW: _visit_new,
         AstType.PARENTHESIZED: _visit_parenthesized,
+        AstType.CAST: _visit_cast,
         AstType.INDEX: _visit_index,
         AstType.TERNARY: _visit_ternary,
         AstType.MEMBER: _visit_member,
