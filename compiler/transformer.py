@@ -1840,7 +1840,7 @@ def _visit_struct_literal(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
     for field in fields:
         name = field.a.value
-        field_type = _find_member(p, literal_type, name)
+        field_type = _find_member(p, literal_type, name, allow_private=True)
 
         if field_type is None or isinstance(field_type, FunctionType):
             _type_error(p, field.a, f"'{literal_type.name}' has no field '{name}'")

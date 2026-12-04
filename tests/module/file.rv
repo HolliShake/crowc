@@ -42,7 +42,8 @@ fn add(a: i32, b:i32): i32 {
     a + b;
     100 / 10;
     let d: Dog = Dog {
-        age = 2 + 2
+        age = 2 + 2,
+        name = "Buddy"
     };
    
     return a + b;

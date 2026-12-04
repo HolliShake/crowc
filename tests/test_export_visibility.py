@@ -159,19 +159,20 @@ fn main(): i32 {
             "has no member 'hidden'",
         )
 
-    def test_private_field_cannot_be_set_in_a_struct_literal(self) -> None:
-        self.assert_source_compile_error(
+    def test_private_field_can_be_set_in_struct_literals_and_allocations(self) -> None:
+        result = self.transpile_source(
             """struct Item {
     hidden: i32;
 }
 
 fn main(): i32 {
     let item: Item = Item { hidden = 1 };
+    let allocated: *Item = new Item { hidden = 2 };
     return 0;
 }
-""",
-            "has no field 'hidden'",
+"""
         )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_private_free_method_does_not_fall_back_to_intrinsic(self) -> None:
         self.assert_source_compile_error(
