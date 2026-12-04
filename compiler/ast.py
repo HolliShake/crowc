@@ -2,7 +2,7 @@ import enum
 
 from compiler.position import Position
 from compiler.scope import Allocation, Variable
-from compiler.typetag import TypeTag
+from compiler.typetag import ArrayType, ResultType, TypeTag
 
 class AstType(enum.Enum):
     IDN                  = enum.auto()
@@ -242,9 +242,16 @@ class Ast:
         self.result_wrap: bool = False
         self.result_is_error: bool = False
         self.array_types: list[object] = []
+        self.array_get_types: list[tuple[ArrayType, ResultType]] = []
+        self.array_set_types: list[ArrayType] = []
         self.include_headers: list[str] = []
         self.variable: Variable | None = None
         self.allocation: Allocation | None = None
+        self.error_call: bool = False
+        self.panic_call: bool = False
+        self.array_helper: str | None = None
+        self.c_type_override: str | None = None
+        self.panic_used: bool = False
 
     def __str__(self):
         if is_terminal_expression(self.ast_type):
