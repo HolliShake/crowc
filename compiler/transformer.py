@@ -1,3 +1,17 @@
+"""Semantic pass: scopes, type checks, constant folding and lowering.
+
+The pass runs in this order (see `_transform_program`):
+
+    1. `pub` wrappers are removed, then includes and imports are resolved.
+    2. Every struct and union is registered, then every function signature.
+    3. Declarations and top-level statements are transformed in source order.
+    4. Generic structs, generated value types and generic methods are appended.
+
+Every expression that is transformed gets a `data_type`. The code is split into
+regions, and the region "Intrinsics" holds everything the compiler defines by
+itself: `error()`, `panic()`, `sizeof`, `array.length()` and the default `free`.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -5,11 +19,13 @@ import math
 import operator
 import os
 import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from copy import copy, deepcopy
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
+from typing import NoReturn
 
 from compiler.ast import (
     Ast,
@@ -62,6 +78,10 @@ from compiler.typetag import (
     same_type,
 )
 
+# ---------------------------------------------------------------------------
+# region Constants
+# ---------------------------------------------------------------------------
+
 _SIGNED_INT_TYPES: dict[str, TypeTag] = {
     "i8": I8(),
     "i16": I16(),
@@ -86,6 +106,19 @@ _NAMED_TYPES: dict[AstType, type[TypeTag]] = {
     AstType.DOUBLE: F64,
 }
 
+# Integer type -> (bits, is_signed)
+_INTEGER_INFO: dict[type, tuple[int, bool]] = {
+    I8: (8, True),
+    I16: (16, True),
+    I32: (32, True),
+    I64: (64, True),
+    U8: (8, False),
+    U16: (16, False),
+    U32: (32, False),
+    U64: (64, False),
+    USize: (SIZE_T_SIZE * 8, False),
+}
+
 # Escape sequences of the source language (`\u` and `\U` are handled apart).
 _SOURCE_ESCAPES = {
     "n": "\n",
@@ -98,6 +131,108 @@ _SOURCE_ESCAPES = {
 }
 
 _ESCAPE_PATTERN = re.compile(r"\\(u.{4}|U.{8}|.)")
+
+# Lowercase words joined by single underscores, e.g. `read_line` or `x2`.
+_SNAKE_CASE_PATTERN = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
+
+_COMPARISONS = frozenset(
+    {
+        AstType.BINLT,
+        AstType.BINLTE,
+        AstType.BINGT,
+        AstType.BINGTE,
+    }
+)
+
+_INTEGER_ONLY = frozenset(
+    {
+        AstType.BINMOD,
+        AstType.BINLSHFT,
+        AstType.BINRSHFT,
+        AstType.BINAND,
+        AstType.BINOR,
+        AstType.BINXOR,
+    }
+)
+
+_INTEGER_ONLY_ASSIGNMENTS = frozenset(
+    {
+        AstType.ASSMOD,
+        AstType.ASSLSHFT,
+        AstType.ASSRSHFT,
+        AstType.ASSAND,
+        AstType.ASSOR,
+        AstType.ASSXOR,
+    }
+)
+
+# `=`, `+=`, ... : an expression statement that assigns is never "unused".
+_ASSIGNMENTS = frozenset(
+    ast_type for ast_type in AstType if is_binary_assignment(ast_type)
+)
+
+# `++` and `--`, which change their operand.
+_STEP_OPERATORS = frozenset(
+    {
+        AstType.UNARYPLUS2,
+        AstType.UNARYMINUS2,
+        AstType.POSTINC,
+        AstType.POSTDEC,
+    }
+)
+
+# The right side of these may not run.
+_SHORT_CIRCUIT_OPERATORS = frozenset({AstType.LOGAND, AstType.LOGOR})
+
+_VARIABLE_DECLARATIONS = frozenset(
+    {
+        AstType.VAR_DECLARATION,
+        AstType.LET_DECLARATION,
+        AstType.CONST_DECLARATION,
+    }
+)
+
+# cgen runs these inside `<module>_initializer()`.
+_TOP_LEVEL_STATEMENTS = frozenset(
+    {
+        AstType.EXPRESSION_STATEMENT,
+        AstType.EMPTY_STATEMENT,
+        AstType.BLOCK_STATEMENT,
+        AstType.IF_STATEMENT,
+        AstType.SWITCH_STATEMENT,
+        AstType.FOR_STATEMENT,
+        AstType.WHILE_STATEMENT,
+        AstType.DO_WHILE_STATEMENT,
+        AstType.CONTINUE_STATEMENT,
+        AstType.BREAK_STATEMENT,
+        AstType.RETURN_STATEMENT,
+    }
+)
+
+_ARITHMETIC = {
+    AstType.BINADD: operator.add,
+    AstType.BINSUB: operator.sub,
+    AstType.BINMUL: operator.mul,
+    AstType.BINAND: operator.and_,
+    AstType.BINOR: operator.or_,
+    AstType.BINXOR: operator.xor,
+}
+
+_RELATIONS = {
+    AstType.BINEQ: operator.eq,
+    AstType.BINNEQ: operator.ne,
+    AstType.BINLT: operator.lt,
+    AstType.BINLTE: operator.le,
+    AstType.BINGT: operator.gt,
+    AstType.BINGTE: operator.ge,
+}
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Transformer state
+# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -119,6 +254,7 @@ class GenericStructInstance:
 
 
 class Transformer:
+    # The visitors are filled in below, so other passes may replace them.
     visitor: Callable[[Parser, Transformer, Scope | None, Ast], Ast] = (
         lambda p, t, s, ast: ast
     )
@@ -134,20 +270,30 @@ class Transformer:
         self.return_type: TypeTag | None = None
         self.loop_depth: int = 0
         self.switch_depth: int = 0
+
+        # Modules.
         self.require_main = True
-        self.imports = {}
+        self.imports: dict[str, Module] = {}
         self.module_prefix: str | None = None
         self.include_headers: list[str] = []
+        self.registered_module_includes: set[str] = set()
+        self.active_generic_module: Module | None = None
+        self.global_scope: Scope | None = None
+
         # Every array type used, by C name. Element types come first.
         self.array_types: dict[str, ArrayType] = {}
+
         # Queued warnings: (line, column, message) -> position.
         self.warnings: dict[tuple[int, int, str], object] = {}
+
         # Every `new` expression, with its statically tracked reference count.
         self.allocations: list[Allocation] = []
         # Number of enclosing conditional or repeated constructs.
         self.branch_depth: int = 0
         # True while visiting the target of a plain `x = value` assignment.
         self.write_only_target: bool = False
+
+        # Generic structs and methods.
         self.generic_structs: dict[str, GenericStructTemplate] = {}
         self.generic_instances: dict[
             tuple[str, str, tuple[str, ...]], GenericStructInstance
@@ -156,21 +302,46 @@ class Transformer:
         self.generated_structs_by_name: dict[str, GenericStructInstance] = {}
         self.generated_method_functions: list[Ast] = []
         self.generated_method_keys: set[tuple[str, str, tuple[str, ...]]] = set()
-        self.registered_module_includes: set[str] = set()
+
+        # Value types that the compiler generates on demand.
         self.error_type = ErrorType()
         self.error_type_used = False
         self.panic_used = False
         self.result_types: dict[str, ResultType] = {}
-        self.active_generic_module: Module | None = None
-        self.global_scope: Scope | None = None
+
+
+@contextmanager
+def _module_context(
+    t: Transformer, imports: dict[str, Module], module: Module | None
+) -> Iterator[None]:
+    """Resolve names as the code of another module would, then switch back."""
+    previous = t.imports, t.active_generic_module
+    t.imports, t.active_generic_module = imports, module
+    try:
+        yield
+    finally:
+        t.imports, t.active_generic_module = previous
+
+
+@contextmanager
+def _function_state(t: Transformer) -> Iterator[None]:
+    """Keep the state of the function being transformed while another one is."""
+    previous = t.return_type, t.loop_depth, t.switch_depth
+    try:
+        yield
+    finally:
+        t.return_type, t.loop_depth, t.switch_depth = previous
+
+
+# endregion
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# region Helpers
 # ---------------------------------------------------------------------------
 
 
-def _iter_nodes(node: Ast | None):
+def _iter_nodes(node: Ast | None) -> Iterator[Ast]:
     """Yield each node of a linked AST list."""
     while node is not None:
         yield node
@@ -194,6 +365,53 @@ def _strip_parentheses(node: Ast) -> Ast:
     while node.ast_type == AstType.PARENTHESIZED:
         node = node.a
     return node
+
+
+def _type_error(p: Parser, ast: Ast, message: str) -> NoReturn:
+    raise_compile_error(p.source_file, message, ast.position)
+
+
+def _require(p: Parser, ast: Ast, condition: bool) -> None:
+    if not condition:
+        _type_error(p, ast, "invalid operand type")
+
+
+def _declare_constant(
+    scope: Scope,
+    name: str,
+    type_tag: TypeTag,
+    position: Position,
+    file_name: str = "",
+) -> None:
+    """Register a function, a type or a type parameter. None can be assigned."""
+    scope.add_variable(
+        Variable(
+            file_name=file_name,
+            name=name,
+            type_tag=type_tag,
+            is_const=True,
+            position=position,
+        )
+    )
+
+
+def _declare_type_name(
+    scope: Scope,
+    name: str,
+    type_tag: TypeTag,
+    position: Position,
+    file_name: str,
+) -> None:
+    """Register `name` as a type that stands for `type_tag`."""
+    _declare_constant(scope, name, TypeDef(name, type_tag), position, file_name)
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Names
+# ---------------------------------------------------------------------------
 
 
 @lru_cache(maxsize=None)
@@ -230,18 +448,10 @@ def _check_user_name(p: Parser, name: str, position) -> None:
         )
 
 
-def _check_snake_case(p: Parser, name: str, position, kind: str) -> None:
+def _check_snake_case(p: Parser, name: str, node: Ast, kind: str) -> None:
     """Require lowercase snake_case names for methods and variables."""
-    if not name or not name.isascii():
-        _type_error(p, position, f"{kind} name '{name}' must use snake_case")
-    if (
-        name != name.lower()
-        or name.startswith("_")
-        or name.endswith("_")
-        or "__" in name
-        or any(not (char.islower() or char.isdigit() or char == "_") for char in name)
-    ):
-        _type_error(p, position, f"{kind} name '{name}' must use snake_case")
+    if _SNAKE_CASE_PATTERN.fullmatch(name) is None:
+        _type_error(p, node, f"{kind} name '{name}' must use snake_case")
 
 
 def _check_type_name(p: Parser, node: Ast) -> None:
@@ -249,22 +459,15 @@ def _check_type_name(p: Parser, node: Ast) -> None:
     # `Dog_` + `_` + `create` would give the same name as `Dog` + `__create`.
     if node.value.endswith("_"):
         raise_compile_error(
-            p.source_file, f"type name '{node.value}' cannot end with '_'", node.position
+            p.source_file,
+            f"type name '{node.value}' cannot end with '_'",
+            node.position,
         )
 
 
 def _check_member_name(p: Parser, node: Ast) -> None:
     _check_user_name(p, node.value, node.position)
     _check_snake_case(p, node.value, node, "member")
-
-def _validate_unique_members(p: Parser, members: Ast | None) -> None:
-    names: set[str] = set()
-    while members is not None:
-        name = members.a
-        if name.value in names:
-            _type_error(p, name, f"duplicate member '{name.value}'")
-        names.add(name.value)
-        members = members.next
 
 
 def _check_method_name(p: Parser, node: Ast) -> None:
@@ -279,6 +482,45 @@ def _check_method_name(p: Parser, node: Ast) -> None:
         )
 
 
+def _validate_unique_members(p: Parser, members: Ast | None) -> None:
+    names: set[str] = set()
+    for member in _iter_nodes(members):
+        name = member.a
+        if name.value in names:
+            _type_error(p, name, f"duplicate member '{name.value}'")
+        names.add(name.value)
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Modifiers
+# ---------------------------------------------------------------------------
+
+
+def _unwrap_public(head: Ast | None) -> list[Ast]:
+    """Replace each `pub` wrapper with its declaration, marked `is_public`.
+
+    A list that was already unwrapped is returned unchanged.
+    """
+    nodes = []
+    for node in list(_iter_nodes(head)):
+        if node.ast_type == AstType.PUBLIC_MODIFIER:
+            node = node.a
+            node.is_public = True
+        nodes.append(node)
+    return nodes
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Imported types
+# ---------------------------------------------------------------------------
+
+
 def _get_imported_type(
     p: Parser,
     t: Transformer,
@@ -286,6 +528,7 @@ def _get_imported_type(
     ast: Ast,
     module: Module | None = None,
 ) -> TypeTag | None:
+    """Resolve `alias.Type`. Return None if `ast` is not a member of an alias."""
     if ast.ast_type != AstType.MEMBER or ast.a.ast_type != AstType.IDN:
         return None
 
@@ -315,6 +558,7 @@ def _get_imported_type(
 def _get_module_type(
     module: Module, t: Transformer, s: Scope, export_name: str
 ) -> TypeTag | None:
+    """Return a struct or union that `module` exports, building it once."""
     cached_type = module.types.get(export_name)
     if isinstance(cached_type, TypeTag):
         return cached_type
@@ -347,6 +591,14 @@ def _get_module_type(
     return imported_type
 
 
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Generic structs
+# ---------------------------------------------------------------------------
+
+
 def _generic_struct_template_exists(module: Module, name: str) -> bool:
     return name in module.generic_structs
 
@@ -360,12 +612,22 @@ def _clone_struct_declaration(declaration: Ast) -> Ast:
     return clone
 
 
+def _module_template(declaration: Ast, module: Module) -> GenericStructTemplate:
+    """Copy a generic struct of `module`, so instances never share nodes."""
+    template_declaration = _clone_struct_declaration(declaration)
+    template_declaration.b = _link_nodes(_unwrap_public(template_declaration.b))
+    return GenericStructTemplate(
+        module.parser, template_declaration, module, module.imports
+    )
+
+
 def _generic_struct_template(
     p: Parser,
     t: Transformer,
     base: Ast,
     module: Module | None,
 ) -> GenericStructTemplate:
+    """Find the generic struct that `base` names, here or in an imported module."""
     context_module = module or t.active_generic_module
 
     if base.ast_type == AstType.MEMBER and base.a.ast_type == AstType.IDN:
@@ -373,22 +635,13 @@ def _generic_struct_template(
         imported_module = imports.get(base.a.value)
         if imported_module is None:
             _type_error(p, base, f"unknown module alias '{base.a.value}'")
+
         declaration = imported_module.exports.get(base.b.value)
-        if (
-            declaration is None
-            or declaration.ast_type != AstType.STRUCT_DECLARATION
-        ):
+        if declaration is None or declaration.ast_type != AstType.STRUCT_DECLARATION:
             _type_error(p, base, f"'{base.b.value}' is not a public struct")
         if declaration.c is None:
             _type_error(p, base, f"struct '{base.b.value}' is not generic")
-        template_declaration = _clone_struct_declaration(declaration)
-        template_declaration.b = _link_nodes(_unwrap_public(template_declaration.b))
-        return GenericStructTemplate(
-            imported_module.parser,
-            template_declaration,
-            imported_module,
-            imported_module.imports,
-        )
+        return _module_template(declaration, imported_module)
 
     if base.ast_type != AstType.IDN:
         _type_error(p, base, "expected a generic struct name")
@@ -400,23 +653,16 @@ def _generic_struct_template(
     else:
         declaration = context_module.generic_structs.get(base.value)
         if declaration is not None:
-            template_declaration = _clone_struct_declaration(declaration)
-            template_declaration.b = _link_nodes(
-                _unwrap_public(template_declaration.b)
-            )
-            return GenericStructTemplate(
-                context_module.parser,
-                template_declaration,
-                context_module,
-                context_module.imports,
-            )
+            return _module_template(declaration, context_module)
 
     _type_error(p, base, f"'{base.value}' is not a generic struct")
 
 
 def _generic_type_argument_name(type_tag: TypeTag) -> str:
+    """Spell a type as a C identifier, for the name of a generic instance."""
     if isinstance(type_tag, TypeDef):
         return _generic_type_argument_name(type_tag.type_tag)
+
     if isinstance(type_tag, PointerType):
         component = f"ptr_{_generic_type_argument_name(type_tag.element_type)}"
     elif isinstance(type_tag, ArrayType):
@@ -424,17 +670,18 @@ def _generic_type_argument_name(type_tag: TypeTag) -> str:
             f"array{type_tag.length}_"
             f"{_generic_type_argument_name(type_tag.element_type)}"
         )
-    elif isinstance(type_tag, StructType):
-        component = type_tag.C()
-    elif isinstance(type_tag, UnionType):
+    elif isinstance(type_tag, (StructType, UnionType)):
         component = type_tag.C()
     else:
         component = type_tag.name
 
+    # `z` introduces an escape, so a literal `z` is escaped too.
     return "".join(
-        char
-        if char.isascii() and char.isalnum() and char.lower() != "z"
-        else f"z{ord(char):06x}"
+        (
+            char
+            if char.isascii() and char.isalnum() and char.lower() != "z"
+            else f"z{ord(char):06x}"
+        )
         for char in component
     )
 
@@ -446,6 +693,7 @@ def _instantiate_generic_struct(
     ast: Ast,
     module: Module | None,
 ) -> StructType:
+    """Create, once per list of type arguments, the struct of `Name<A, B>`."""
     template = _generic_struct_template(p, t, ast.a, module)
     parameters = list(_iter_nodes(template.declaration.c))
     arguments = list(_iter_nodes(ast.b))
@@ -459,8 +707,7 @@ def _instantiate_generic_struct(
 
     context_module = module or t.active_generic_module
     argument_types = [
-        _get_datatype(p, t, s, argument, context_module)
-        for argument in arguments
+        _get_datatype(p, t, s, argument, context_module) for argument in arguments
     ]
     key = (
         template.parser.source_file.path,
@@ -472,8 +719,7 @@ def _instantiate_generic_struct(
         return existing.struct_type
 
     type_arguments_name = "_".join(
-        _generic_type_argument_name(argument)
-        for argument in argument_types
+        _generic_type_argument_name(argument) for argument in argument_types
     )
     internal_name = f"{template.declaration.a.value}_{type_arguments_name}"
     display_arguments = ", ".join(argument.name for argument in argument_types)
@@ -521,6 +767,7 @@ def _instantiate_generic_struct(
 
 
 def _get_struct_type_parameter(s: Scope, name: str) -> TypeTag | None:
+    """Return the type that a generic parameter of the enclosing struct stands for."""
     scope: Scope | None = s
     while scope is not None:
         if scope.scope_type == ScopeType.STRUCT:
@@ -531,124 +778,103 @@ def _get_struct_type_parameter(s: Scope, name: str) -> TypeTag | None:
     return None
 
 
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Type resolution
+# ---------------------------------------------------------------------------
+
+
 def _ensure_error_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> ErrorType:
+    """Register `Error` when a result type, `error()` or `panic()` first needs it."""
     scope = t.global_scope or s
     existing = scope.variables.get("Error")
+
     if existing is not None:
-        if (
-            type(existing.type_tag) is not TypeDef
-            or not isinstance(existing.type_tag.type_tag, ErrorType)
+        if type(existing.type_tag) is not TypeDef or not isinstance(
+            existing.type_tag.type_tag, ErrorType
         ):
             _type_error(p, ast, "'Error' is reserved for result types")
     elif "Error" in t.generic_structs:
         _type_error(p, ast, "'Error' is reserved for result types")
     else:
-        scope.add_variable(
-            Variable(
-                file_name="",
-                name="Error",
-                type_tag=TypeDef("Error", t.error_type),
-                is_const=True,
-                position=ast.position,
-            )
-        )
+        _declare_type_name(scope, "Error", t.error_type, ast.position, file_name="")
+
     t.error_type_used = True
     return t.error_type
 
 
-def _get_datatype(
-    p: Parser,
-    t: Transformer,
-    s: Scope,
-    ast: Ast,
-    module: Module | None = None,
+def _get_named_type(
+    p: Parser, t: Transformer, s: Scope, ast: Ast, module: Module | None
 ) -> TypeTag:
-    data_type = _get_imported_type(p, t, s, ast, module)
+    """Resolve a plain type name: a struct, a union, a type parameter or `Error`."""
+    name = ast.value
 
-    if ast.ast_type == AstType.GENERIC_TYPE:
-        data_type = _instantiate_generic_struct(p, t, s, ast, module)
-
-    elif ast.ast_type == AstType.RESULT_TYPE:
-        error_type = _ensure_error_type(p, t, s, ast)
-        result_value_type = _get_datatype(p, t, s, ast.a, module)
-        if isinstance(result_value_type, Void):
-            _type_error(p, ast, "a result type cannot wrap 'void'")
-        result_name = _generic_type_argument_name(result_value_type)
-        data_type = ResultType(
-            result_value_type,
-            error_type,
-            f"_result_{result_name}",
-        )
-        t.result_types.setdefault(data_type.C(), data_type)
-
-    elif ast.ast_type == AstType.POINTER_TYPE:
-        # `void` is only a type of its own behind a pointer.
-        if ast.a.ast_type == AstType.VOID:
-            data_type = Void()
-        else:
-            data_type = _get_datatype(p, t, s, ast.a, module)
-        for _ in range(ast.value):  # value is the pointer depth
-            data_type = PointerType(data_type)
-
-    elif ast.ast_type == AstType.ARRAY_TYPE:
-        data_type = _get_array_type(p, t, s, ast, module)
-
-    elif ast.ast_type == AstType.IDN:
-        variable = s.retrieve(ast.value)
-        if variable is not None and type(variable.type_tag) is TypeDef:
-            data_type = variable.type_tag.type_tag
-            if isinstance(data_type, ErrorType):
-                t.error_type_used = True
-            return data_type
-
-        parameter_type = _get_struct_type_parameter(s, ast.value)
-        if parameter_type is not None:
-            return parameter_type
-
-        if module is not None:
-            imported_type = _get_module_type(module, t, s, ast.value)
-            if imported_type is not None:
-                return imported_type
-
-        context_module = module or t.active_generic_module
-        if ast.value in t.generic_structs or (
-            context_module is not None
-            and _generic_struct_template_exists(context_module, ast.value)
-        ):
-            _type_error(
-                p,
-                ast,
-                f"generic struct '{ast.value}' requires type arguments",
-            )
-
-        # Search parent scopes too: types are declared outside struct/union scopes.
-        if not s.exists(ast.value, recurse=True):
-            raise_compile_error(
-                p.source_file,
-                f"type '{ast.value}' not found in scope",
-                ast.position,
-            )
-
-        variable: Variable = s.retrieve(ast.value)
-        if type(variable.type_tag) is not TypeDef:
-            raise_compile_error(
-                p.source_file,
-                f"variable '{ast.value}' is not a type definition",
-                ast.position,
-            )
-        # Unwrap the TypeDef: only the StructType has the prefixed C name.
+    variable = s.retrieve(name)
+    if variable is not None and type(variable.type_tag) is TypeDef:
         data_type = variable.type_tag.type_tag
+        if isinstance(data_type, ErrorType):
+            t.error_type_used = True
+        return data_type
 
-    elif ast.ast_type == AstType.SIGNED_INT:
-        data_type = _SIGNED_INT_TYPES.get(ast.value)
-    elif ast.ast_type == AstType.UNSIGNED_INT:
-        data_type = _UNSIGNED_INT_TYPES.get(ast.value)
-    elif ast.ast_type in _NAMED_TYPES:
-        data_type = _NAMED_TYPES[ast.ast_type]()
+    parameter_type = _get_struct_type_parameter(s, name)
+    if parameter_type is not None:
+        return parameter_type
 
-    if data_type is None:
-        raise_compile_error(p.source_file, "unsupported data type", ast.position)
+    if module is not None:
+        imported_type = _get_module_type(module, t, s, name)
+        if imported_type is not None:
+            return imported_type
 
+    context_module = module or t.active_generic_module
+    if name in t.generic_structs or (
+        context_module is not None
+        and _generic_struct_template_exists(context_module, name)
+    ):
+        _type_error(p, ast, f"generic struct '{name}' requires type arguments")
+
+    # Search parent scopes too: types are declared outside struct/union scopes.
+    if not s.exists(name, recurse=True):
+        _type_error(p, ast, f"type '{name}' not found in scope")
+
+    variable = s.retrieve(name)
+    if type(variable.type_tag) is not TypeDef:
+        _type_error(p, ast, f"variable '{name}' is not a type definition")
+
+    # Unwrap the TypeDef: only the StructType has the prefixed C name.
+    return variable.type_tag.type_tag
+
+
+def _get_result_type(
+    p: Parser, t: Transformer, s: Scope, ast: Ast, module: Module | None
+) -> ResultType:
+    """Resolve `T!`, a value of `T` or an `Error`."""
+    error_type = _ensure_error_type(p, t, s, ast)
+    value_type = _get_datatype(p, t, s, ast.a, module)
+    if isinstance(value_type, Void):
+        _type_error(p, ast, "a result type cannot wrap 'void'")
+
+    result_type = ResultType(
+        value_type,
+        error_type,
+        f"_result_{_generic_type_argument_name(value_type)}",
+    )
+    t.result_types.setdefault(result_type.C(), result_type)
+    return result_type
+
+
+def _get_pointer_type(
+    p: Parser, t: Transformer, s: Scope, ast: Ast, module: Module | None
+) -> PointerType:
+    # `void` is only a type of its own behind a pointer.
+    if ast.a.ast_type == AstType.VOID:
+        data_type = Void()
+    else:
+        data_type = _get_datatype(p, t, s, ast.a, module)
+
+    for _ in range(ast.value):  # value is the pointer depth
+        data_type = PointerType(data_type)
     return data_type
 
 
@@ -674,6 +900,42 @@ def _get_array_type(
     return array_type
 
 
+def _get_datatype(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    module: Module | None = None,
+) -> TypeTag:
+    """Resolve a type node to its type tag."""
+    ast_type = ast.ast_type
+    data_type = None
+
+    if ast_type == AstType.MEMBER:
+        data_type = _get_imported_type(p, t, s, ast, module)
+    elif ast_type == AstType.GENERIC_TYPE:
+        data_type = _instantiate_generic_struct(p, t, s, ast, module)
+    elif ast_type == AstType.RESULT_TYPE:
+        data_type = _get_result_type(p, t, s, ast, module)
+    elif ast_type == AstType.POINTER_TYPE:
+        data_type = _get_pointer_type(p, t, s, ast, module)
+    elif ast_type == AstType.ARRAY_TYPE:
+        data_type = _get_array_type(p, t, s, ast, module)
+    elif ast_type == AstType.IDN:
+        data_type = _get_named_type(p, t, s, ast, module)
+    elif ast_type == AstType.SIGNED_INT:
+        data_type = _SIGNED_INT_TYPES.get(ast.value)
+    elif ast_type == AstType.UNSIGNED_INT:
+        data_type = _UNSIGNED_INT_TYPES.get(ast.value)
+    elif ast_type in _NAMED_TYPES:
+        data_type = _NAMED_TYPES[ast_type]()
+
+    if data_type is None:
+        _type_error(p, ast, "unsupported data type")
+
+    return data_type
+
+
 def _get_return_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
     # `void` is only valid as a return type, so _get_datatype rejects it.
     if ast.ast_type == AstType.VOID:
@@ -681,8 +943,31 @@ def _get_return_type(p: Parser, t: Transformer, s: Scope, ast: Ast) -> TypeTag:
     return _get_datatype(p, t, s, ast)
 
 
+def _resolve_signature(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    parameters: Ast | None,
+    return_type: Ast,
+    module: Module | None = None,
+) -> tuple[list[FunctionType.FunctionParam], TypeTag]:
+    """Resolve the parameter types and the return type of a declaration."""
+    resolved = [
+        FunctionType.FunctionParam(
+            parameter.a.value, _get_datatype(p, t, s, parameter.b, module)
+        )
+        for parameter in _iter_nodes(parameters)
+    ]
+    if return_type.ast_type == AstType.VOID:
+        return resolved, Void()
+    return resolved, _get_datatype(p, t, s, return_type, module)
+
+
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Warnings
+# region Warnings and reference tracking
 # ---------------------------------------------------------------------------
 
 
@@ -764,29 +1049,41 @@ def _bind_allocations(
 
     for allocation in lost:
         _release_reference(
-            t, variable, allocation, f"'{variable.name}' was its last reference "
-            f"and has been reassigned"
+            t,
+            variable,
+            allocation,
+            f"'{variable.name}' was its last reference and has been reassigned",
         )
 
 
+def _mark_freed(receiver: Ast) -> None:
+    """Remember that `receiver.free()` released the allocations it refers to."""
+    for allocation in _allocations_of(receiver):
+        allocation.freed = True
+
+
 def _has_side_effects(node: Ast) -> bool:
-    """Return True if evaluating the expression does something besides yielding a value."""
+    """Return True if evaluating the expression does more than yield a value."""
     ast_type = node.ast_type
 
-    if ast_type in (
-        AstType.CALL,
-        AstType.NEW,
-        AstType.UNARYPLUS2,
-        AstType.UNARYMINUS2,
-        AstType.POSTINC,
-        AstType.POSTDEC,
-    ) or is_binary_assignment(ast_type):
+    if (
+        ast_type
+        in (
+            AstType.CALL,
+            AstType.NEW,
+            AstType.UNARYPLUS2,
+            AstType.UNARYMINUS2,
+            AstType.POSTINC,
+            AstType.POSTDEC,
+        )
+        or ast_type in _ASSIGNMENTS
+    ):
         return True
     if ast_type == AstType.PARENTHESIZED:
         return _has_side_effects(node.a)
     if ast_type == AstType.TERNARY:
         return any(_has_side_effects(child) for child in (node.a, node.b, node.c))
-    if ast_type in (AstType.LOGAND, AstType.LOGOR):  # `ok && run();`
+    if ast_type in _SHORT_CIRCUIT_OPERATORS:  # `ok && run();`
         return _has_side_effects(node.a) or _has_side_effects(node.b)
     return False
 
@@ -814,38 +1111,19 @@ def _close_scope(t: Transformer, scope: Scope) -> None:
             )
 
 
+def _report_unreferenced_allocations(t: Transformer) -> None:
+    """An allocation that no variable ever held has a count of 0 from the start."""
+    for allocation in t.allocations:
+        if not allocation.ever_held:
+            _warn_freeable(t, allocation, "no variable ever refers to it")
+
+
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Expression types
+# region Number types
 # ---------------------------------------------------------------------------
-
-# Integer type -> (bits, is_signed)
-_INTEGER_INFO: dict[type, tuple[int, bool]] = {
-    I8: (8, True),
-    I16: (16, True),
-    I32: (32, True),
-    I64: (64, True),
-    U8: (8, False),
-    U16: (16, False),
-    U32: (32, False),
-    U64: (64, False),
-    USize: (SIZE_T_SIZE * 8, False),
-}
-
-_COMPARISONS = (
-    AstType.BINLT,
-    AstType.BINLTE,
-    AstType.BINGT,
-    AstType.BINGTE,
-)
-
-_INTEGER_ONLY = (
-    AstType.BINMOD,
-    AstType.BINLSHFT,
-    AstType.BINRSHFT,
-    AstType.BINAND,
-    AstType.BINOR,
-    AstType.BINXOR,
-)
 
 
 def _is_integer(data_type: TypeTag) -> bool:
@@ -861,13 +1139,11 @@ def _is_scalar(data_type: TypeTag) -> bool:
     return _is_number(data_type) or isinstance(data_type, (Bool, PointerType))
 
 
-def _type_error(p: Parser, ast: Ast, message: str) -> None:
-    raise_compile_error(p.source_file, message, ast.position)
-
-
-def _require(p: Parser, ast: Ast, condition: bool) -> None:
-    if not condition:
-        _type_error(p, ast, "invalid operand type")
+def _is_steppable_pointer(data_type: TypeTag) -> bool:
+    """Return True for pointers that allow arithmetic. `*void` does not."""
+    return isinstance(data_type, PointerType) and not isinstance(
+        data_type.element_type, Void
+    )
 
 
 def _promote(data_type: TypeTag) -> TypeTag:
@@ -915,11 +1191,20 @@ def _integer_literal_type(p: Parser, ast: Ast) -> TypeTag:
     _type_error(p, ast, f"integer '{ast.value}' is too large")
 
 
-def _is_steppable_pointer(data_type: TypeTag) -> bool:
-    """Return True for pointers that allow arithmetic. `*void` does not."""
-    return isinstance(data_type, PointerType) and not isinstance(
-        data_type.element_type, Void
-    )
+def _integer_range(data_type: TypeTag) -> tuple[int, int]:
+    """Return the smallest and largest value of an integer type."""
+    bits, signed = _INTEGER_INFO[type(data_type)]
+    if signed:
+        return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+    return 0, 2**bits - 1
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Operator types
+# ---------------------------------------------------------------------------
 
 
 def _unary_type(p: Parser, ast: Ast) -> TypeTag:
@@ -946,7 +1231,7 @@ def _binary_type(p: Parser, ast: Ast) -> TypeTag:
         right, (PointerType, Str)
     )
 
-    if op in (AstType.LOGAND, AstType.LOGOR):
+    if op in _SHORT_CIRCUIT_OPERATORS:
         _require(p, ast, _is_scalar(left) and _is_scalar(right))
         return Bool()
 
@@ -965,11 +1250,7 @@ def _binary_type(p: Parser, ast: Ast) -> TypeTag:
     if op in (AstType.BINADD, AstType.BINSUB):
         if _is_steppable_pointer(left) and _is_integer(right):
             return left
-        if (
-            op == AstType.BINADD
-            and _is_integer(left)
-            and _is_steppable_pointer(right)
-        ):
+        if op == AstType.BINADD and _is_integer(left) and _is_steppable_pointer(right):
             return right
         if op == AstType.BINSUB and pointers:
             _require(p, ast, _is_steppable_pointer(left) and left.C() == right.C())
@@ -982,6 +1263,14 @@ def _binary_type(p: Parser, ast: Ast) -> TypeTag:
 
     _require(p, ast, numbers)
     return _common_type(left, right)
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Members and indexing
+# ---------------------------------------------------------------------------
 
 
 def _find_member(
@@ -1004,13 +1293,7 @@ def _find_member(
         elif field.name == name:
             return field.type_tag
 
-    if name == "free" and not isinstance(owner, ResultType):
-        self_param = FunctionType.FunctionParam("self", PointerType(owner))
-        method_type = FunctionType(Void(), [self_param])
-        method_type.method_name = name
-        return method_type
-
-    return None
+    return _intrinsic_member(owner, name)
 
 
 def _member_type(p: Parser, ast: Ast) -> TypeTag:
@@ -1067,8 +1350,11 @@ def _array_literal_type() -> TypeTag:
     return TypeTag("array literal", "<array literal>")
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Character literals
+# region Character literals
 # ---------------------------------------------------------------------------
 
 
@@ -1116,35 +1402,12 @@ def _adapt_char_operands(p: Parser, ast: Ast) -> None:
             _adapt_literal(p, other.data_type, operand)
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Constant folding
+# region Constant folding
 # ---------------------------------------------------------------------------
-
-_ARITHMETIC = {
-    AstType.BINADD: operator.add,
-    AstType.BINSUB: operator.sub,
-    AstType.BINMUL: operator.mul,
-    AstType.BINAND: operator.and_,
-    AstType.BINOR: operator.or_,
-    AstType.BINXOR: operator.xor,
-}
-
-_RELATIONS = {
-    AstType.BINEQ: operator.eq,
-    AstType.BINNEQ: operator.ne,
-    AstType.BINLT: operator.lt,
-    AstType.BINLTE: operator.le,
-    AstType.BINGT: operator.gt,
-    AstType.BINGTE: operator.ge,
-}
-
-
-def _integer_range(data_type: TypeTag) -> tuple[int, int]:
-    """Return the smallest and largest value of an integer type."""
-    bits, signed = _INTEGER_INFO[type(data_type)]
-    if signed:
-        return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
-    return 0, 2**bits - 1
 
 
 def _convert(value: int | float, data_type: TypeTag) -> int | float:
@@ -1208,6 +1471,45 @@ def _truncated_quotient(left: int, right: int) -> int:
     return quotient if (left < 0) == (right < 0) else -quotient
 
 
+def _evaluate_shift(
+    p: Parser, ast: Ast, left: int | float, right: int | float
+) -> int | None:
+    """Compute `<<` or `>>`. None means: leave it unfolded."""
+    result_type = ast.data_type
+    left = _convert(left, result_type)
+    bits, signed = _INTEGER_INFO[type(result_type)]
+
+    if not 0 <= right < bits:
+        _type_error(p, ast, f"shift count must be from 0 to {bits - 1}")
+    if signed and left < 0:
+        if ast.ast_type == AstType.BINLSHFT:
+            _type_error(p, ast, "cannot shift a negative value left")
+        return None  # right shift of a negative value depends on the target
+
+    shifted = left << right if ast.ast_type == AstType.BINLSHFT else left >> right
+    return _fit(p, ast, shifted, result_type)
+
+
+def _evaluate_division(
+    p: Parser, ast: Ast, left: int | float, right: int | float
+) -> int | float | None:
+    """Compute `/` or `%`. None means: leave it unfolded."""
+    if right == 0:
+        if _is_integer(ast.data_type):
+            _type_error(p, ast, "division by zero")
+        return None
+
+    if not _is_integer(ast.data_type):
+        return left / right
+
+    quotient = _truncated_quotient(left, right)
+    # `MIN % -1` is also invalid in C, because `MIN / -1` overflows.
+    _fit(p, ast, quotient, ast.data_type)
+    if ast.ast_type == AstType.BINDIV:
+        return quotient
+    return left - right * quotient
+
+
 def _evaluate(
     p: Parser, ast: Ast, left: int | float, right: int | float
 ) -> bool | int | float | None:
@@ -1219,48 +1521,22 @@ def _evaluate(
     if op == AstType.LOGOR:
         return bool(left) or bool(right)
 
-    left_type, right_type = ast.a.data_type, ast.b.data_type
-
     if op in (AstType.BINLSHFT, AstType.BINRSHFT):
-        result_type = ast.data_type
-        left = _convert(left, result_type)
-        bits, signed = _INTEGER_INFO[type(result_type)]
-
-        if not 0 <= right < bits:
-            _type_error(p, ast, f"shift count must be from 0 to {bits - 1}")
-        if signed and left < 0:
-            if op == AstType.BINLSHFT:
-                _type_error(p, ast, "cannot shift a negative value left")
-            return None  # right shift of a negative value depends on the target
-
-        shifted = left << right if op == AstType.BINLSHFT else left >> right
-        return _fit(p, ast, shifted, result_type)
+        return _evaluate_shift(p, ast, left, right)
 
     # Bool is only compared with Bool; other operands are numbers.
-    if not isinstance(left_type, Bool):
-        common = _common_type(left_type, right_type)
+    if not isinstance(ast.a.data_type, Bool):
+        common = _common_type(ast.a.data_type, ast.b.data_type)
         left, right = _convert(left, common), _convert(right, common)
 
     if op in _RELATIONS:
         return _RELATIONS[op](left, right)
 
     if op in (AstType.BINDIV, AstType.BINMOD):
-        if right == 0:
-            if _is_integer(ast.data_type):
-                _type_error(p, ast, "division by zero")
-            return None
+        result = _evaluate_division(p, ast, left, right)
+        return None if result is None else _fit(p, ast, result, ast.data_type)
 
-        if not _is_integer(ast.data_type):
-            return left / right
-
-        quotient = _truncated_quotient(left, right)
-        # `MIN % -1` is also invalid in C, because `MIN / -1` overflows.
-        _fit(p, ast, quotient, ast.data_type)
-        result = quotient if op == AstType.BINDIV else left - right * quotient
-    else:
-        result = _ARITHMETIC[op](left, right)
-
-    return _fit(p, ast, result, ast.data_type)
+    return _fit(p, ast, _ARITHMETIC[op](left, right), ast.data_type)
 
 
 def _fold_binary(p: Parser, ast: Ast) -> Ast:
@@ -1295,8 +1571,121 @@ def _fold_binary(p: Parser, ast: Ast) -> Ast:
     return ast
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Struct and union literals
+# region Intrinsics
+#
+# Everything the compiler defines by itself. None of these has a declaration in
+# the program, so each one is recognized here and given its type and lowering:
+#
+#   error(message)   builds an `Error`                   (_visit_error_call)
+#   panic(error)     stops the program with an `Error`   (_visit_panic_call)
+#   sizeof(Type)     the size of a type, as a `usize`    (_visit_sizeof)
+#   array.length()   the item count, as a `usize`        (_lower_array_length)
+#   value.free()     the default `free` of a struct      (_intrinsic_member)
+#
+# A function that the program declares under the same name wins over
+# `error` and `panic`. cgen reads the marks that these functions set on a node:
+# `error_call`, `panic_call`, and the name `<array type>_length`.
+# ---------------------------------------------------------------------------
+
+
+def _intrinsic_member(owner: StructType | UnionType, name: str) -> TypeTag | None:
+    """Return the type of a method that every struct and union has, or None."""
+    if name == "free" and not isinstance(owner, ResultType):
+        self_param = FunctionType.FunctionParam("self", PointerType(owner))
+        method_type = FunctionType(Void(), [self_param])
+        method_type.method_name = name
+        return method_type
+    return None
+
+
+def _single_argument(p: Parser, call: Ast, name: str) -> Ast:
+    """Return the only argument of an intrinsic call, which is already visited."""
+    arguments = list(_iter_nodes(call.b))
+    if len(arguments) != 1:
+        _type_error(p, call, f"{name}() takes 1 argument, got {len(arguments)}")
+    return arguments[0]
+
+
+def _visit_error_call(p: Parser, t: Transformer, s: Scope, call: Ast) -> Ast:
+    """`error(message)` creates an `Error` that holds a `str`."""
+    call.b = _visit_expression_list(p, t, s, call.b)
+    _check_store(p, Str(), _single_argument(p, call, "error"))
+    _ensure_error_type(p, t, s, call)
+    call.error_call = True
+    call.data_type = t.error_type
+    return call
+
+
+def _visit_panic_call(p: Parser, t: Transformer, s: Scope, call: Ast) -> Ast:
+    """`panic(error)` stops the program. It has no value."""
+    _ensure_error_type(p, t, s, call)
+    call.b = _visit_expression_list(p, t, s, call.b)
+    _check_store(p, t.error_type, _single_argument(p, call, "panic"))
+    call.panic_call = True
+    call.data_type = Void()
+    t.panic_used = True
+    return call
+
+
+_INTRINSIC_FUNCTIONS: dict[str, Callable[[Parser, Transformer, Scope, Ast], Ast]] = {
+    "error": _visit_error_call,
+    "panic": _visit_panic_call,
+}
+
+
+def _visit_intrinsic_call(
+    p: Parser, t: Transformer, s: Scope, call: Ast, callee: Ast
+) -> Ast | None:
+    """Handle a call to `error` or `panic`. Return None for any other call."""
+    if callee.ast_type != AstType.IDN:
+        return None
+
+    handler = _INTRINSIC_FUNCTIONS.get(callee.value)
+    if handler is None or s.exists(callee.value, recurse=True):
+        return None
+    return handler(p, t, s, call)
+
+
+def _visit_sizeof(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    """`sizeof(Type)` has the type `usize`."""
+    sized_type = _get_datatype(p, t, s, ast.a)
+    if isinstance(sized_type, (Void, FunctionType)):
+        _type_error(p, ast, "sizeof requires an object type")
+    ast.a.data_type = sized_type
+    ast.data_type = USize()
+    return ast
+
+
+def _is_array_length(receiver_type: TypeTag, name: str) -> bool:
+    return isinstance(receiver_type, ArrayType) and name == "length"
+
+
+def _lower_array_length(p: Parser, call: Ast, member: Ast, receiver: Ast) -> Ast:
+    """Lower `array.length()` to `<array type>_length(array)`."""
+    if call.b is not None:
+        _type_error(p, call, "array.length() takes no arguments")
+
+    callee = ast_terminal(
+        AstType.IDN,
+        member.b.position,
+        f"{receiver.data_type.C()}_length",
+    )
+    callee.data_type = FunctionType(USize(), [])
+    call.a = callee
+    call.b = _link_nodes([receiver])
+    call.data_type = USize()
+    return call
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Struct and union literals
 # ---------------------------------------------------------------------------
 
 
@@ -1326,8 +1715,11 @@ def _visit_struct_literal(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     return ast
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Imported members
+# region Imported members
 # ---------------------------------------------------------------------------
 
 
@@ -1340,17 +1732,8 @@ def _imported_function_type(
     t: Transformer, s: Scope, module: Module, export: Ast
 ) -> FunctionType:
     """Build the type of an exported function declaration."""
-    params = [
-        FunctionType.FunctionParam(
-            param.a.value,
-            _get_datatype(module.parser, t, s, param.b, module),
-        )
-        for param in _iter_nodes(export.b)
-    ]
-    return_type = (
-        Void()
-        if export.c.ast_type == AstType.VOID
-        else _get_datatype(module.parser, t, s, export.c, module)
+    params, return_type = _resolve_signature(
+        module.parser, t, s, export.b, export.c, module
     )
     function_type = FunctionType(return_type, params)
     function_type.method_name = None
@@ -1371,9 +1754,7 @@ def _visit_imported_member(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast
         initializer = export.a
         if initializer is None:
             _type_error(p, ast.b, f"'{alias}.{export_name}' has no initializer")
-        data_type = _get_datatype(
-            module.parser, t, s, initializer.b, module
-        )
+        data_type = _get_datatype(module.parser, t, s, initializer.b, module)
         value = f"{module.module_name}_{export_name}"
         is_const = export.ast_type == AstType.CONST_DECLARATION
     elif export.ast_type == AstType.FN_DECLARATION:
@@ -1422,21 +1803,12 @@ def _visit_imported_call(
     return call
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Method calls
+# region Generic methods
 # ---------------------------------------------------------------------------
-
-
-def _address_of(node: Ast) -> Ast:
-    """Wrap an expression to mean `&(node)`. cgen reads `address_of`.
-
-    AstType has no address-of node, so a marked PARENTHESIZED node is used.
-    """
-    wrapper = Ast(AstType.PARENTHESIZED, node.position)
-    wrapper.a = node
-    wrapper.address_of = True
-    wrapper.data_type = PointerType(node.data_type)
-    return wrapper
 
 
 def _infer_method_type(
@@ -1446,6 +1818,7 @@ def _infer_method_type(
     inferred: dict[str, TypeTag],
     position_node: Ast,
 ) -> None:
+    """Match a parameter type against an argument type to find the type parameters."""
     if isinstance(pattern, GenericParameterType):
         existing = inferred.get(pattern.name)
         if existing is None:
@@ -1460,7 +1833,9 @@ def _infer_method_type(
 
     if isinstance(pattern, PointerType):
         if not isinstance(actual, PointerType):
-            _type_error(p, position_node, "cannot infer generic type from this argument")
+            _type_error(
+                p, position_node, "cannot infer generic type from this argument"
+            )
         _infer_method_type(
             p, pattern.element_type, actual.element_type, inferred, position_node
         )
@@ -1468,7 +1843,9 @@ def _infer_method_type(
 
     if isinstance(pattern, ArrayType):
         if not isinstance(actual, ArrayType) or pattern.length != actual.length:
-            _type_error(p, position_node, "cannot infer generic type from this argument")
+            _type_error(
+                p, position_node, "cannot infer generic type from this argument"
+            )
         _infer_method_type(
             p, pattern.element_type, actual.element_type, inferred, position_node
         )
@@ -1480,7 +1857,9 @@ def _substitute_method_type(
     if isinstance(type_tag, GenericParameterType):
         return substitutions[type_tag.name]
     if isinstance(type_tag, PointerType):
-        return PointerType(_substitute_method_type(type_tag.element_type, substitutions))
+        return PointerType(
+            _substitute_method_type(type_tag.element_type, substitutions)
+        )
     if isinstance(type_tag, ArrayType):
         return ArrayType(
             _substitute_method_type(type_tag.element_type, substitutions),
@@ -1497,6 +1876,7 @@ def _specialize_method_type(
     member: Ast,
     method_type: FunctionType,
 ) -> tuple[FunctionType, list[TypeTag]]:
+    """Fill in the type parameters of a method, from the call or from `<A, B>`."""
     parameters = method_type.generic_parameters
     explicit_arguments = list(_iter_nodes(member.generic_arguments))
 
@@ -1513,15 +1893,10 @@ def _specialize_method_type(
             f"type argument(s), got {len(explicit_arguments)}",
         )
 
-    inferred: dict[str, TypeTag] = {}
-    if explicit_arguments:
-        inferred.update(
-            (
-                parameter,
-                _get_datatype(p, t, s, argument),
-            )
-            for parameter, argument in zip(parameters, explicit_arguments)
-        )
+    inferred: dict[str, TypeTag] = {
+        parameter: _get_datatype(p, t, s, argument)
+        for parameter, argument in zip(parameters, explicit_arguments)
+    }
 
     arguments = list(_iter_nodes(call.b))
     for parameter, argument in zip(method_type.param_types[1:], arguments):
@@ -1551,8 +1926,7 @@ def _specialize_method_type(
     )
     specialized.method_name = method_type.method_name
     specialized.is_public = method_type.is_public
-    concrete_arguments = [inferred[parameter] for parameter in parameters]
-    return specialized, concrete_arguments
+    return specialized, [inferred[parameter] for parameter in parameters]
 
 
 def _generate_generic_method(
@@ -1562,6 +1936,7 @@ def _generate_generic_method(
     specialized_type: FunctionType,
     concrete_arguments: list[TypeTag],
 ) -> str:
+    """Generate, once per list of type arguments, a copy of a generic method."""
     argument_names = tuple(argument.C() for argument in concrete_arguments)
     key = (owner.C(), method_type.method_name, argument_names)
     identity = "\0".join([owner.C(), method_type.method_name, *argument_names])
@@ -1571,63 +1946,57 @@ def _generate_generic_method(
         return function_name
     t.generated_method_keys.add(key)
 
+    parser = method_type.generic_parser
     method_node = deepcopy(method_type.generic_declaration)
     method_scope = Scope(ScopeType.FUNCTION, method_type.generic_scope.parent)
-    for parameter, argument in zip(
-        method_type.generic_parameters, concrete_arguments
-    ):
-        method_scope.add_variable(
-            Variable(
-                file_name=_get_module_name(method_type.generic_parser),
-                name=parameter,
-                type_tag=TypeDef(parameter, argument),
-                is_const=True,
-                position=method_node.position,
-            )
+    for parameter, argument in zip(method_type.generic_parameters, concrete_arguments):
+        _declare_type_name(
+            method_scope,
+            parameter,
+            argument,
+            method_node.position,
+            file_name=_get_module_name(parser),
         )
 
-    previous_imports = t.imports
-    previous_module = t.active_generic_module
-    previous_return_type = t.return_type
-    previous_loop_depth = t.loop_depth
-    previous_switch_depth = t.switch_depth
-    t.imports = method_type.generic_imports
-    t.active_generic_module = method_type.generic_module
-    try:
+    with _module_context(
+        t, method_type.generic_imports, method_type.generic_module
+    ), _function_state(t):
         params = list(_iter_nodes(method_node.b))
-        for param, param_type in zip(
-            params, specialized_type.param_types[1:]
-        ):
+        for param, param_type in zip(params, specialized_type.param_types[1:]):
             param.b.data_type = param_type.type_tag
             param.c = _visit_value(
-                method_type.generic_parser,
-                t,
-                method_scope,
-                param_type.type_tag,
-                param.c,
+                parser, t, method_scope, param_type.type_tag, param.c
             )
+
         method_node.c.data_type = specialized_type.return_type
-        _transform_body(
-            method_type.generic_parser,
-            t,
-            method_scope,
-            specialized_type,
-            params,
-            method_node,
-        )
-        function = _transform_method(
-            method_type.generic_parser, owner.C(), specialized_type, method_node
-        )
+        _transform_body(parser, t, method_scope, specialized_type, params, method_node)
+
+        function = _transform_method(parser, owner.C(), specialized_type, method_node)
         function.a.value = function_name
         function.generic_function_guard = f"GENERIC_METHOD_{suffix.upper()}"
         t.generated_method_functions.append(function)
-    finally:
-        t.imports = previous_imports
-        t.active_generic_module = previous_module
-        t.return_type = previous_return_type
-        t.loop_depth = previous_loop_depth
-        t.switch_depth = previous_switch_depth
+
     return function_name
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Method calls
+# ---------------------------------------------------------------------------
+
+
+def _address_of(node: Ast) -> Ast:
+    """Wrap an expression to mean `&(node)`. cgen reads `address_of`.
+
+    AstType has no address-of node, so a marked PARENTHESIZED node is used.
+    """
+    wrapper = Ast(AstType.PARENTHESIZED, node.position)
+    wrapper.a = node
+    wrapper.address_of = True
+    wrapper.data_type = PointerType(node.data_type)
+    return wrapper
 
 
 def _visit_method_call(
@@ -1638,35 +2007,23 @@ def _visit_method_call(
     A struct or union value is passed by address; a pointer is passed as is.
     """
     receiver = Transformer.expression_visitor(p, t, s, member.a)
+    name = member.b.value
 
-    if isinstance(receiver.data_type, ArrayType) and member.b.value == "length":
-        if call.b is not None:
-            _type_error(p, call, "array.length() takes no arguments")
-        callee = ast_terminal(
-            AstType.IDN,
-            member.b.position,
-            f"{receiver.data_type.C()}_length",
-        )
-        callee.data_type = FunctionType(USize(), [])
-        call.a = callee
-        call.b = _link_nodes([receiver])
-        call.data_type = USize()
-        return call
+    if _is_array_length(receiver.data_type, name):
+        return _lower_array_length(p, call, member, receiver)
 
     owner = receiver.data_type
     is_pointer = isinstance(owner, PointerType)
     if is_pointer:
         owner = owner.element_type
 
-    name = member.b.value
     if not isinstance(owner, (StructType, UnionType)):
         _type_error(
             p, member, f"cannot call '{name}': the object is not a struct or union"
         )
 
     if name == "free":  # `p.free()` and `new T {}.free()` free by hand
-        for allocation in _allocations_of(receiver):
-            allocation.freed = True
+        _mark_freed(receiver)
 
     member.a = receiver
     method_type = _find_member(p, owner, name)
@@ -1674,23 +2031,18 @@ def _visit_method_call(
     if method_type is None:
         _type_error(p, member.b, f"'{owner.name}' has no method '{name}'")
     if not isinstance(method_type, FunctionType):
-        _type_error(
-            p, member.b, f"'{name}' is a field of '{owner.name}', not a method"
-        )
+        _type_error(p, member.b, f"'{name}' is a field of '{owner.name}', not a method")
 
     call.b = _visit_expression_list(p, t, s, call.b)
     generic_method_type = method_type
     method_type, concrete_arguments = _specialize_method_type(
         p, t, s, call, member, method_type
     )
+
     method_c_name = f"{owner.C()}_{name}"
     if concrete_arguments:
         method_c_name = _generate_generic_method(
-            t,
-            owner,
-            generic_method_type,
-            method_type,
-            concrete_arguments,
+            t, owner, generic_method_type, method_type, concrete_arguments
         )
     _check_arguments(p, method_type, call)
 
@@ -1717,8 +2069,11 @@ def _visit_method_call(
     return call
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Type compatibility
+# region Type compatibility
 # ---------------------------------------------------------------------------
 
 
@@ -1830,8 +2185,11 @@ def _visit_value(
     return value
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Expressions
+# region Expressions
 # ---------------------------------------------------------------------------
 
 
@@ -1847,33 +2205,6 @@ def _visit_expression_list(
     return _link_nodes(
         [Transformer.expression_visitor(p, t, s, node) for node in _iter_nodes(head)]
     )
-
-
-def _visit_identifier(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
-    """Resolve a name used as a value to its C name."""
-    name = ast.value
-
-    if not s.exists(name, recurse=True):
-        raise_compile_error(p.source_file, f"'{name}' not found in scope", ast.position)
-
-    variable: Variable = s.retrieve(name)
-    if type(variable.type_tag) is TypeDef:
-        raise_compile_error(
-            p.source_file, f"'{name}' is a type, not a value", ast.position
-        )
-
-    # Locals have an empty `file_name`; globals carry a module prefix.
-    if variable.file_name:
-        ast.value = f"{variable.file_name}_{name}"
-    ast.data_type = variable.type_tag
-    ast.is_const = variable.is_const
-    ast.variable = variable  # lets later checks reach the symbol
-
-    if t.write_only_target:
-        variable.assigned = True
-    else:
-        variable.used = True
-    return ast
 
 
 def _is_assignable(node: Ast) -> bool:
@@ -1912,202 +2243,240 @@ def _check_compound_assignment(p: Parser, ast: Ast) -> None:
         if _is_steppable_pointer(left) and _is_integer(right):
             return
 
-    integer_only = ast.ast_type in (
-        AstType.ASSMOD,
-        AstType.ASSLSHFT,
-        AstType.ASSRSHFT,
-        AstType.ASSAND,
-        AstType.ASSOR,
-        AstType.ASSXOR,
-    )
-    check = _is_integer if integer_only else _is_number
+    check = _is_integer if ast.ast_type in _INTEGER_ONLY_ASSIGNMENTS else _is_number
     _require(p, ast, check(left) and check(right))
+
+
+# --- Visitors ----------------------------------------------------------------
+# One visitor for each kind of expression, found through `_EXPRESSION_VISITORS`.
+
+
+def _visit_identifier(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    """Resolve a name used as a value to its C name."""
+    name = ast.value
+
+    if not s.exists(name, recurse=True):
+        _type_error(p, ast, f"'{name}' not found in scope")
+
+    variable: Variable = s.retrieve(name)
+    if type(variable.type_tag) is TypeDef:
+        _type_error(p, ast, f"'{name}' is a type, not a value")
+
+    # Locals have an empty `file_name`; globals carry a module prefix.
+    if variable.file_name:
+        ast.value = f"{variable.file_name}_{name}"
+    ast.data_type = variable.type_tag
+    ast.is_const = variable.is_const
+    ast.variable = variable  # lets later checks reach the symbol
+
+    if t.write_only_target:
+        variable.assigned = True
+    else:
+        variable.used = True
+    return ast
+
+
+def _visit_integer(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.data_type = _integer_literal_type(p, ast)
+    return ast
+
+
+# Literals whose type does not depend on their value.
+_LITERAL_TYPES: dict[AstType, Callable[[], TypeTag]] = {
+    AstType.NUM: F64,
+    AstType.STR: Str,
+    AstType.BOOL: Bool,
+    AstType.NULL: lambda: PointerType(Void()),
+}
+
+
+def _visit_literal(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.data_type = _LITERAL_TYPES[ast.ast_type]()
+    return ast
+
+
+def _visit_new(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    if isinstance(ast.a.data_type, ResultType):
+        _type_error(p, ast, "generated result types cannot be heap allocated")
+
+    ast.data_type = PointerType(ast.a.data_type)
+    ast.allocation = Allocation(ast.a.data_type.name, ast.position)
+    t.allocations.append(ast.allocation)
+    return ast
+
+
+def _visit_parenthesized(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    ast.data_type = ast.a.data_type
+    return ast
+
+
+def _visit_unary(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    """Visit a prefix, postfix or unary operator."""
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    if ast.ast_type in _STEP_OPERATORS:
+        _require_assignable(p, ast.a)
+    ast.data_type = _unary_type(p, ast)
+    return ast
+
+
+def _visit_binary(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+
+    # The right side of `&&` and `||` may not run.
+    short_circuit = ast.ast_type in _SHORT_CIRCUIT_OPERATORS
+    t.branch_depth += short_circuit
+    ast.b = Transformer.expression_visitor(p, t, s, ast.b)
+    t.branch_depth -= short_circuit
+
+    _adapt_char_operands(p, ast)
+    ast.data_type = _binary_type(p, ast)
+    return _fold_binary(p, ast)
+
+
+def _store_assignment(p: Parser, t: Transformer, ast: Ast) -> None:
+    """Check `target = value`. A local keeps counting the references it holds."""
+    variable = getattr(_strip_parentheses(ast.a), "variable", None)
+    is_local = variable is not None and not variable.file_name
+
+    _check_store(p, ast.a.data_type, ast.b, escapes=not is_local)
+    if is_local:
+        strong = t.branch_depth == variable.branch_depth
+        _bind_allocations(t, variable, ast.b, strong)
+
+
+def _visit_assignment(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    is_simple = ast.ast_type == AstType.ASSSIM
+
+    # `x = value` only writes `x`, so it is not a use of `x`.
+    t.write_only_target = (
+        is_simple and _strip_parentheses(ast.a).ast_type == AstType.IDN
+    )
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    t.write_only_target = False
+
+    ast.b = Transformer.expression_visitor(p, t, s, ast.b)
+    _require_assignable(p, ast.a)
+
+    if is_simple:
+        _store_assignment(p, t, ast)
+    else:
+        _check_compound_assignment(p, ast)
+
+    ast.data_type = ast.a.data_type
+    return ast
+
+
+def _visit_index(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    ast.b = Transformer.expression_visitor(p, t, s, ast.b)
+    ast.data_type = _index_type(p, ast)
+    return ast
+
+
+def _visit_ternary(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+
+    t.branch_depth += 1  # only one of the branches runs
+    ast.b = Transformer.expression_visitor(p, t, s, ast.b)
+    ast.c = Transformer.expression_visitor(p, t, s, ast.c)
+    t.branch_depth -= 1
+
+    _require(p, ast.a, _is_scalar(ast.a.data_type))
+    if not same_type(ast.b.data_type, ast.c.data_type):
+        _type_error(p, ast, "ternary branches must have the same type")
+    ast.data_type = ast.b.data_type
+    return ast
+
+
+def _visit_member(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    # `b` is a member name, not a variable, so it is not looked up.
+    if _is_module_alias(t, ast.a):
+        return _visit_imported_member(p, t, s, ast)
+
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    ast.data_type = ast.b.data_type = _member_type(p, ast)
+    return ast
+
+
+def _visit_call(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    callee = _strip_parentheses(ast.a)
+
+    if callee.ast_type == AstType.MEMBER:
+        alias_node = _strip_parentheses(callee.a)
+        if _is_module_alias(t, alias_node):
+            return _visit_imported_call(p, t, s, ast, callee, alias_node)
+        return _visit_method_call(p, t, s, ast, callee)
+
+    intrinsic = _visit_intrinsic_call(p, t, s, ast, callee)
+    if intrinsic is not None:
+        return intrinsic
+
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    ast.b = _visit_expression_list(p, t, s, ast.b)
+    if not isinstance(ast.a.data_type, FunctionType):
+        _type_error(p, ast, "expression is not callable")
+
+    _check_arguments(p, ast.a.data_type, ast)
+    ast.data_type = ast.a.data_type.return_type
+    return ast
+
+
+def _visit_array(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = _visit_expression_list(p, t, s, ast.a)
+    ast.data_type = _array_literal_type()
+    return ast
+
+
+def _build_expression_visitors() -> (
+    dict[AstType, Callable[[Parser, Transformer, Scope, Ast], Ast]]
+):
+    visitors = {
+        AstType.IDN: _visit_identifier,
+        AstType.INT: _visit_integer,
+        AstType.SIZEOF: _visit_sizeof,
+        AstType.STRUCT_LITERAL: _visit_struct_literal,
+        AstType.NEW: _visit_new,
+        AstType.PARENTHESIZED: _visit_parenthesized,
+        AstType.INDEX: _visit_index,
+        AstType.TERNARY: _visit_ternary,
+        AstType.MEMBER: _visit_member,
+        AstType.CALL: _visit_call,
+        AstType.ARRAY: _visit_array,
+    }
+    visitors.update(dict.fromkeys(_LITERAL_TYPES, _visit_literal))
+
+    for ast_type in AstType:
+        if is_unary_expression(ast_type) or is_postfix_expression(ast_type):
+            visitors[ast_type] = _visit_unary
+        elif is_binary_expression(ast_type):
+            visitors[ast_type] = _visit_binary
+        elif is_binary_assignment(ast_type):
+            visitors[ast_type] = _visit_assignment
+
+    return visitors
+
+
+_EXPRESSION_VISITORS = _build_expression_visitors()
 
 
 def _visit_expression(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     """Visit an expression and set `data_type` on it and its children."""
-    ast_type = ast.ast_type
-
-    def visit(node: Ast) -> Ast:
-        return Transformer.expression_visitor(p, t, s, node)
-
-    if ast_type == AstType.IDN:
-        return _visit_identifier(p, t, s, ast)
-
-    if ast_type == AstType.INT:
-        ast.data_type = _integer_literal_type(p, ast)
-
-    elif ast_type == AstType.NUM:
-        ast.data_type = F64()
-
-    elif ast_type == AstType.STR:
-        ast.data_type = Str()
-
-    elif ast_type == AstType.BOOL:
-        ast.data_type = Bool()
-
-    elif ast_type == AstType.NULL:
-        ast.data_type = PointerType(Void())
-
-    elif ast_type == AstType.SIZEOF:
-        sized_type = _get_datatype(p, t, s, ast.a)
-        if isinstance(sized_type, (Void, FunctionType)):
-            _type_error(p, ast, "sizeof requires an object type")
-        ast.a.data_type = sized_type
-        ast.data_type = USize()
-
-    elif ast_type == AstType.STRUCT_LITERAL:
-        return _visit_struct_literal(p, t, s, ast)
-
-    elif ast_type == AstType.NEW:
-        ast.a = visit(ast.a)
-        if isinstance(ast.a.data_type, ResultType):
-            _type_error(p, ast, "generated result types cannot be heap allocated")
-        ast.data_type = PointerType(ast.a.data_type)
-        ast.allocation = Allocation(ast.a.data_type.name, ast.position)
-        t.allocations.append(ast.allocation)
-
-    elif ast_type == AstType.PARENTHESIZED:
-        ast.a = visit(ast.a)
-        ast.data_type = ast.a.data_type
-
-    elif is_unary_expression(ast_type) or is_postfix_expression(ast_type):
-        ast.a = visit(ast.a)
-        if ast_type in (
-            AstType.UNARYPLUS2,
-            AstType.UNARYMINUS2,
-            AstType.POSTINC,
-            AstType.POSTDEC,
-        ):
-            _require_assignable(p, ast.a)
-        ast.data_type = _unary_type(p, ast)
-
-    elif is_binary_expression(ast_type):
-        ast.a = visit(ast.a)
-        # The right side of `&&` and `||` may not run.
-        short_circuit = ast_type in (AstType.LOGAND, AstType.LOGOR)
-        t.branch_depth += short_circuit
-        ast.b = visit(ast.b)
-        t.branch_depth -= short_circuit
-        _adapt_char_operands(p, ast)
-        ast.data_type = _binary_type(p, ast)
-        return _fold_binary(p, ast)
-
-    elif is_binary_assignment(ast_type):
-        # `x = value` only writes `x`, so it is not a use of `x`.
-        t.write_only_target = (
-            ast_type == AstType.ASSSIM
-            and _strip_parentheses(ast.a).ast_type == AstType.IDN
-        )
-        ast.a = visit(ast.a)
-        t.write_only_target = False
-        ast.b = visit(ast.b)
-        _require_assignable(p, ast.a)
-        if ast_type == AstType.ASSSIM:
-            target = _strip_parentheses(ast.a)
-            variable = getattr(target, "variable", None)
-            is_local = variable is not None and not variable.file_name
-            _check_store(p, ast.a.data_type, ast.b, escapes=not is_local)
-            if is_local:
-                strong = t.branch_depth == variable.branch_depth
-                _bind_allocations(t, variable, ast.b, strong)
-        else:
-            _check_compound_assignment(p, ast)
-        ast.data_type = ast.a.data_type
-
-    elif ast_type == AstType.INDEX:
-        ast.a = visit(ast.a)
-        ast.b = visit(ast.b)
-        ast.data_type = _index_type(p, ast)
-
-    elif ast_type == AstType.TERNARY:
-        ast.a = visit(ast.a)
-        t.branch_depth += 1  # only one of the branches runs
-        ast.b = visit(ast.b)
-        ast.c = visit(ast.c)
-        t.branch_depth -= 1
-        _require(p, ast.a, _is_scalar(ast.a.data_type))
-        if not same_type(ast.b.data_type, ast.c.data_type):
-            _type_error(p, ast, "ternary branches must have the same type")
-        ast.data_type = ast.b.data_type
-
-    elif ast_type == AstType.MEMBER:
-        # `b` is a member name, not a variable, so it is not looked up.
-        if _is_module_alias(t, ast.a):
-            return _visit_imported_member(p, t, s, ast)
-
-        ast.a = visit(ast.a)
-        ast.data_type = ast.b.data_type = _member_type(p, ast)
-
-    elif ast_type == AstType.CALL:
-        callee = _strip_parentheses(ast.a)
-
-        if callee.ast_type == AstType.MEMBER:
-            alias_node = _strip_parentheses(callee.a)
-            if _is_module_alias(t, alias_node):
-                return _visit_imported_call(p, t, s, ast, callee, alias_node)
-            return _visit_method_call(p, t, s, ast, callee)
-
-        if (
-            callee.ast_type == AstType.IDN
-            and callee.value == "error"
-            and not s.exists("error", recurse=True)
-        ):
-            ast.b = _visit_expression_list(p, t, s, ast.b)
-            arguments = list(_iter_nodes(ast.b))
-            if len(arguments) != 1:
-                _type_error(p, ast, f"error() takes 1 argument, got {len(arguments)}")
-            _check_store(p, Str(), arguments[0])
-            _ensure_error_type(p, t, s, ast)
-            ast.error_call = True
-            ast.data_type = t.error_type
-            return ast
-
-        if (
-            callee.ast_type == AstType.IDN
-            and callee.value == "panic"
-            and not s.exists("panic", recurse=True)
-        ):
-            _ensure_error_type(p, t, s, ast)
-            ast.b = _visit_expression_list(p, t, s, ast.b)
-            arguments = list(_iter_nodes(ast.b))
-            if len(arguments) != 1:
-                _type_error(p, ast, f"panic() takes 1 argument, got {len(arguments)}")
-            _check_store(p, t.error_type, arguments[0])
-            ast.panic_call = True
-            ast.data_type = Void()
-            t.panic_used = True
-            return ast
-
-        ast.a = visit(ast.a)
-        ast.b = _visit_expression_list(p, t, s, ast.b)
-        if not isinstance(ast.a.data_type, FunctionType):
-            _type_error(p, ast, "expression is not callable")
-        _check_arguments(p, ast.a.data_type, ast)
-        ast.data_type = ast.a.data_type.return_type
-
-    elif ast_type == AstType.ARRAY:
-        ast.a = _visit_expression_list(p, t, s, ast.a)
-        ast.data_type = _array_literal_type()
-
-    else:
-        raise_compile_error(p.source_file, "unsupported expression", ast.position)
-
-    return ast
+    visitor = _EXPRESSION_VISITORS.get(ast.ast_type)
+    if visitor is None:
+        _type_error(p, ast, "unsupported expression")
+    return visitor(p, t, s, ast)
 
 
 Transformer.expression_visitor = _visit_expression
 
+# endregion
+
 
 # ---------------------------------------------------------------------------
-# Statements
+# region Statements
 # ---------------------------------------------------------------------------
-
-_VARIABLE_DECLARATIONS = (
-    AstType.VAR_DECLARATION,
-    AstType.LET_DECLARATION,
-    AstType.CONST_DECLARATION,
-)
 
 
 def _declare_local(
@@ -2180,9 +2549,7 @@ def _transform_local_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) 
 
         data_type = _get_datatype(p, t, s, initializer.b)
         initializer.b.data_type = data_type
-        initializer.c = _visit_value(
-            p, t, s, data_type, initializer.c, escapes=False
-        )
+        initializer.c = _visit_value(p, t, s, data_type, initializer.c, escapes=False)
         _declare_local(p, s, initializer.a, data_type, is_const)
 
         variable = s.retrieve(name)
@@ -2227,7 +2594,33 @@ def _visit_for_clause(
     return _visit_optional(p, t, s, ast)
 
 
-def _visit_return(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+def _visit_return_value(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+    """Check the value of `return` in a function that returns a result type."""
+    result_type = t.return_type
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    value_type = ast.a.data_type
+
+    if isinstance(value_type, ErrorType):
+        _check_store(p, t.error_type, ast.a)
+        ast.result_wrap = True
+        ast.result_is_error = True
+    elif isinstance(value_type, ResultType):
+        if not same_type(result_type, value_type):
+            _type_error(
+                p,
+                ast.a,
+                f"type mismatch: cannot return '{value_type.name}' "
+                f"from a function returning '{result_type.name}'",
+            )
+    else:
+        _check_store(p, result_type.result_type, ast.a)
+        ast.result_wrap = True
+        ast.result_is_error = False
+
+    ast.data_type = result_type
+
+
+def _visit_return_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     if t.return_type is None:
         _type_error(p, ast, "'return' is only allowed inside a function")
 
@@ -2237,26 +2630,10 @@ def _visit_return(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
     elif ast.a is None:
         _type_error(p, ast, "missing return value")
     elif isinstance(t.return_type, ResultType):
-        ast.a = Transformer.expression_visitor(p, t, s, ast.a)
-        if isinstance(ast.a.data_type, ErrorType):
-            _check_store(p, t.error_type, ast.a)
-            ast.result_wrap = True
-            ast.result_is_error = True
-        elif isinstance(ast.a.data_type, ResultType):
-            if not same_type(t.return_type, ast.a.data_type):
-                _type_error(
-                    p,
-                    ast.a,
-                    f"type mismatch: cannot return '{ast.a.data_type.name}' "
-                    f"from a function returning '{t.return_type.name}'",
-                )
-        else:
-            _check_store(p, t.return_type.result_type, ast.a)
-            ast.result_wrap = True
-            ast.result_is_error = False
-        ast.data_type = t.return_type
+        _visit_return_value(p, t, s, ast)
     else:
         ast.a = _visit_value(p, t, s, t.return_type, ast.a)
+    return ast
 
 
 def _visit_case_value(
@@ -2296,7 +2673,7 @@ def _visit_case_body(p: Parser, t: Transformer, s: Scope, head: Ast | None) -> N
     _close_scope(t, scope)
 
 
-def _visit_switch(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+def _visit_switch_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     ast.a = Transformer.expression_visitor(p, t, s, ast.a)
     switch_type = ast.a.data_type
 
@@ -2318,79 +2695,109 @@ def _visit_switch(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
         _visit_case_body(p, t, s, case.b)
 
     _visit_case_body(p, t, s, ast.c)
+    return ast
+
+
+def _visit_expression_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = Transformer.expression_visitor(p, t, s, ast.a)
+    if not _has_side_effects(ast.a):
+        _warn(t, ast.position, "expression result is unused")
+    return ast
+
+
+def _visit_block_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    block_scope = Scope(ScopeType.BLOCK, s)
+    for statement in _iter_nodes(ast.a):
+        Transformer.statement_visitor(p, t, block_scope, statement)
+    _close_scope(t, block_scope)
+    return ast
+
+
+def _visit_if_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = _visit_condition(p, t, s, ast.a)
+    ast.b = _visit_nested(p, t, s, ast.b)
+    if ast.c is not None:
+        ast.c = _visit_nested(p, t, s, ast.c)
+    return ast
+
+
+def _visit_while_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = _visit_condition(p, t, s, ast.a)
+    ast.b = _visit_loop_body(p, t, s, ast.b)
+    return ast
+
+
+def _visit_do_while_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    ast.a = _visit_loop_body(p, t, s, ast.a)
+    ast.b = _visit_condition(p, t, s, ast.b)
+    return ast
+
+
+def _visit_for_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    for_scope = Scope(ScopeType.BLOCK, s)  # holds the loop variables
+
+    if ast.a is not None and ast.a.ast_type in _VARIABLE_DECLARATIONS:
+        ast.a = _transform_local_declaration(p, t, for_scope, ast.a)
+    else:
+        ast.a = _visit_for_clause(p, t, for_scope, ast.a)
+
+    t.branch_depth += 1  # the condition and the step repeat or may not run
+    ast.b = _visit_for_clause(p, t, for_scope, ast.b)
+    if ast.b is not None:
+        _require(p, ast.b, _is_scalar(ast.b.data_type))
+
+    ast.c = _visit_for_clause(p, t, for_scope, ast.c)
+    t.branch_depth -= 1
+
+    ast.d = _visit_loop_body(p, t, for_scope, ast.d)
+    _close_scope(t, for_scope)
+    return ast
+
+
+def _visit_break_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    if t.loop_depth == 0 and t.switch_depth == 0:
+        _type_error(p, ast, "'break' needs a loop or a switch")
+    return ast
+
+
+def _visit_continue_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    if t.loop_depth == 0:
+        _type_error(p, ast, "'continue' needs a loop")
+    return ast
+
+
+def _visit_empty_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    return ast
+
+
+_STATEMENT_VISITORS: dict[AstType, Callable[[Parser, Transformer, Scope, Ast], Ast]] = {
+    AstType.EXPRESSION_STATEMENT: _visit_expression_statement,
+    AstType.RETURN_STATEMENT: _visit_return_statement,
+    AstType.BLOCK_STATEMENT: _visit_block_statement,
+    AstType.IF_STATEMENT: _visit_if_statement,
+    AstType.WHILE_STATEMENT: _visit_while_statement,
+    AstType.DO_WHILE_STATEMENT: _visit_do_while_statement,
+    AstType.FOR_STATEMENT: _visit_for_statement,
+    AstType.SWITCH_STATEMENT: _visit_switch_statement,
+    AstType.BREAK_STATEMENT: _visit_break_statement,
+    AstType.CONTINUE_STATEMENT: _visit_continue_statement,
+    AstType.EMPTY_STATEMENT: _visit_empty_statement,
+    **dict.fromkeys(_VARIABLE_DECLARATIONS, _transform_local_declaration),
+}
 
 
 def _visit_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     """Check a statement. Nodes are updated in place, so lists stay linked."""
-    ast_type = ast.ast_type
-
-    if ast_type in _VARIABLE_DECLARATIONS:
-        return _transform_local_declaration(p, t, s, ast)
-
-    if ast_type == AstType.EXPRESSION_STATEMENT:
-        ast.a = Transformer.expression_visitor(p, t, s, ast.a)
-        if not _has_side_effects(ast.a):
-            _warn(t, ast.position, "expression result is unused")
-
-    elif ast_type == AstType.RETURN_STATEMENT:
-        _visit_return(p, t, s, ast)
-
-    elif ast_type == AstType.BLOCK_STATEMENT:
-        block_scope = Scope(ScopeType.BLOCK, s)
-        for statement in _iter_nodes(ast.a):
-            Transformer.statement_visitor(p, t, block_scope, statement)
-        _close_scope(t, block_scope)
-
-    elif ast_type == AstType.IF_STATEMENT:
-        ast.a = _visit_condition(p, t, s, ast.a)
-        ast.b = _visit_nested(p, t, s, ast.b)
-        if ast.c is not None:
-            ast.c = _visit_nested(p, t, s, ast.c)
-
-    elif ast_type == AstType.WHILE_STATEMENT:
-        ast.a = _visit_condition(p, t, s, ast.a)
-        ast.b = _visit_loop_body(p, t, s, ast.b)
-
-    elif ast_type == AstType.DO_WHILE_STATEMENT:
-        ast.a = _visit_loop_body(p, t, s, ast.a)
-        ast.b = _visit_condition(p, t, s, ast.b)
-
-    elif ast_type == AstType.FOR_STATEMENT:
-        for_scope = Scope(ScopeType.BLOCK, s)  # holds the loop variables
-
-        if ast.a is not None and ast.a.ast_type in _VARIABLE_DECLARATIONS:
-            ast.a = _transform_local_declaration(p, t, for_scope, ast.a)
-        else:
-            ast.a = _visit_for_clause(p, t, for_scope, ast.a)
-
-        t.branch_depth += 1  # the condition and the step repeat or may not run
-        ast.b = _visit_for_clause(p, t, for_scope, ast.b)
-        if ast.b is not None:
-            _require(p, ast.b, _is_scalar(ast.b.data_type))
-
-        ast.c = _visit_for_clause(p, t, for_scope, ast.c)
-        t.branch_depth -= 1
-        ast.d = _visit_loop_body(p, t, for_scope, ast.d)
-        _close_scope(t, for_scope)
-
-    elif ast_type == AstType.SWITCH_STATEMENT:
-        _visit_switch(p, t, s, ast)
-
-    elif ast_type == AstType.BREAK_STATEMENT:
-        if t.loop_depth == 0 and t.switch_depth == 0:
-            _type_error(p, ast, "'break' needs a loop or a switch")
-
-    elif ast_type == AstType.CONTINUE_STATEMENT:
-        if t.loop_depth == 0:
-            _type_error(p, ast, "'continue' needs a loop")
-
-    elif ast_type != AstType.EMPTY_STATEMENT:
+    visitor = _STATEMENT_VISITORS.get(ast.ast_type)
+    if visitor is None:
         _type_error(p, ast, "unsupported statement")
-
-    return ast
+    return visitor(p, t, s, ast)
 
 
 Transformer.statement_visitor = _visit_statement
+
+
+# --- Control flow ------------------------------------------------------------
 
 
 def _has_break(ast: Ast) -> bool:
@@ -2423,12 +2830,18 @@ def _always_returns(ast: Ast) -> bool:
     if ast.ast_type == AstType.BLOCK_STATEMENT:
         return any(_always_returns(node) for node in _iter_nodes(ast.a))
     if ast.ast_type == AstType.IF_STATEMENT:
-        return (
-            ast.c is not None and _always_returns(ast.b) and _always_returns(ast.c)
-        )
+        return ast.c is not None and _always_returns(ast.b) and _always_returns(ast.c)
     if ast.ast_type == AstType.SWITCH_STATEMENT:
         return _switch_always_returns(ast)
     return False
+
+
+# endregion
+
+
+# ---------------------------------------------------------------------------
+# region Function declarations
+# ---------------------------------------------------------------------------
 
 
 def _transform_body(
@@ -2452,9 +2865,7 @@ def _transform_body(
         param_types = function_type.param_types
 
     for param, param_type in zip(params, param_types):
-        _declare_local(
-            p, scope, param.a, param_type.type_tag, False, is_parameter=True
-        )
+        _declare_local(p, scope, param.a, param_type.type_tag, False, is_parameter=True)
 
     t.return_type = function_type.return_type
     t.loop_depth = t.switch_depth = 0
@@ -2467,11 +2878,6 @@ def _transform_body(
     if not isinstance(function_type.return_type, Void):
         if not any(_always_returns(item) for item in _iter_nodes(node.d)):
             _type_error(p, node.a, f"'{node.a.value}' does not return on every path")
-
-
-# ---------------------------------------------------------------------------
-# Function declarations
-# ---------------------------------------------------------------------------
 
 
 def _forward_function_declaration(
@@ -2494,14 +2900,8 @@ def _forward_function_declaration(
     function_type = FunctionType(_get_return_type(p, t, s, ast.c), params)
     function_type.method_name = None  # not a method: there is no `self`
 
-    s.add_variable(
-        Variable(
-            file_name=_get_module_name(p),
-            name=name,
-            type_tag=function_type,
-            is_const=True,
-            position=ast.position,
-        )
+    _declare_constant(
+        s, name, function_type, ast.position, file_name=_get_module_name(p)
     )
 
 
@@ -2532,8 +2932,11 @@ def _transform_function_declaration(
     )
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Struct declarations
+# region Struct and union declarations
 # ---------------------------------------------------------------------------
 
 
@@ -2549,30 +2952,20 @@ def _resolve_method_type(
     generic_parameters = []
     for parameter in _iter_nodes(node.generic_parameters):
         generic_parameters.append(parameter.value)
-        method_scope.add_variable(
-            Variable(
-                file_name=_get_module_name(p),
-                name=parameter.value,
-                type_tag=TypeDef(
-                    parameter.value, GenericParameterType(parameter.value)
-                ),
-                is_const=True,
-                position=parameter.position,
-            )
+        _declare_type_name(
+            method_scope,
+            parameter.value,
+            GenericParameterType(parameter.value),
+            parameter.position,
+            file_name=_get_module_name(p),
         )
 
     params = [FunctionType.FunctionParam("self", PointerType(struct_type))]
-    params.extend(
-        FunctionType.FunctionParam(
-            param.a.value, _get_datatype(p, t, method_scope, param.b, module)
-        )
-        for param in _iter_nodes(node.b)
+    declared_params, return_type = _resolve_signature(
+        p, t, method_scope, node.b, node.c, module
     )
-    return_type = (
-        Void()
-        if node.c.ast_type == AstType.VOID
-        else _get_datatype(p, t, method_scope, node.c, module)
-    )
+    params.extend(declared_params)
+
     method_type = FunctionType(return_type, params)
     method_type.method_name = node.a.value  # used by member access
     method_type.generic_parameters = generic_parameters
@@ -2603,23 +2996,15 @@ def _forward_struct_declaration(
         _check_type_name(p, ast.a)
     struct_name = ast.a.value
     if s.exists(struct_name, recurse=False):
-        raise_compile_error(
-            p.source_file,
-            f"struct '{struct_name}' already exists in scope",
-            ast.a.position,
-        )
+        _type_error(p, ast.a, f"struct '{struct_name}' already exists in scope")
 
     struct_scope = Scope(ScopeType.STRUCT, s)
-    module_name = existing_type.module_name if existing_type is not None else _get_module_name(p)
+    module_name = (
+        existing_type.module_name if existing_type is not None else _get_module_name(p)
+    )
     for parameter, type_tag in (generic_types or {}).items():
-        struct_scope.add_variable(
-            Variable(
-                file_name=module_name,
-                name=parameter,
-                type_tag=TypeDef(parameter, type_tag),
-                is_const=True,
-                position=ast.position,
-            )
+        _declare_type_name(
+            struct_scope, parameter, type_tag, ast.position, file_name=module_name
         )
 
     fields = [] if existing_type is None else existing_type.fields
@@ -2627,15 +3012,9 @@ def _forward_struct_declaration(
     struct_type = existing_type or StructType(
         module_name, struct_name, fields, is_public=ast.is_public
     )
-    s.add_variable(
-        Variable(
-            file_name=module_name,
-            name=struct_name,
-            type_tag=TypeDef(struct_name, struct_type),
-            is_const=True,
-            position=ast.position,
-        )
-    )
+
+    # Registered before its fields are resolved, so it may refer to itself.
+    _declare_type_name(s, struct_name, struct_type, ast.position, file_name=module_name)
 
     for member in _iter_nodes(ast.b):
         if member.ast_type == AstType.FN_DECLARATION:
@@ -2649,64 +3028,10 @@ def _forward_struct_declaration(
             fields.append(method_type)
         else:
             _check_member_name(p, member.a)
-            field_type = _get_datatype(
-                p, t, struct_scope, member.b, module_context
-            )
+            field_type = _get_datatype(p, t, struct_scope, member.b, module_context)
             fields.append(
                 StructType.StructField(member.a.value, field_type, member.is_public)
             )
-
-
-def _register_module_include_prototypes(
-    p: Parser, t: Transformer, s: Scope, module: Module | None
-) -> None:
-    if module is None or module.path in t.registered_module_includes:
-        return
-
-    for include in module.include_declarations:
-        for prototype in _iter_nodes(include.b):
-            name = prototype.a.value
-            _check_user_name(p, name, prototype.a.position)
-            _check_snake_case(p, name, prototype.a, "C function")
-            parameters = [
-                FunctionType.FunctionParam(
-                    parameter.a.value,
-                    _get_datatype(p, t, s, parameter.b, module),
-                )
-                for parameter in _iter_nodes(prototype.b)
-            ]
-            function_type = FunctionType(
-                (
-                    Void()
-                    if prototype.c.ast_type == AstType.VOID
-                    else _get_datatype(p, t, s, prototype.c, module)
-                ),
-                parameters,
-                variadic=prototype.variadic,
-            )
-            function_type.method_name = None
-
-            existing = s.variables.get(name)
-            if existing is not None:
-                if (
-                    not isinstance(existing.type_tag, FunctionType)
-                    or existing.type_tag.variadic != function_type.variadic
-                    or not same_type(existing.type_tag, function_type)
-                ):
-                    _type_error(p, prototype.a, f"'{name}' already exists in scope")
-                continue
-
-            s.add_variable(
-                Variable(
-                    file_name="",
-                    name=name,
-                    type_tag=function_type,
-                    is_const=True,
-                    position=prototype.position,
-                )
-            )
-
-    t.registered_module_includes.add(module.path)
 
 
 def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
@@ -2714,21 +3039,12 @@ def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) ->
     _check_type_name(p, ast.a)
     union_name = ast.a.value
     if s.exists(union_name, recurse=False):
-        raise_compile_error(
-            p.source_file,
-            f"union '{union_name}' already exists in scope",
-            ast.a.position,
-        )
+        _type_error(p, ast.a, f"union '{union_name}' already exists in scope")
 
     union_scope = Scope(ScopeType.UNION, s)
     module_name = _get_module_name(p)
     fields = []
-    union_type = UnionType(
-        module_name,
-        union_name,
-        fields,
-        is_public=ast.is_public,
-    )
+    union_type = UnionType(module_name, union_name, fields, is_public=ast.is_public)
 
     for member in _iter_nodes(ast.b):
         _check_member_name(p, member.a)
@@ -2737,15 +3053,7 @@ def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) ->
             UnionType.UnionField(member.a.value, field_type, member.is_public)
         )
 
-    s.add_variable(
-        Variable(
-            file_name=module_name,
-            name=union_name,
-            type_tag=TypeDef(union_name, union_type),
-            is_const=True,
-            position=ast.position,
-        )
-    )
+    _declare_type_name(s, union_name, union_type, ast.position, file_name=module_name)
 
 
 def _transform_method(
@@ -2797,24 +3105,22 @@ def _transform_method(
     )
 
 
-def _transform_struct_declaration(
-    p: Parser, t: Transformer, s: Scope, ast: Ast
-) -> Ast:
+def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     struct_name = ast.a.value
     struct_type = s.retrieve(struct_name).type_tag.type_tag
     instance = t.generated_structs_by_name.get(struct_name)
+
+    # The methods of a generic instance see its type arguments by name.
     method_scope = s
     if instance is not None:
         method_scope = Scope(ScopeType.STRUCT, s)
         for parameter, type_tag in instance.type_parameters.items():
-            method_scope.add_variable(
-                Variable(
-                    file_name=struct_type.module_name,
-                    name=parameter,
-                    type_tag=TypeDef(parameter, type_tag),
-                    is_const=True,
-                    position=ast.position,
-                )
+            _declare_type_name(
+                method_scope,
+                parameter,
+                type_tag,
+                ast.position,
+                file_name=struct_type.module_name,
             )
 
     # Add the helpers. A user-defined `free` method replaces the generated one.
@@ -2834,7 +3140,7 @@ def _transform_struct_declaration(
     for member, info in zip(_iter_nodes(ast.b), struct_type.fields):
         if member.ast_type == AstType.FN_DECLARATION:
             if member.generic_parameters is not None:
-                continue
+                continue  # generated when it is called
             for param, param_type in zip(_iter_nodes(member.b), info.param_types[1:]):
                 param.c = _visit_value(p, t, s, param_type.type_tag, param.c)
             _transform_body(
@@ -2851,9 +3157,7 @@ def _transform_struct_declaration(
     if instance is not None:
         for member in members:
             if member.ast_type == AstType.FN_DECLARATION:
-                member.generic_function_guard = (
-                    f"GENERIC_FN_{member.a.value.upper()}"
-                )
+                member.generic_function_guard = f"GENERIC_FN_{member.a.value.upper()}"
 
     declaration = ast_struct_declaration(
         position=ast.position,
@@ -2897,8 +3201,11 @@ def _transform_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) 
     )
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Struct and union helpers
+# region Generated helpers
 # ---------------------------------------------------------------------------
 
 
@@ -2948,7 +3255,6 @@ def _create_struct_and_union_helper_function(
                 for field in struct_or_union_type.fields
                 if not isinstance(field, FunctionType)
             )
-        return_type = _type_node(position, type_name, result_type)
 
         helper = ast_function_declaration(
             position=position,
@@ -2958,7 +3264,7 @@ def _create_struct_and_union_helper_function(
                 value=f"{type_name}__{kind}",
             ),
             params=_link_nodes(params),
-            return_type=return_type,
+            return_type=_type_node(position, type_name, result_type),
             body=None,
         )
         helper.helper = kind
@@ -2968,9 +3274,7 @@ def _create_struct_and_union_helper_function(
     return helpers
 
 
-def _create_free_method(
-    struct_or_union_type: StructType | UnionType, position
-) -> Ast:
+def _create_free_method(struct_or_union_type: StructType | UnionType, position) -> Ast:
     """Declare the default `free` method. cgen writes its body."""
     type_name = struct_or_union_type.C()
 
@@ -2995,8 +3299,70 @@ def _create_free_method(
     return method
 
 
+def _generated_value_type_declaration(
+    type_tag: StructType, position: Position, guard: str
+) -> Ast:
+    """Declare `Error` or a result type, which no source file declares."""
+    is_error = isinstance(type_tag, ErrorType)
+
+    fields = []
+    for field in type_tag.fields:
+        if isinstance(field, FunctionType):
+            continue
+        name = ast_terminal(AstType.IDN, position, field.name)
+        field_type = ast_terminal(AstType.IDN, position, field.type_tag.name)
+        declaration = ast_variable_initializer(position, name, field_type, None)
+        declaration.b.data_type = field.type_tag
+
+        if is_error and field.name == "file":
+            declaration.c_type_override = "const char*"
+        elif is_error and field.name in ("line", "column"):
+            declaration.c_type_override = "int"
+        else:
+            declaration.c_type_override = None
+        fields.append(declaration)
+
+    if is_error:
+        helpers = _create_struct_and_union_helper_function(type_tag, position)
+        helpers.append(_create_free_method(type_tag, position))
+        for helper in helpers:
+            helper.generic_function_guard = f"{guard}_{helper.a.value.upper()}"
+        fields.extend(helpers)
+    elif isinstance(type_tag, ResultType):
+        helper = _create_struct_and_union_helper_function(type_tag, position)[0]
+        helper.has_dynamic = False
+        helper.generic_function_guard = f"{guard}_{helper.a.value.upper()}"
+        fields.append(helper)
+
+    declaration = ast_struct_declaration(
+        position,
+        ast_terminal(AstType.IDN, position, type_tag.C()),
+        _link_nodes(fields),
+    )
+    declaration.generic_type_guard = guard
+    declaration.has_dynamic = is_error
+    return declaration
+
+
+def _generated_value_types(t: Transformer, position: Position) -> list[Ast]:
+    """Declare `Error`, then the result types that wrap it."""
+    declarations = [
+        _generated_value_type_declaration(t.error_type, position, "CROW_ERROR_TYPE")
+    ]
+    declarations.extend(
+        _generated_value_type_declaration(
+            result_type, position, f"RESULT_TYPE_{result_type.C().upper()}"
+        )
+        for result_type in t.result_types.values()
+    )
+    return declarations
+
+
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Variable declarations
+# region Variable declarations
 # ---------------------------------------------------------------------------
 
 
@@ -3013,18 +3379,10 @@ def _transform_variable_declaration(
         _check_snake_case(p, name, initializer.a, "variable")
 
         if s.exists(name, recurse=False):
-            raise_compile_error(
-                p.source_file,
-                f"'{name}' already exists in scope",
-                initializer.a.position,
-            )
+            _type_error(p, initializer.a, f"'{name}' already exists in scope")
 
         if is_const and initializer.c is None:
-            raise_compile_error(
-                p.source_file,
-                f"constant '{name}' needs a value",
-                initializer.a.position,
-            )
+            _type_error(p, initializer.a, f"constant '{name}' needs a value")
 
         data_type = _get_datatype(p, t, s, initializer.b)
         initializer.b.data_type = data_type
@@ -3051,24 +3409,12 @@ def _transform_variable_declaration(
     return ast
 
 
-# ---------------------------------------------------------------------------
-# Top-level statements
-# ---------------------------------------------------------------------------
+# endregion
 
-# cgen runs these inside `<module>_initializer()`.
-_TOP_LEVEL_STATEMENTS = (
-    AstType.EXPRESSION_STATEMENT,
-    AstType.EMPTY_STATEMENT,
-    AstType.BLOCK_STATEMENT,
-    AstType.IF_STATEMENT,
-    AstType.SWITCH_STATEMENT,
-    AstType.FOR_STATEMENT,
-    AstType.WHILE_STATEMENT,
-    AstType.DO_WHILE_STATEMENT,
-    AstType.CONTINUE_STATEMENT,
-    AstType.BREAK_STATEMENT,
-    AstType.RETURN_STATEMENT,
-)
+
+# ---------------------------------------------------------------------------
+# region Top-level statements and the entry point
+# ---------------------------------------------------------------------------
 
 
 def _transform_top_level_statement(
@@ -3099,11 +3445,6 @@ def _check_reserved_global_names(p: Parser, declarations: list[Ast]) -> None:
                 _type_error(p, name, "'initializer' is reserved by the compiler")
 
 
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
-
-
 def _check_main_function(
     p: Parser, s: Scope, program: Ast, declarations: list[Ast]
 ) -> None:
@@ -3127,34 +3468,20 @@ def _check_main_function(
         _type_error(p, node.a, "'main' must return 'i32' or 'void'")
 
 
+# endregion
+
+
 # ---------------------------------------------------------------------------
-# Modifiers and imports
+# region Includes and imports
 # ---------------------------------------------------------------------------
-
-
-def _unwrap_public(head: Ast | None) -> list[Ast]:
-    """Replace each `pub` wrapper with its declaration, marked `is_public`.
-
-    Visibility has no effect on the C output until imports are supported.
-    """
-    nodes = []
-    for node in list(_iter_nodes(head)):
-        is_public = node.is_public or node.ast_type == AstType.PUBLIC_MODIFIER
-        if is_public:
-            node = node.a
-        node.is_public = is_public
-        nodes.append(node)
-    return nodes
 
 
 def _resolve_include_header(source_path: str, header: str) -> str:
+    """Return the header as a quoted path, resolved against the source file."""
     if header.startswith("<") and header.endswith(">"):
         return header
 
-    if header.startswith('"') and header.endswith('"'):
-        path = header[1:-1]
-    else:
-        path = header
+    path = header[1:-1] if header.startswith('"') and header.endswith('"') else header
 
     if not os.path.isabs(path):
         resolved_path = os.path.realpath(
@@ -3167,12 +3494,57 @@ def _resolve_include_header(source_path: str, header: str) -> str:
     return f'"{path}"'
 
 
+def _prototype_type(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    prototype: Ast,
+    module: Module | None = None,
+) -> FunctionType:
+    """Build the type of a C function that an `include` declares."""
+    params, return_type = _resolve_signature(p, t, s, prototype.b, prototype.c, module)
+    function_type = FunctionType(return_type, params, variadic=prototype.variadic)
+    function_type.method_name = None
+    return function_type
+
+
+def _register_module_include_prototypes(
+    p: Parser, t: Transformer, s: Scope, module: Module | None
+) -> None:
+    """Make the C functions that an imported module includes visible once."""
+    if module is None or module.path in t.registered_module_includes:
+        return
+
+    for include in module.include_declarations:
+        for prototype in _iter_nodes(include.b):
+            name = prototype.a.value
+            _check_user_name(p, name, prototype.a.position)
+            _check_snake_case(p, name, prototype.a, "C function")
+            function_type = _prototype_type(p, t, s, prototype, module)
+
+            existing = s.variables.get(name)
+            if existing is not None:
+                # Two modules may declare the same C function, if they agree.
+                if (
+                    not isinstance(existing.type_tag, FunctionType)
+                    or existing.type_tag.variadic != function_type.variadic
+                    or not same_type(existing.type_tag, function_type)
+                ):
+                    _type_error(p, prototype.a, f"'{name}' already exists in scope")
+                continue
+
+            _declare_constant(s, name, function_type, prototype.position)
+
+    t.registered_module_includes.add(module.path)
+
+
 def _process_includes(
     p: Parser,
     t: Transformer,
     scope: Scope,
     declarations: list[Ast],
 ) -> list[Ast]:
+    """Collect the headers and register the C functions. Return the other nodes."""
     remaining = []
 
     for node in declarations:
@@ -3185,40 +3557,22 @@ def _process_includes(
         if header not in t.include_headers:
             t.include_headers.append(header)
 
-        for proto in _iter_nodes(node.b):
-            name = proto.a.value
-            _check_user_name(p, name, proto.a.position)
-            _check_snake_case(p, name, proto.a, "C function")
+        for prototype in _iter_nodes(node.b):
+            name = prototype.a.value
+            _check_user_name(p, name, prototype.a.position)
+            _check_snake_case(p, name, prototype.a, "C function")
             if scope.exists(name, recurse=False):
-                _type_error(p, proto.a, f"'{name}' already exists in scope")
+                _type_error(p, prototype.a, f"'{name}' already exists in scope")
 
-            params = [
-                FunctionType.FunctionParam(
-                    param.a.value, _get_datatype(p, t, scope, param.b)
-                )
-                for param in _iter_nodes(proto.b)
-            ]
-            return_type = _get_return_type(p, t, scope, proto.c)
-            function_type = FunctionType(
-                return_type,
-                params,
-                variadic=proto.variadic,
-            )
-            function_type.method_name = None
-            scope.add_variable(
-                Variable(
-                    file_name="",
-                    name=name,
-                    type_tag=function_type,
-                    is_const=True,
-                    position=proto.position,
-                )
+            _declare_constant(
+                scope, name, _prototype_type(p, t, scope, prototype), prototype.position
             )
 
     return remaining
 
 
 def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list[Ast]:
+    """Load the imported modules under their aliases. Return the other nodes."""
     graph = ModuleGraph(p.source_file)
     graph.load()
     remaining = []
@@ -3246,64 +3600,18 @@ def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list
     return remaining
 
 
-def _generated_value_type_declaration(
-    type_tag: StructType, position: Position, guard: str
-) -> Ast:
-    fields = []
-    for field in type_tag.fields:
-        if isinstance(field, FunctionType):
-            continue
-        name = ast_terminal(AstType.IDN, position, field.name)
-        field_type = ast_terminal(AstType.IDN, position, field.type_tag.name)
-        declaration = ast_variable_initializer(
-            position, name, field_type, None
-        )
-        declaration.b.data_type = field.type_tag
-        declaration.c_type_override = (
-            "const char*" if isinstance(type_tag, ErrorType) and field.name == "file"
-            else "int" if isinstance(type_tag, ErrorType) and field.name in ("line", "column")
-            else None
-        )
-        fields.append(declaration)
-
-    declaration_fields = list(fields)
-    if isinstance(type_tag, ErrorType):
-        helpers = _create_struct_and_union_helper_function(type_tag, position)
-        helpers.append(_create_free_method(type_tag, position))
-        for helper in helpers:
-            helper.generic_function_guard = f"{guard}_{helper.a.value.upper()}"
-        declaration_fields.extend(helpers)
-    elif isinstance(type_tag, ResultType):
-        helper = _create_struct_and_union_helper_function(type_tag, position)[0]
-        helper.has_dynamic = False
-        helper.generic_function_guard = f"{guard}_{helper.a.value.upper()}"
-        declaration_fields.append(helper)
-
-    declaration = ast_struct_declaration(
-        position,
-        ast_terminal(AstType.IDN, position, type_tag.C()),
-        _link_nodes(declaration_fields),
-    )
-    declaration.generic_type_guard = guard
-    declaration.has_dynamic = isinstance(type_tag, ErrorType)
-    return declaration
+# endregion
 
 
 # ---------------------------------------------------------------------------
-# Program and dispatch
+# region Program
 # ---------------------------------------------------------------------------
 
 
-def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
-    # The module name is part of every generated name.
-    module_name = _get_module_name(p)
-    _check_user_name(p, module_name, ast.position)
-    if module_name == "Array":
-        _type_error(p, ast, "'Array' is reserved and cannot be a module name")
-
-    scope = Scope(ScopeType.GLOBAL)
-    t.global_scope = scope
-
+def _prepare_declarations(
+    p: Parser, t: Transformer, scope: Scope, ast: Ast
+) -> list[Ast]:
+    """Remove `pub`, resolve includes and imports, and return the declarations."""
     # Remove the `pub` wrappers first, so later passes only see declarations.
     declarations = _unwrap_public(ast.a)
     ast.a = _link_nodes(declarations)
@@ -3319,9 +3627,13 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     declarations = _process_imports(p, t, declarations)
     ast.a = _link_nodes(declarations)
     ast.include_headers = list(t.include_headers)
+    return declarations
 
-    _check_reserved_global_names(p, declarations)
 
+def _register_declarations(
+    p: Parser, t: Transformer, scope: Scope, declarations: list[Ast]
+) -> None:
+    """Register generic templates, then types, then function signatures."""
     for node in declarations:
         if node.ast_type == AstType.STRUCT_DECLARATION and node.c is not None:
             t.generic_structs[node.a.value] = GenericStructTemplate(
@@ -3340,10 +3652,11 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
         if node.ast_type == AstType.FN_DECLARATION:
             _forward_function_declaration(p, t, scope, node)
 
-    if t.require_main:
-        _check_main_function(p, scope, ast, declarations)
 
-    # Pass 2: transform, keeping the returned nodes.
+def _transform_declarations(
+    p: Parser, t: Transformer, scope: Scope, declarations: list[Ast]
+) -> list[Ast]:
+    """Pass 2: transform in source order. A generic template has no code of its own."""
     transformed = []
     for node in declarations:
         if node.ast_type == AstType.STRUCT_DECLARATION and node.c is not None:
@@ -3351,52 +3664,67 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
         result = Transformer.visitor(p, t, scope, node)
         result.is_public = node.is_public  # some results are new nodes
         transformed.append(result)
+    return transformed
 
-    generated_index = 0
-    while generated_index < len(t.generated_structs):
-        instance = t.generated_structs[generated_index]
-        generated_index += 1
-        previous_imports = t.imports
-        previous_module = t.active_generic_module
-        t.imports = instance.imports
-        t.active_generic_module = instance.module
-        try:
+
+def _transform_generated_structs(t: Transformer, scope: Scope) -> list[Ast]:
+    """Transform the generic instances. Doing so may create more of them."""
+    transformed = []
+    index = 0
+    while index < len(t.generated_structs):
+        instance = t.generated_structs[index]
+        index += 1
+        with _module_context(t, instance.imports, instance.module):
             transformed.append(
                 _transform_struct_declaration(
                     instance.parser, t, scope, instance.declaration
                 )
             )
-        finally:
-            t.imports = previous_imports
-            t.active_generic_module = previous_module
+    return transformed
 
+
+def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
+    # The module name is part of every generated name.
+    module_name = _get_module_name(p)
+    _check_user_name(p, module_name, ast.position)
+    if module_name == "Array":
+        _type_error(p, ast, "'Array' is reserved and cannot be a module name")
+
+    scope = Scope(ScopeType.GLOBAL)
+    t.global_scope = scope
+
+    declarations = _prepare_declarations(p, t, scope, ast)
+    _check_reserved_global_names(p, declarations)
+    _register_declarations(p, t, scope, declarations)
+
+    if t.require_main:
+        _check_main_function(p, scope, ast, declarations)
+
+    transformed = _transform_declarations(p, t, scope, declarations)
+    transformed.extend(_transform_generated_structs(t, scope))
     if t.error_type_used:
-        transformed.append(
-            _generated_value_type_declaration(
-                t.error_type, ast.position, "CROW_ERROR_TYPE"
-            )
-        )
-        transformed.extend(
-            _generated_value_type_declaration(
-                result_type,
-                ast.position,
-                f"RESULT_TYPE_{result_type.C().upper()}",
-            )
-            for result_type in t.result_types.values()
-        )
-
+        transformed.extend(_generated_value_types(t, ast.position))
     transformed.extend(t.generated_method_functions)
+
     ast.a = _link_nodes(transformed)
     ast.array_types = list(t.array_types.values())  # cgen defines them
     ast.panic_used = t.panic_used
 
-    # An allocation that no variable ever held has a count of 0 from the start.
-    for allocation in t.allocations:
-        if not allocation.ever_held:
-            _warn_freeable(t, allocation, "no variable ever refers to it")
+    _report_unreferenced_allocations(t)
     _flush_warnings(p, t)
 
     return ast
+
+
+_DECLARATION_VISITORS: dict[
+    AstType, Callable[[Parser, Transformer, Scope, Ast], Ast]
+] = {
+    AstType.STRUCT_DECLARATION: _transform_struct_declaration,
+    AstType.UNION_DECLARATION: _transform_union_declaration,
+    AstType.FN_DECLARATION: _transform_function_declaration,
+    **dict.fromkeys(_VARIABLE_DECLARATIONS, _transform_variable_declaration),
+    **dict.fromkeys(_TOP_LEVEL_STATEMENTS, _transform_top_level_statement),
+}
 
 
 def _visit(p: Parser, t: Transformer, s: Scope | None, ast: Ast) -> Ast:
@@ -3405,21 +3733,13 @@ def _visit(p: Parser, t: Transformer, s: Scope | None, ast: Ast) -> Ast:
     if ast_type == AstType.PROGRAM:
         # The program creates its own global scope.
         return _transform_program(p, t, ast)
-
-    if ast_type == AstType.STRUCT_DECLARATION:
-        return _transform_struct_declaration(p, t, s, ast)
-    if ast_type == AstType.UNION_DECLARATION:
-        return _transform_union_declaration(p, t, s, ast)
-    if ast_type == AstType.FN_DECLARATION:
-        return _transform_function_declaration(p, t, s, ast)
-    if ast_type in _VARIABLE_DECLARATIONS:
-        return _transform_variable_declaration(p, t, s, ast)
-    if ast_type in _TOP_LEVEL_STATEMENTS:
-        return _transform_top_level_statement(p, t, s, ast)
     if ast_type == AstType.IMPORT_DECLARATION:
         return ast
 
-    raise_compile_error(p.source_file, "unsupported AST type", ast.position)
+    visitor = _DECLARATION_VISITORS.get(ast_type)
+    if visitor is None:
+        _type_error(p, ast, "unsupported AST type")
+    return visitor(p, t, s, ast)
 
 
 Transformer.visitor = _visit
@@ -3433,3 +3753,6 @@ def transform_ast(p: Parser, ast: Ast, require_main: bool = True) -> Ast:
     transformer = Transformer()
     transformer.require_main = require_main
     return Transformer.visitor(p, transformer, None, ast)
+
+
+# endregion
