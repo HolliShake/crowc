@@ -1390,13 +1390,18 @@ def _public_function_names(program: Ast) -> list[str]:
     ]
 
 
-def _apply_alias(program: Ast, alias: str, public_names: list[str]) -> None:
+def _apply_alias(
+    program: Ast,
+    module_name: str,
+    alias: str,
+    public_names: list[str],
+) -> None:
     """Rename the exported functions of a transformed module to use `alias`."""
     for node in _iter_nodes(program.a):
         if node.ast_type != AstType.FN_DECLARATION:
             continue
         for export_name in public_names:
-            if node.a.value.endswith(f"_{export_name}"):
+            if node.a.value == f"{module_name}_{export_name}":
                 node.a.value = f"{alias}_{export_name}"
                 break
 
@@ -1410,7 +1415,7 @@ def _generate_dependency(module) -> tuple[str, str | None]:
 
     transformed = transform_ast(module.parser, module.ast, require_main=False)
     if alias is not None:
-        _apply_alias(transformed, alias, public_names)
+        _apply_alias(transformed, module.module_name, alias, public_names)
 
     prefix = module.module_name if alias is None else alias
     init_name = f"{prefix}_initializer"

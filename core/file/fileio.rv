@@ -8,52 +8,61 @@ fn read_file(path: str): str {
         return null;
     }
 
-    let capacity: usize = 4096;
-    let buffer: *char = c.memory_alloc(capacity);
+    let chunk: usize = 4096;
+    let buffer: *char = c.memory_alloc(chunk);
     if (buffer == null) {
         c.file_close(stream);
         return null;
     }
 
-    let length: usize = 0;
-    while (true) {
-        let remaining: usize = capacity - length - 1;
-        let bytes_read: usize = c.file_read(buffer + length, 1, remaining, stream);
-        length += bytes_read;
+    // pass 1: measure the file, reusing one scratch buffer
+    let first: usize = c.file_read(buffer, 1, chunk, stream);
+    let size: usize = first;
+    let count: usize = first;
 
-        if (bytes_read < remaining) {
-            if (c.file_has_error(stream) != 0) {
-                c.memory_free(buffer);
-                c.file_close(stream);
-                return null;
-            }
-            if (c.file_is_eof(stream) != 0) {
-                break;
-            }
-        }
-
-        if (length + 1 >= capacity) {
-            let new_capacity: usize = capacity * 2;
-            if (new_capacity <= capacity) {
-                c.memory_free(buffer);
-                c.file_close(stream);
-                return null;
-            }
-
-            let resized: *void = c.memory_realloc(buffer, new_capacity);
-            if (resized == null) {
-                c.memory_free(buffer);
-                c.file_close(stream);
-                return null;
-            }
-
-            buffer = resized;
-            capacity = new_capacity;
-        }
+    while (count == chunk) {
+        count = c.file_read(buffer, 1, chunk, stream);
+        size += count;
     }
 
-    buffer[length] = '\0';
+    if (c.file_has_error(stream) != 0) {
+        c.memory_free(buffer);
+        c.file_close(stream);
+        return null;
+    }
+
+    // small file: it's already in the buffer, so just shrink to fit
+    if (first < chunk) {
+        c.file_close(stream);
+        let exact: *void = c.memory_realloc(buffer, size + 1);
+        if (exact == null) {
+            c.memory_free(buffer);
+            return null;
+        }
+        buffer = exact;
+        buffer[size] = '\0';
+        return buffer;
+    }
+
+    // large file: drop the scratch buffer, then allocate the exact size
+    c.memory_free(buffer);
+    buffer = c.memory_alloc(size + 1);
+    if (buffer == null) {
+        c.file_close(stream);
+        return null;
+    }
+
+    // pass 2: read it all in one call
+    c.file_rewind(stream);
+    let bytes_read: usize = c.file_read(buffer, 1, size, stream);
     c.file_close(stream);
+
+    if (bytes_read != size) {
+        c.memory_free(buffer);
+        return null;
+    }
+
+    buffer[size] = '\0';
     return buffer;
 }
 
@@ -83,6 +92,6 @@ pub struct File {
 pub fn file(path: str): File {
     return File {
         file_path = path,
-        
+
     };
 }

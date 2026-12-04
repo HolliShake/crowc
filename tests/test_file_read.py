@@ -18,13 +18,12 @@ class FileReadTests(unittest.TestCase):
             data_path.write_text(contents)
             path_literal = json.dumps(str(data_path))
             expected_literal = json.dumps(contents)
-            fileio_source = (ROOT / "core" / "file" / "fileio.rv").read_text()
             source_path.write_text(
-                fileio_source
-                + f"""
+                f"""import "core:c" as c;
+import "core:file/fileio" as files;
 
 fn main(): i32 {{
-    let item: File = file({path_literal});
+    let item: files.File = files.file({path_literal});
     item.read();
     if (item.file_data == null) {{
         return 1;
