@@ -17,6 +17,7 @@ python3 main.py --help
 python3 main.py -f file.rv -s path/to/helper.c
 python3 main.py -f file.rv -s 'path/to/*.c'
 python3 main.py -f file.rv -s 'path/to/**/*.c'
+python3 main.py --lsp-serve
 ```
 
 - `-f`, `--file`: source file to compile or transpile.
@@ -27,21 +28,25 @@ python3 main.py -f file.rv -s 'path/to/**/*.c'
 - `-s`, `--source`: add a C source file or glob pattern. Repeatable.
 - `-L PATH`: add a library search path. Repeatable.
 - `-l NAME`: link against a library. Repeatable.
+- `--lsp-serve`: run the CROWC language server over standard input/output.
 
 With `--file` only, the executable is named after the source stem. The default
 transpile output is `out.c`.
 
 ## Language server
 
-Start the CROWC language server with:
+Start the CROWC language server with either command:
 
 ```text
+python3 main.py --lsp-serve
 python3 -m compiler.lsp
 ```
 
-It communicates over standard input/output using LSP framing and publishes
-parser diagnostics for open `.rv` documents. The server supports full-document
-open, change, and close notifications.
+Configure your editor's language-server client to launch one of these commands
+using standard input/output (stdio). Run it from the repository root, or set
+the working directory to the repository root. The server publishes compiler
+parser diagnostics for open `.rv` documents and supports full-document open,
+change, and close notifications.
 
 ## Supported syntax
 

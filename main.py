@@ -134,21 +134,42 @@ def create_argument_parser() -> argparse.ArgumentParser:
         default=[],
         help="add a C source file or glob pattern",
     )
+    parser.add_argument(
+        "--lsp-serve",
+        action="store_true",
+        help="run the CROWC language server over standard input/output",
+    )
     return parser
 
 
 def main() -> int:
-    args = create_argument_parser().parse_args()
+    argument_parser = create_argument_parser()
+    args = argument_parser.parse_args()
+
+    if args.lsp_serve:
+        if (
+            args.file
+            or args.transpile
+            or args.run
+            or args.out
+            or args.library_paths
+            or args.libraries
+            or args.c_sources
+        ):
+            argument_parser.error("--lsp-serve cannot be used with compilation options")
+        from compiler.lsp import main as lsp_main
+
+        return lsp_main()
 
     if args.transpile and not args.file:
-        create_argument_parser().error("--transpile requires --file")
+        argument_parser.error("--transpile requires --file")
     if args.run and not args.file:
-        create_argument_parser().error("--run requires --file")
+        argument_parser.error("--run requires --file")
     if args.transpile and args.run:
-        create_argument_parser().error("--run cannot be used with --transpile")
+        argument_parser.error("--run cannot be used with --transpile")
 
     if not args.file:
-        create_argument_parser().print_help()
+        argument_parser.print_help()
         return 0
 
     file_path = os.path.abspath(args.file)
