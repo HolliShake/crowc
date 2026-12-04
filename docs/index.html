@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11131a">
+  <meta name="description" content="The detailed CROWC language guide: syntax, types, control flow, modules, errors, and C interoperability.">
+  <title>CROWC — Language guide</title>
+  <link rel="icon" href="../assets/crow.ico" sizes="any">
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #11131a;
+      --panel: #171a23;
+      --panel-raised: #1d212c;
+      --panel-soft: #202631;
+      --line: #2b303c;
+      --text: #e8eaf0;
+      --muted: #a0a8b8;
+      --quiet: #737d90;
+      --accent: #c4f06b;
+      --accent-strong: #a7d84f;
+      --accent-ink: #1b2510;
+      --blue: #9dc7ff;
+      --purple: #c9a7ff;
+      --orange: #ffc58a;
+      --code: #10131a;
+      --shadow: 0 18px 55px rgb(0 0 0 / 22%);
+      --sidebar-width: 272px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --page: #f5f7f3;
+      --panel: #fff;
+      --panel-raised: #f7f9f4;
+      --panel-soft: #edf2e8;
+      --line: #dce3d6;
+      --text: #20271d;
+      --muted: #596552;
+      --quiet: #778371;
+      --accent: #527a18;
+      --accent-strong: #426312;
+      --accent-ink: #f5ffe7;
+      --blue: #2863a5;
+      --purple: #7549ac;
+      --orange: #a75e16;
+      --code: #f1f4ef;
+      --shadow: 0 18px 55px rgb(40 55 31 / 10%);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 92px; }
+    body { margin: 0; background: var(--page); color: var(--text); font-size: 15px; line-height: 1.7; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+    button, input { font: inherit; }
+    button { color: inherit; }
+
+    .topbar {
+      position: sticky; z-index: 20; top: 0; height: 66px;
+      display: flex; align-items: center; justify-content: space-between; gap: 20px;
+      padding: 0 30px; border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--page) 88%, transparent); backdrop-filter: blur(18px);
+    }
+    .brand { display: flex; align-items: center; gap: 11px; min-width: 225px; color: var(--text); }
+    .brand img { width: 31px; height: 31px; image-rendering: auto; }
+    .brand-name { font-size: 14px; font-weight: 850; letter-spacing: .12em; }
+    .brand-name span { display: block; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .16em; line-height: 1.2; }
+    .topbar-center { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+    .topbar-center .slash { color: var(--quiet); }
+    .topbar-actions { display: flex; align-items: center; gap: 9px; }
+    .icon-button, .menu-button {
+      display: grid; width: 37px; height: 37px; place-items: center;
+      border: 1px solid var(--line); border-radius: 11px; background: var(--panel); cursor: pointer;
+    }
+    .icon-button:hover, .menu-button:hover { border-color: var(--accent); }
+    .icon-button svg, .menu-button svg { width: 17px; height: 17px; }
+    .menu-button { display: none; }
+    .top-link { padding: 7px 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); font-size: 12px; font-weight: 650; }
+
+    .layout { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); min-height: calc(100vh - 66px); }
+    .sidebar {
+      position: sticky; top: 66px; align-self: start; height: calc(100vh - 66px); overflow: auto;
+      padding: 24px 17px 30px 21px; border-right: 1px solid var(--line);
+      background: var(--page);
+    }
+    .search-wrap { position: relative; margin-bottom: 23px; }
+    .search-wrap svg { position: absolute; top: 12px; left: 12px; width: 15px; height: 15px; color: var(--quiet); }
+    .search-wrap input {
+      width: 100%; padding: 9px 38px 9px 36px; border: 1px solid var(--line); border-radius: 11px;
+      outline: 0; background: var(--panel); color: var(--text); font-size: 12px;
+    }
+    .search-wrap input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent); }
+    .search-shortcut { position: absolute; top: 9px; right: 9px; padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; color: var(--quiet); font: 10px ui-monospace, monospace; }
+    .nav-group { margin: 0 0 19px; }
+    .nav-heading { margin: 0 0 7px 10px; color: var(--quiet); font-size: 10px; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; }
+    .nav-list { display: grid; gap: 2px; }
+    .nav-link {
+      display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 10px;
+      border-radius: 8px; color: var(--muted); font-size: 12px; transition: background .15s, color .15s;
+    }
+    .nav-link::before { width: 5px; height: 5px; flex: 0 0 5px; border: 1px solid var(--quiet); border-radius: 50%; content: ""; }
+    .nav-link:hover { background: var(--panel); color: var(--text); text-decoration: none; }
+    .nav-link.active { background: color-mix(in srgb, var(--accent) 11%, var(--panel)); color: var(--accent); font-weight: 700; }
+    .nav-link.active::before { border-color: var(--accent); background: var(--accent); }
+    .nav-empty { padding: 12px 10px; color: var(--muted); font-size: 12px; }
+    .sidebar-note { margin: 25px 3px 0; padding: 13px; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); font-size: 11px; line-height: 1.65; }
+    .sidebar-note strong { display: block; margin-bottom: 4px; color: var(--text); }
+
+    main { min-width: 0; }
+    .content { width: min(100%, 1120px); margin: 0 auto; padding: 54px clamp(24px, 6vw, 88px) 90px; }
+    .hero {
+      position: relative; overflow: hidden; margin: 0 0 52px; padding: clamp(28px, 5vw, 54px);
+      border: 1px solid var(--line); border-radius: 22px; background:
+        radial-gradient(ellipse at 92% 10%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 36%),
+        linear-gradient(135deg, var(--panel) 0%, var(--panel-raised) 100%);
+      box-shadow: var(--shadow);
+    }
+    .hero::after { position: absolute; right: -48px; bottom: -132px; width: 280px; height: 280px; border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent); border-radius: 50%; box-shadow: 0 0 0 30px color-mix(in srgb, var(--accent) 4%, transparent), 0 0 0 64px color-mix(in srgb, var(--accent) 3%, transparent); content: ""; pointer-events: none; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
+    .eyebrow::before { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 60%, transparent); content: ""; }
+    h1 { max-width: 770px; margin: 16px 0 13px; font-size: clamp(38px, 6vw, 67px); font-weight: 770; letter-spacing: -.055em; line-height: 1.04; }
+    h1 .highlight { color: var(--accent); }
+    .hero-copy { max-width: 690px; margin: 0; color: var(--muted); font-size: clamp(15px, 1.7vw, 18px); line-height: 1.75; }
+    .hero-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 25px; }
+    .pill { padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: color-mix(in srgb, var(--panel) 70%, transparent); color: var(--muted); font-size: 11px; font-weight: 650; }
+    .hero-pills .pill:first-child { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); color: var(--accent); }
+    .hero-stat-grid { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; max-width: 610px; margin-top: 35px; }
+    .hero-stat { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--panel) 76%, transparent); }
+    .hero-stat strong { display: block; color: var(--text); font-size: 13px; }
+    .hero-stat span { display: block; margin-top: 2px; color: var(--quiet); font-size: 10px; }
+
+    .doc-section { margin: 0 0 62px; scroll-margin-top: 90px; }
+    .section-heading { display: flex; align-items: flex-start; gap: 15px; margin-bottom: 18px; }
+    .section-index { display: grid; width: 35px; height: 35px; flex: 0 0 35px; place-items: center; border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line)); border-radius: 11px; background: color-mix(in srgb, var(--accent) 9%, var(--panel)); color: var(--accent); font: 700 11px ui-monospace, monospace; }
+    h2 { margin: 0; font-size: clamp(23px, 3vw, 30px); font-weight: 730; letter-spacing: -.035em; line-height: 1.25; }
+    .section-summary { max-width: 770px; margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    .section-body > :first-child { margin-top: 0; }
+    .section-body p { margin: 13px 0; color: var(--muted); }
+    .section-body strong { color: var(--text); font-weight: 680; }
+    .section-body h3 { margin: 29px 0 9px; color: var(--text); font-size: 17px; font-weight: 710; letter-spacing: -.02em; }
+    .section-body h4 { margin: 20px 0 7px; color: var(--text); font-size: 14px; }
+    .section-body ul, .section-body ol { padding-left: 22px; color: var(--muted); }
+    .section-body li { margin: 5px 0; padding-left: 3px; }
+    .section-body li::marker { color: var(--accent); }
+    .section-body code:not(pre code), .inline-code { padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--blue); font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .code-card { overflow: hidden; margin: 18px 0; border: 1px solid var(--line); border-radius: 13px; background: var(--code); }
+    .code-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 72%, var(--code)); color: var(--quiet); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .code-language { display: flex; align-items: center; gap: 8px; }
+    .code-language::before { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); content: ""; }
+    .copy-button { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font: inherit; }
+    .copy-button:hover { border-color: var(--line); color: var(--text); }
+    .copy-button svg { width: 13px; height: 13px; }
+    pre { overflow: auto; margin: 0; padding: 17px 19px 19px; color: var(--text); font: 12px/1.75 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; tab-size: 4; }
+    pre code { color: inherit; font: inherit; }
+    .table-wrap { overflow-x: auto; margin: 17px 0 20px; border: 1px solid var(--line); border-radius: 12px; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { min-width: 110px; padding: 10px 13px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: var(--panel); color: var(--quiet); font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+    td { color: var(--muted); font-size: 12px; }
+    tr:last-child td { border-bottom: 0; }
+    td:first-child { color: var(--text); font-weight: 650; }
+    .callout { display: flex; gap: 12px; margin: 17px 0; padding: 13px 15px; border: 1px solid color-mix(in srgb, var(--blue) 25%, var(--line)); border-radius: 11px; background: color-mix(in srgb, var(--blue) 6%, var(--panel)); }
+    .callout.warning { border-color: color-mix(in srgb, var(--orange) 30%, var(--line)); background: color-mix(in srgb, var(--orange) 7%, var(--panel)); }
+    .callout-mark { flex: 0 0 auto; color: var(--blue); font-weight: 900; }
+    .callout.warning .callout-mark { color: var(--orange); }
+    .callout p { margin: 0; font-size: 12px; }
+    .feature-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; margin: 17px 0; }
+    .feature-card { padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .feature-card h4 { margin: 0 0 5px; }
+    .feature-card p { margin: 0; font-size: 12px; }
+    .footnote { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--quiet); font-size: 11px; }
+    .mobile-scrim { display: none; }
+    .no-results { padding: 34px 0; color: var(--muted); text-align: center; }
+    .no-results strong { display: block; margin-bottom: 4px; color: var(--text); }
+    .hidden { display: none !important; }
+
+    @media (max-width: 900px) {
+      :root { --sidebar-width: 245px; }
+      .content { padding-right: 36px; padding-left: 36px; }
+      .topbar-center { display: none; }
+    }
+    @media (max-width: 700px) {
+      html { scroll-padding-top: 76px; }
+      .topbar { height: 58px; padding: 0 15px; }
+      .brand { min-width: 0; }
+      .top-link { display: none; }
+      .menu-button { display: grid; }
+      .layout { display: block; min-height: calc(100vh - 58px); }
+      .sidebar { position: fixed; z-index: 31; top: 58px; bottom: 0; left: 0; width: min(300px, 84vw); height: auto; transform: translateX(-105%); transition: transform .2s ease; box-shadow: var(--shadow); }
+      body.nav-open .sidebar { transform: translateX(0); }
+      .mobile-scrim { position: fixed; z-index: 30; inset: 58px 0 0; background: rgb(0 0 0 / 48%); }
+      body.nav-open .mobile-scrim { display: block; }
+      .content { padding: 26px 19px 66px; }
+      .hero { margin-bottom: 40px; padding: 27px 22px; border-radius: 17px; }
+      .hero-stat-grid { grid-template-columns: 1fr; max-width: 260px; margin-top: 25px; }
+      .hero-stat { padding: 9px 12px; }
+      .doc-section { margin-bottom: 46px; }
+      .feature-grid { grid-template-columns: 1fr; }
+      pre { padding: 14px; font-size: 11px; }
+      th, td { padding: 9px 10px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#top" aria-label="CROWC guide home">
+      <img src="../assets/crow.ico" alt="">
+      <span class="brand-name">CROWC<span>LANGUAGE GUIDE</span></span>
+    </a>
+    <div class="topbar-center"><span>Documentation</span><span class="slash">/</span><span>Language reference</span></div>
+    <div class="topbar-actions">
+      <a class="top-link" href="../README.md">Project README ↗</a>
+      <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Toggle color theme">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg>
+      </button>
+      <button class="menu-button" id="menu-toggle" type="button" aria-label="Open documentation menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+      </button>
+    </div>
+  </header>
+  <div class="mobile-scrim" id="mobile-scrim"></div>
+  <div class="layout" id="top">
+    <aside class="sidebar" aria-label="Documentation navigation">
+      <label class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 4.5 4.5"></path></svg>
+        <input id="doc-search" type="search" placeholder="Search the guide..." autocomplete="off" aria-label="Search documentation">
+        <span class="search-shortcut" aria-hidden="true">/</span>
+      </label>
+      <nav id="doc-nav" aria-label="Guide sections"></nav>
+      <div class="sidebar-note"><strong>Source files use <code>.rv</code></strong>This guide describes the syntax and features implemented by the CROWC compiler in this repository.</div>
+    </aside>
+    <main>
+      <div class="content">
+        <section class="hero" aria-labelledby="page-title">
+          <div class="eyebrow">The CROWC handbook</div>
+          <h1 id="page-title">A small language.<br><span class="highlight">A clear way to build.</span></h1>
+          <p class="hero-copy">CROWC is a statically typed language that parses into an AST, generates C, and compiles executables with TinyCC. Explore its syntax from your first function through generic structs, result values, modules, and C interop.</p>
+          <div class="hero-pills"><span class="pill">Typed, explicit declarations</span><span class="pill">C code generation</span><span class="pill">TinyCC compilation</span><span class="pill">Single-file reference</span></div>
+          <div class="hero-stat-grid">
+            <div class="hero-stat"><strong>Source: <code>.rv</code></strong><span>Readable, module-friendly source files</span></div>
+            <div class="hero-stat"><strong>Compiler: <code>main.py</code></strong><span>Compile, run, or emit C output</span></div>
+            <div class="hero-stat"><strong>Runtime: TinyCC</strong><span>Native executables from generated C</span></div>
+          </div>
+        </section>
+        <div id="doc-content"></div>
+        <div class="footnote">CROWC language guide · Examples and reference in this page are maintained alongside the compiler.</div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    /*
+     * Documentation is data-driven. To add a page, add one section object:
+     * { id, title, group, summary, content }. Use the existing HTML fragments
+     * and .code-card / .callout classes to keep new entries consistent.
+     */
+    const GUIDE = {
+      sections: [
+        {
+          id: "overview", title: "Language overview", group: "Start here",
+          summary: "The essentials: what CROWC is, what a source file looks like, and how the compiler turns it into a program.",
+          content: `
+            <p>CROWC (source files end in <code>.rv</code>) is a compact, statically typed language with familiar C-like expressions and control flow. Types are written explicitly on declarations, parameters, and return values. The compiler parses source into an abstract syntax tree, generates C, then compiles through its TinyCC binding.</p>
+            <div class="feature-grid">
+              <article class="feature-card"><h4>Explicit types</h4><p>Write the type where a value is declared: <code>let count: i32 = 3;</code>. Function signatures also state every parameter and return type.</p></article>
+              <article class="feature-card"><h4>Structured data</h4><p>Define <code>struct</code> and <code>union</code> types, methods, fixed arrays, pointers, and generic structs.</p></article>
+              <article class="feature-card"><h4>Modules and visibility</h4><p>Import <code>.rv</code> modules and expose selected declarations with <code>pub</code>.</p></article>
+              <article class="feature-card"><h4>C interoperability</h4><p>Include C headers and declare their functions so C code and libraries can be linked.</p></article>
+            </div>
+            <div class="callout"><span class="callout-mark">i</span><p>This guide covers features present in the compiler. CROWC is intentionally small; it does not imply support for syntax not described here.</p></div>
+            <h3>A tiny complete program</h3>
+            <div class="code-card"><div class="code-head"><span class="code-language">hello.rv</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "core:io" as io;
+
+fn main(): i32 {
+    io.println("Hello, CROWC!");
+    return 0;
+}</code></pre></div>
+            <p>Declarations end in semicolons; blocks use braces. The entry function returns an <code>i32</code> process status. An import alias lets the program call the standard library's <code>println</code>.</p>`
+        },
+        {
+          id: "quickstart", title: "Compile and run", group: "Start here",
+          summary: "Use the Python entry point to build an executable, run it immediately, or inspect the generated C.",
+          content: `
+            <h3>Command line</h3>
+            <p>Run these commands from the repository root. Replace <code>hello.rv</code> with the path to your source file.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Terminal</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code># Compile to an executable named after the source file
+python3 main.py -f hello.rv
+
+# Compile and run; the program's exit status is returned
+python3 main.py -f hello.rv --run
+
+# Generate C only (default output: out.c)
+python3 main.py -f hello.rv --transpile
+
+# Choose an executable or generated-C output path
+python3 main.py -f hello.rv --out build/hello
+python3 main.py -f hello.rv --transpile --out build/hello.c</code></pre></div>
+            <h3>CLI options</h3>
+            <div class="table-wrap"><table><thead><tr><th>Option</th><th>Meaning</th><th>Notes</th></tr></thead><tbody>
+              <tr><td><code>-f</code>, <code>--file PATH</code></td><td>Source file to compile or transpile.</td><td>Required for compile, run, and transpile modes.</td></tr>
+              <tr><td><code>-r</code>, <code>--run</code></td><td>Compile and execute the generated program.</td><td>Cannot be combined with <code>--transpile</code>.</td></tr>
+              <tr><td><code>-t</code>, <code>--transpile</code></td><td>Write generated C without producing an executable.</td><td>Default output is <code>out.c</code>.</td></tr>
+              <tr><td><code>-o</code>, <code>--out PATH</code></td><td>Set the executable or C output path.</td><td>Executable defaults to the source basename.</td></tr>
+              <tr><td><code>-s</code>, <code>--source PATH</code></td><td>Add a C source file or glob pattern.</td><td>Repeatable; accepts patterns such as <code>path/**/*.c</code>.</td></tr>
+              <tr><td><code>-L PATH</code></td><td>Add a library search path.</td><td>Repeatable.</td></tr>
+              <tr><td><code>-l NAME</code></td><td>Link a library by name.</td><td>Repeatable.</td></tr>
+              <tr><td><code>-h</code>, <code>--help</code></td><td>Show command help.</td><td>Provided by the command-line parser.</td></tr>
+            </tbody></table></div>
+            <div class="callout warning"><span class="callout-mark">!</span><p><code>--out</code> is interpreted as the C output path with <code>--transpile</code>, and as the executable path otherwise.</p></div>`
+        },
+        {
+          id: "declarations", title: "Declarations and functions", group: "Core syntax",
+          summary: "Variables, constants, explicit function signatures, naming, scope, and visibility modifiers.",
+          content: `
+            <h3>Variables and constants</h3>
+            <p>Every declaration names a type after a colon. An initializer is optional for variables, but required for constants. Top-level mutable variables use <code>var</code>; local declarations use <code>let</code> or <code>const</code>. A <code>for</code> initializer accepts <code>var</code>, <code>let</code>, or <code>const</code>.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Declarations</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>var total: i32 = 0;       // top-level mutable variable
+const LIMIT: i32 = 100;   // top-level constant; must have a value
+
+fn main(): i32 {
+    let step: i32 = 2;    // local binding
+    const start: i32 = 0; // local constant
+    total = start + step;
+    return total;
+}</code></pre></div>
+            <p>Multiple names may share one declaration when each has its own type and optional initializer: <code>let left: i32 = 1, right: i32 = 2;</code>. Names conventionally use <code>snake_case</code>; type names use a capitalized form in examples.</p>
+            <h3>Functions</h3>
+            <p>Use <code>fn</code>, typed parameters in parentheses, a colon, and the return type. Use <code>void</code> for a function that returns no value. A function body is a block.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Function signatures</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>pub fn add(left: i32, right: i32): i32 {
+    return left + right;
+}
+
+fn reset(): void {
+    total = 0;
+}</code></pre></div>
+            <p>Only top-level functions can be marked <code>pub</code> for module export; struct methods and fields can also be individually public. Parameters and local variables are scoped to their function or block.</p>
+            <h3>Comments and separators</h3>
+            <p>Use <code>//</code> for a line comment or <code>/* ... */</code> for a block comment. Statements, declarations, fields, imports, and include prototypes end with a semicolon. The empty statement <code>;</code> is accepted.</p>`
+        },
+        {
+          id: "types", title: "Types and literals", group: "Core syntax",
+          summary: "Built-in scalar types, pointers, fixed arrays, generic type arguments, and the literal forms accepted by the parser.",
+          content: `
+            <h3>Built-in types</h3>
+            <div class="table-wrap"><table><thead><tr><th>Type</th><th>Purpose</th><th>C representation</th></tr></thead><tbody>
+              <tr><td><code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code></td><td>Signed integers, named by bit width.</td><td><code>intN_t</code></td></tr>
+              <tr><td><code>u8</code>, <code>u16</code>, <code>u32</code>, <code>u64</code></td><td>Unsigned integers, named by bit width.</td><td><code>uintN_t</code></td></tr>
+              <tr><td><code>usize</code></td><td>Pointer-sized unsigned size value.</td><td><code>size_t</code></td></tr>
+              <tr><td><code>f32</code>, <code>f64</code></td><td>Floating-point values.</td><td><code>float</code>, <code>double</code></td></tr>
+              <tr><td><code>bool</code></td><td>Boolean value: <code>true</code> or <code>false</code>.</td><td><code>bool</code></td></tr>
+              <tr><td><code>char</code></td><td>Character value.</td><td><code>char</code></td></tr>
+              <tr><td><code>str</code></td><td>String value / character pointer.</td><td><code>char*</code></td></tr>
+              <tr><td><code>void</code></td><td>No value; commonly used as a function return type.</td><td><code>void</code></td></tr>
+            </tbody></table></div>
+            <p>Named user-defined types can be used wherever a type is expected. Types can be composed using pointer prefixes, a fixed array length, generic arguments, or the result type prefix:</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Type forms</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>struct Box&lt;T&gt; {
+    value: T;
+}
+
+            fn get_answer(): !i32 {
+                return 42;
+            }
+
+fn main(): i32 {
+    let pointer: *i32 = null;
+    let matrix: **i32 = null;
+    let samples: [4]f32 = [0.25, 0.5, 0.75, 1.0];
+                let answer: !i32 = get_answer();
+    let values: Box&lt;Box&lt;str&gt;&gt; = Box&lt;Box&lt;str&gt;&gt; {
+        value = Box&lt;str&gt; { value = "text" }
+    };
+    return 0;
+}</code></pre></div>
+            <h3>Literal forms</h3>
+            <ul>
+              <li>Integers: decimal such as <code>42</code>, hexadecimal <code>0x2a</code>, binary <code>0b101010</code>, and octal <code>0o52</code>. Underscores can separate digits, as in <code>1_000</code>.</li>
+              <li>Floating-point numbers: decimal fractions such as <code>3.14</code> and exponent notation such as <code>6.02e23</code>.</li>
+              <li>Booleans: <code>true</code> and <code>false</code>. Null pointer/string value: <code>null</code>.</li>
+              <li>Quoted text: single- or double-quoted strings. Escapes include <code>\\n</code>, <code>\\t</code>, <code>\\r</code>, <code>\\0</code>, <code>\\\\</code>, <code>\\'</code>, <code>\\"</code>, <code>\\uXXXX</code>, and <code>\\UXXXXXXXX</code>.</li>
+              <li>Arrays: <code>[item, item, ...]</code>. The literal's expected element type comes from its context.</li>
+            </ul>
+            <div class="callout"><span class="callout-mark">i</span><p>Numeric types are not inferred for declarations: provide the destination type explicitly. The compiler checks whether a value can be stored in that type and reports incompatible assignments.</p></div>
+            <h3>Array lengths and <code>sizeof</code></h3>
+            <p><code>[N]T</code> is a fixed-size array type with <code>N</code> elements of type <code>T</code>. Its <code>length()</code> method reports the declared capacity as <code>usize</code>. <code>sizeof(Type)</code> returns the size of an object type as <code>usize</code>.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Array and size</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>let slots: [8]i32 = [10, 20, 30];
+let capacity: usize = slots.length();
+let bytes: usize = sizeof(i32);</code></pre></div>`
+        },
+        {
+          id: "expressions", title: "Expressions and operators", group: "Core syntax",
+          summary: "Calls, member access, indexing, ternary expressions, assignment, and the complete operator precedence table.",
+          content: `
+            <h3>Expression forms</h3>
+            <p>Expressions can use identifiers; literals; parenthesized expressions; array and struct literals; <code>new</code>; calls; field or module-member access with <code>.</code>; indexing with <code>[]</code>; unary operators; binary operators; and ternary selection.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Composed expressions</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>let selected: i32 = enabled ? left + 1 : right - 1;
+let first: i32 = values[0];
+point.x += 1;
+let value: i32 = calculate(scale, offset);</code></pre></div>
+            <p>The ternary operator is <code>condition ? when_true : when_false</code>. It associates right-to-left and both branches must have compatible types. Assignment operators also associate right-to-left; other binary operators associate left-to-right.</p>
+            <h3>Precedence (lowest to highest)</h3>
+            <div class="table-wrap"><table><thead><tr><th>Level</th><th>Operators</th><th>Meaning</th></tr></thead><tbody>
+              <tr><td>1</td><td><code>= += -= *= /= %= &lt;&lt;= &gt;&gt;= &amp;= |= ^=</code></td><td>Assignment and compound assignment (right-associative).</td></tr>
+              <tr><td>2</td><td><code>||</code></td><td>Logical OR.</td></tr>
+              <tr><td>3</td><td><code>&amp;&amp;</code></td><td>Logical AND.</td></tr>
+              <tr><td>4</td><td><code>|</code></td><td>Bitwise OR.</td></tr>
+              <tr><td>5</td><td><code>^</code></td><td>Bitwise XOR.</td></tr>
+              <tr><td>6</td><td><code>&amp;</code></td><td>Bitwise AND.</td></tr>
+              <tr><td>7</td><td><code>== !=</code></td><td>Equality and inequality.</td></tr>
+              <tr><td>8</td><td><code>&lt; &lt;= &gt; &gt;=</code></td><td>Relational comparisons.</td></tr>
+              <tr><td>9</td><td><code>&lt;&lt; &gt;&gt;</code></td><td>Bit shifts.</td></tr>
+              <tr><td>10</td><td><code>+ -</code></td><td>Addition and subtraction.</td></tr>
+              <tr><td>11</td><td><code>* / %</code></td><td>Multiplication, division, remainder.</td></tr>
+              <tr><td>12</td><td><code>! + -</code></td><td>Logical not and unary plus/minus.</td></tr>
+              <tr><td>13</td><td><code>() [] . ++ --</code></td><td>Grouping, call, indexing, member access, and postfix increment/decrement.</td></tr>
+            </tbody></table></div>
+            <p>Parentheses override the normal precedence. Postfix <code>++</code> and <code>--</code> update a value after its current expression is evaluated. Compound assignment combines an operation with assignment, for example <code>count += 1;</code>.</p>`
+        },
+        {
+          id: "control-flow", title: "Statements and control flow", group: "Core syntax",
+          summary: "Blocks, conditionals, switch cases, loop forms, and loop-control statements.",
+          content: `
+            <h3>Blocks and conditionals</h3>
+            <p>Blocks group statements in braces. <code>if</code> and <code>while</code> conditions require parentheses. An <code>else</code> branch is optional and may itself contain another <code>if</code>.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">if / else</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>if (score &gt;= 90) {
+    grade = 1;
+} else if (score &gt;= 60) {
+    grade = 2;
+} else {
+    grade = 0;
+}</code></pre></div>
+            <p>For a short expression-only branch, use a colon followed by a comma-separated expression list and a final semicolon:</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Colon branch</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>if (enabled): result = 1;
+else: result = 0;</code></pre></div>
+            <h3><code>switch</code></h3>
+            <p>A switch selects among comma-separated case expressions and an optional <code>default</code>. Each case body continues until the next case, default, or closing brace. Use <code>break;</code> when the case should leave the switch; <code>return</code> can also leave the containing function.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">switch</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>switch (code) {
+    case 200, 201:
+        return 1;
+    case 404:
+        return 0;
+    default:
+        break;
+}</code></pre></div>
+            <h3>Loops</h3>
+            <div class="code-card"><div class="code-head"><span class="code-language">Loop forms</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>for (let index: i32 = 0; index &lt; 10; index++) {
+    if (index == 5) {
+        continue;
+    }
+    total += index;
+}
+
+while (remaining &gt; 0) {
+    remaining--;
+}
+
+do {
+    attempts++;
+} while (attempts &lt; 3);</code></pre></div>
+            <ul>
+              <li><code>for (initializer; condition; mutation)</code> allows any of its three clauses to be omitted. Its body is a statement.</li>
+              <li><code>while (condition)</code> checks the condition before each iteration.</li>
+              <li><code>do statement while (condition);</code> executes the body before checking the condition.</li>
+              <li><code>break;</code> exits a loop; <code>continue;</code> starts its next iteration. Both must end in semicolons.</li>
+            </ul>
+            <h3>Other statements</h3>
+            <p><code>return expression;</code> returns a value; <code>return;</code> returns without one. Expression statements end in semicolons. Empty statements consisting of a semicolon are accepted.</p>`
+        },
+        {
+          id: "structs", title: "Structs, unions, and methods", group: "Data and ownership",
+          summary: "Declare aggregate types, initialize named fields, attach struct methods, and allocate a struct on the heap.",
+          content: `
+            <h3>Struct fields and visibility</h3>
+            <p>A struct contains typed fields and can contain methods. Prefix an individual field or method with <code>pub</code> to expose it through an imported public struct. A top-level struct can itself be exported with <code>pub</code>.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">struct declaration</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>pub struct Point {
+    pub x: i32;
+    pub y: i32;
+
+    pub fn move_by(dx: i32, dy: i32): void {
+        self.x += dx;
+        self.y += dy;
+    }
+}
+
+fn main(): i32 {
+    let point: Point = Point { x = 4, y = 8 };
+    point.move_by(2, -1);
+    return 0;
+}</code></pre></div>
+            <p>Methods use the implicit receiver <code>self</code> inside their bodies. Struct literals use <code>Type { field = value, ... }</code>; field order does not replace field names. Empty literals are allowed, and a final comma is accepted. Duplicate field names are an error.</p>
+            <h3>Constructors and heap values</h3>
+            <p>A struct may define a zero-argument <code>construct(): void</code> method. The compiler calls it when creating a struct literal, then copies the values supplied in the literal onto the initialized object. The same initialization convention applies to stack and heap construction.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Construction and freeing</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>            struct Counter {
+    value: i32;
+
+    fn construct(): void {
+        self.value = 0;
+    }
+
+    pub fn add(amount: i32): void {
+        self.value += amount;
+    }
+}
+
+fn main(): i32 {
+    let counter: Counter = Counter { value = 10 };
+    let heap_counter: *Counter = new Counter { value = 10 };
+    heap_counter.add(5);
+    heap_counter.free();
+    return counter.value;
+}</code></pre></div>
+            <p><code>new Type { ... }</code> allocates a struct and returns a pointer. The generated default <code>free()</code> method releases a heap-allocated struct; call it for owned heap values. Do not treat it as a general-purpose deallocator for stack values.</p>
+            <h3>Unions</h3>
+            <p>A union declares named typed fields that share storage. Unions support fields, but not methods, and cannot be generic. Fields can be marked <code>pub</code>; the union itself must be public to expose it from a module.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">union</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>pub union Number {
+    pub integer: i32;
+    pub decimal: f64;
+}
+
+            fn main(): i32 {
+                let number: Number = Number { integer = 12 };
+                return number.integer;
+            }</code></pre></div>
+            <div class="callout warning"><span class="callout-mark">!</span><p>Union members overlap in memory. The language does not add a separate tag that tracks which member is currently meaningful; the program must keep that information itself.</p></div>`
+        },
+        {
+          id: "generics", title: "Generic structs and methods", group: "Data and ownership",
+          summary: "Parameterize structs with types and write generic methods whose type parameters are inferred or specified at the call site.",
+          content: `
+            <p>Struct declarations may introduce one or more type parameters. Supply every type argument explicitly when naming a generic type, constructing its literal, or allocating it with <code>new</code>. Generic structs can be nested.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Generic struct</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>            struct Box&lt;T&gt; {
+    value: T;
+
+    pub fn get(): T {
+        return self.value;
+    }
+
+    pub fn echo&lt;U&gt;(item: U): U {
+        return item;
+    }
+}
+
+fn main(): i32 {
+    let number: Box&lt;i32&gt; = Box&lt;i32&gt; { value = 42 };
+    let nested: Box&lt;Box&lt;str&gt;&gt; = Box&lt;Box&lt;str&gt;&gt; {
+        value = Box&lt;str&gt; { value = "inside" }
+    };
+
+    let text: str = number.echo("inferred");
+    let fixed: i32 = number.echo&lt;i32&gt;(7);
+    return fixed;
+}</code></pre></div>
+            <p>Generic method parameters are inferred from the arguments when possible. To choose a type explicitly, put it between angle brackets after the method name, as in <code>echo&lt;i32&gt;(7)</code>. Generic methods belong to structs; free functions are not declared with type parameters.</p>
+            <div class="callout"><span class="callout-mark">i</span><p>Nested closing brackets such as <code>Box&lt;Box&lt;str&gt;&gt;</code> are accepted. Generic type arguments are types, not runtime values.</p></div>`
+        },
+        {
+          id: "errors", title: "Error results", group: "Data and ownership",
+          summary: "Return either a value or a source-located Error using the !T result type, then inspect or propagate the outcome.",
+          content: `
+            <p>Prefix a return type with <code>!</code> to describe a result that contains either a value of that type or an <code>Error</code>. Returning a normal value produces a successful result. <code>error("message")</code> creates an error with the call site's file, line, and column. The generated result exposes <code>result</code>, <code>is_error</code>, and <code>error</code>.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Result-producing function</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>fn parse_count(input: i32): !i32 {
+    if (input &lt; 0) {
+        return error("count cannot be negative");
+    }
+    return input;
+}
+
+fn main(): i32 {
+    let outcome: !i32 = parse_count(5);
+    if (outcome.is_error) {
+        return 1;
+    }
+    return outcome.result;
+}</code></pre></div>
+            <p><code>Error</code> provides <code>file: str</code>, <code>message: str</code>, <code>line: i32</code>, and <code>column: i32</code>. A function returning the same <code>!T</code> can return another result directly to pass success or failure through unchanged.</p>
+            <h3>Fail fast with <code>panic</code></h3>
+            <p>Call <code>panic(err)</code> when an error is unrecoverable. It prints the error's source location and message to standard error, then terminates with a failure status.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Propagate or panic</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>fn read_value(): !i32 {
+    return parse_count(-1); // forward result without unpacking it
+}
+
+fn main(): i32 {
+    let response: !i32 = read_value();
+    if (response.is_error) {
+        panic(response.error);
+    }
+    return response.result;
+}</code></pre></div>
+            <div class="callout warning"><span class="callout-mark">!</span><p>Check <code>is_error</code> before reading <code>result</code>. Use the <code>error</code> member when handling or reporting a failure.</p></div>`
+        },
+        {
+          id: "modules", title: "Modules and imports", group: "Modules and interop",
+          summary: "Split programs into .rv modules, choose import aliases, and control what other modules can access with pub.",
+          content: `
+            <p>Import a module using a quoted path and optional <code>as</code> alias. Imports are declarations at the top level and end in a semicolon. A name without an explicit alias defaults to the final component of the import path.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Imports</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "./math" as math;
+import "core:io" as io;
+
+fn main(): i32 {
+    io.println("The answer is ready");
+    return math.answer();
+}</code></pre></div>
+            <ul>
+              <li>Relative paths such as <code>"./math"</code> and <code>"../shared/text"</code> resolve from the importing file. The <code>.rv</code> extension can be omitted.</li>
+              <li>Prefixed paths such as <code>"core:io"</code> resolve from the executable or bundled runtime directory; the prefix and path components map to directories.</li>
+              <li>Modules are loaded once into the dependency graph; circular dependencies are handled without repeatedly loading a source path.</li>
+              <li>Imported functions and public values use the alias: <code>math.answer()</code>, <code>math.version</code>, <code>math.Point</code>.</li>
+            </ul>
+            <h3>Public API</h3>
+            <p>Only top-level declarations marked <code>pub</code> are exported. Functions, variables, constants, structs, and unions can be exported. For a public struct, mark each field or method that external modules should access with <code>pub</code>; private members remain inaccessible through an imported type.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">math.rv</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>pub const ANSWER: i32 = 42;
+
+pub struct Point {
+    pub x: i32;
+    pub y: i32;
+
+    pub fn sum(): i32 {
+        return self.x + self.y;
+    }
+}
+
+pub fn answer(): i32 {
+    return ANSWER;
+}</code></pre></div>
+            <p>A consumer can call <code>math.answer()</code>, read <code>math.ANSWER</code>, or construct <code>math.Point</code> using its public fields.</p>`
+        },
+        {
+          id: "c-interop", title: "C headers and functions", group: "Modules and interop",
+          summary: "Declare C prototypes in an include block so generated C can include a header and source code can call those functions.",
+          content: `
+            <p><code>include</code> names a C header and contains the C function prototypes and variables needed by the CROWC module. A prototype uses CROWC parameter and return type syntax. C's variadic marker <code>...</code> is supported for a function's final arguments.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Calling printf</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>include "&lt;stdio.h&gt;" {
+    fn printf(format: const str, ...): i32;
+}
+
+pub fn greet(name: str): void {
+    printf("Hello, %s\\n", name);
+}</code></pre></div>
+            <p>The header is emitted into generated C and declared C names become available in this source module. For a local header, use <code>include "./local.h" { ... }</code>; an existing relative header is resolved from the directory containing the CROWC source file. Header declarations are local to the including source, not a way to export C symbols through an imported CROWC module.</p>
+            <h3>Linking extra C code</h3>
+            <p>Pass C files with <code>-s</code>, library paths with <code>-L</code>, and libraries with <code>-l</code>. Each option can be repeated. The <code>-s</code> argument may be a path or a glob pattern.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Terminal</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>python3 main.py -f app.rv -s native/helper.c
+python3 main.py -f app.rv -s 'native/**/*.c' -L ./lib -l helper</code></pre></div>`
+        },
+        {
+          id: "standard-library", title: "Core modules and StringBuilder", group: "Modules and interop",
+          summary: "Use the provided I/O helpers and the heap-managed StringBuilder module.",
+          content: `
+            <h3><code>core:io</code></h3>
+            <p>The core I/O module exports <code>print(str)</code>, <code>println(str)</code>, and <code>scan(prompt: str): str</code>, as well as <code>free_string(str)</code> for returned allocations.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">Input and output</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "core:io" as io;
+
+fn main(): i32 {
+    io.println("What is your name?");
+    let name: str = io.scan("Name: ");
+    if (name == null) {
+        return 1;
+    }
+    io.println(name);
+    io.free_string(name);
+    return 0;
+}</code></pre></div>
+            <p><code>scan</code> reads one line without its newline and returns a dynamically allocated string; it returns <code>null</code> if it cannot allocate the result. Release a non-null result with <code>io.free_string</code> when finished.</p>
+            <h3><code>core:stringbuilder</code></h3>
+            <p><code>StringBuilder</code> is a heap-managed text buffer. Import it like any other module. <code>append</code> grows the internal buffer safely, <code>clear</code> resets its contents, and <code>to_string</code> returns an independently allocated copy.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">StringBuilder</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "core:stringbuilder" as sb;
+import "core:io" as io;
+
+fn main(): i32 {
+    let builder: sb.StringBuilder = sb.StringBuilder {};
+    builder.append("hello");
+    builder.append(" world");
+
+    let message: str = builder.to_string();
+    io.println(message);
+    io.free_string(message);
+    builder.free();
+    return 0;
+}</code></pre></div>
+            <p>Free the builder with its <code>free()</code> method. The copy from <code>to_string()</code> has its own allocation and must be released separately using <code>io.free_string()</code> or C <code>free()</code>.</p>`
+        },
+        {
+          id: "keywords", title: "Keyword and syntax index", group: "Reference",
+          summary: "A compact index of reserved words, built-in types, and punctuation used by the language.",
+          content: `
+            <h3>Reserved words</h3>
+            <div class="table-wrap"><table><thead><tr><th>Area</th><th>Words</th></tr></thead><tbody>
+              <tr><td>Declarations</td><td><code>import</code>, <code>as</code>, <code>include</code>, <code>pub</code>, <code>fn</code>, <code>var</code>, <code>let</code>, <code>const</code>, <code>struct</code>, <code>union</code></td></tr>
+              <tr><td>Control flow</td><td><code>if</code>, <code>else</code>, <code>switch</code>, <code>case</code>, <code>default</code>, <code>for</code>, <code>while</code>, <code>do</code>, <code>break</code>, <code>continue</code>, <code>return</code></td></tr>
+              <tr><td>Values and operations</td><td><code>true</code>, <code>false</code>, <code>null</code>, <code>new</code>, <code>sizeof</code></td></tr>
+              <tr><td>Types</td><td><code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code>, <code>u8</code>, <code>u16</code>, <code>u32</code>, <code>u64</code>, <code>usize</code>, <code>f32</code>, <code>f64</code>, <code>bool</code>, <code>char</code>, <code>str</code>, <code>void</code></td></tr>
+            </tbody></table></div>
+            <p><code>initializer</code> and <code>dynamic</code> are also reserved identifiers used by compiler-generated struct behavior. Avoid using them as ordinary identifiers.</p>
+            <h3>Frequently used grammar shapes</h3>
+            <div class="code-card"><div class="code-head"><span class="code-language">Syntax reference</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "path-or-prefix:module" as alias;
+include "header.h" { fn external(arg: i32): i32; }
+pub fn name(arg: Type): ReturnType { ... }
+struct Name&lt;T&gt; { field: T; }
+union Name { field: Type; }
+let name: Type = value;
+if (condition) { ... } else { ... }
+for (init; condition; mutation) { ... }
+while (condition) { ... }
+do { ... } while (condition);
+switch (value) { case one, two: ... default: ... }</code></pre></div>
+            <p>Comments begin with <code>//</code> and end at a newline, or use <code>/* ... */</code>. Strings cannot span physical lines; use escaped newline characters when newline data is needed.</p>`
+        }
+      ]
+    };
+
+    const nav = document.getElementById("doc-nav");
+    const content = document.getElementById("doc-content");
+    const search = document.getElementById("doc-search");
+    const groups = [...new Set(GUIDE.sections.map(section => section.group))];
+
+    for (const [index, section] of GUIDE.sections.entries()) {
+      const article = document.createElement("section");
+      article.className = "doc-section";
+      article.id = section.id;
+      article.dataset.search = `${section.title} ${section.summary} ${section.group} ${section.content.replace(/<[^>]*>/g, " ")}`.toLowerCase();
+      article.innerHTML = `
+        <div class="section-heading">
+          <span class="section-index">${String(index + 1).padStart(2, "0")}</span>
+          <div><h2>${section.title}</h2><p class="section-summary">${section.summary}</p></div>
+        </div>
+        <div class="section-body">${section.content}</div>`;
+      content.append(article);
+    }
+
+    function renderNavigation(query = "") {
+      nav.replaceChildren();
+      const normalized = query.trim().toLowerCase();
+      let total = 0;
+      for (const group of groups) {
+        const matching = GUIDE.sections.filter(section =>
+          section.group === group &&
+          (!normalized || `${section.title} ${section.summary} ${section.content.replace(/<[^>]*>/g, " ")}`.toLowerCase().includes(normalized))
+        );
+        if (!matching.length) continue;
+        total += matching.length;
+        const wrapper = document.createElement("div");
+        wrapper.className = "nav-group";
+        const heading = document.createElement("p");
+        heading.className = "nav-heading";
+        heading.textContent = group;
+        const list = document.createElement("div");
+        list.className = "nav-list";
+        for (const section of matching) {
+          const link = document.createElement("a");
+          link.className = "nav-link";
+          link.href = `#${section.id}`;
+          link.dataset.target = section.id;
+          link.textContent = section.title;
+          list.append(link);
+        }
+        wrapper.append(heading, list);
+        nav.append(wrapper);
+      }
+      if (!total) {
+        const empty = document.createElement("p");
+        empty.className = "nav-empty";
+        empty.textContent = "No matching sections.";
+        nav.append(empty);
+      }
+    }
+    renderNavigation();
+
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLowerCase();
+      renderNavigation(query);
+      for (const section of content.querySelectorAll(".doc-section")) {
+        section.classList.toggle("hidden", Boolean(query) && !section.dataset.search.includes(query));
+      }
+    });
+
+    content.addEventListener("click", async event => {
+      const button = event.target.closest(".copy-button");
+      if (!button) return;
+      const code = button.closest(".code-card").querySelector("pre code").textContent;
+      const label = button.querySelector("span");
+      try {
+        await navigator.clipboard.writeText(code);
+        label.textContent = "Copied";
+        setTimeout(() => { label.textContent = "Copy"; }, 1400);
+      } catch {
+        label.textContent = "Copy failed";
+        setTimeout(() => { label.textContent = "Copy"; }, 1800);
+      }
+    });
+
+    const themeToggle = document.getElementById("theme-toggle");
+    const savedTheme = localStorage.getItem("crowc-docs-theme");
+    if (savedTheme === "light") document.documentElement.dataset.theme = "light";
+    themeToggle.addEventListener("click", () => {
+      const light = document.documentElement.dataset.theme !== "light";
+      document.documentElement.dataset.theme = light ? "light" : "dark";
+      localStorage.setItem("crowc-docs-theme", light ? "light" : "dark");
+      themeToggle.setAttribute("aria-label", light ? "Switch to dark theme" : "Switch to light theme");
+    });
+
+    const menuToggle = document.getElementById("menu-toggle");
+    const scrim = document.getElementById("mobile-scrim");
+    function closeMenu() {
+      document.body.classList.remove("nav-open");
+      menuToggle.setAttribute("aria-expanded", "false");
+    }
+    menuToggle.addEventListener("click", () => {
+      const open = document.body.classList.toggle("nav-open");
+      menuToggle.setAttribute("aria-expanded", String(open));
+    });
+    scrim.addEventListener("click", closeMenu);
+    nav.addEventListener("click", event => {
+      if (event.target.closest("a")) closeMenu();
+    });
+
+    document.addEventListener("keydown", event => {
+      if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+        event.preventDefault();
+        search.focus();
+      }
+      if (event.key === "Escape") {
+        if (document.activeElement === search) {
+          search.value = "";
+          search.dispatchEvent(new Event("input"));
+          search.blur();
+        }
+        closeMenu();
+      }
+    });
+
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        for (const link of nav.querySelectorAll(".nav-link")) {
+          link.classList.toggle("active", link.dataset.target === entry.target.id);
+        }
+      }
+    }, { rootMargin: "-15% 0px -72% 0px" });
+    for (const section of content.querySelectorAll(".doc-section")) observer.observe(section);
+  </script>
+</body>
+</html>
