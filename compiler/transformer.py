@@ -3811,7 +3811,7 @@ def _prepare_declarations(
 
 
 def _register_declarations(
-    p: Parser, t: Transformer, scope: Scope, declarations: list[Ast]
+    p: Parser, t: Transformer, scope: Scope, declarations: list[Ast], program: Ast
 ) -> None:
     """Register generic templates, then types, then function signatures."""
     for node in declarations:
@@ -3819,6 +3819,8 @@ def _register_declarations(
             t.generic_structs[node.a.value] = GenericStructTemplate(
                 p, node, None, dict(t.imports)
             )
+
+    _ensure_error_type(p, t, scope, program)
 
     # Pass 1: register all struct and union types.
     for node in declarations:
@@ -3875,7 +3877,7 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
 
     declarations = _prepare_declarations(p, t, scope, ast)
     _check_reserved_global_names(p, declarations)
-    _register_declarations(p, t, scope, declarations)
+    _register_declarations(p, t, scope, declarations, ast)
 
     if t.require_main:
         _check_main_function(p, scope, ast, declarations)

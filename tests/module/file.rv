@@ -45,7 +45,7 @@ fn add(a: i32, b:i32): i32 {
         age = 2 + 2,
         name = "Buddy"
     };
-   
+    const f: Error = Error {};
     return a + b;
 }
 
