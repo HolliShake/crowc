@@ -1,0 +1,9 @@
+
+
+
+
+pub struct SourceFile {
+    pub file_path: str;
+    pub file_data: str;
+}
+

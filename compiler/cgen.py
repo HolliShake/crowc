@@ -1042,10 +1042,22 @@ def _signature(p: Parser, node: Ast) -> str:
 
 
 def _is_free_method(node: Ast) -> bool:
+    if (
+        node.a is None
+        or not isinstance(node.a.value, str)
+        or not node.a.value.endswith("_free")
+        or node.b is None
+        or node.b.a is None
+        or node.b.a.value != "self"
+        or node.b.b is None
+    ):
+        return False
+
+    receiver_type = node.b.b.data_type
     return (
-        node.a is not None
-        and isinstance(node.a.value, str)
-        and node.a.value.endswith("_free")
+        isinstance(receiver_type, PointerType)
+        and isinstance(receiver_type.element_type, (StructType, UnionType))
+        and node.a.value == f"{receiver_type.element_type.C()}_free"
     )
 
 

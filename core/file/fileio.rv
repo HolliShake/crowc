@@ -1,0 +1,39 @@
+
+
+import "core:c";
+
+
+include "./fileutil.h" {
+    fn read_file(path: const *char): *char;
+}
+
+
+pub struct File {
+    file_path: str;
+    file_data: str;
+
+    fn construct(): void {
+        self.file_path = null;
+        self.file_data = null;
+    }
+
+    pub fn read(): void {
+        self.file_data = read_file(self.file_path);
+    }
+
+    pub fn destroy(): void {
+        c.memory_free(self.file_path);
+        c.memory_free(self.file_data);
+        self.file_path = null;
+        self.file_data = null;
+    }
+}
+
+/**
+ * Creates a new File instance with the given path.
+ */
+pub fn file(path: str): File {
+    return File {
+        file_path = path
+    };
+}

@@ -687,6 +687,129 @@ fn main(): i32 {
             <p>Free the builder with its <code>free()</code> method. The copy from <code>to_string()</code> has its own allocation and must be released separately using <code>io.free_string()</code> or C <code>free()</code>.</p>`
         },
         {
+          id: "raw-memory", title: "Raw memory with core:c", group: "Core library",
+          summary: "Allocate, manipulate, search, compare, and release raw memory and C strings.",
+          content: `
+            <p>Import <code>"core:c"</code> to use public CROWC wrappers around common C standard-library memory and string functions. Allocation sizes are byte counts expressed as <code>usize</code>; generic memory functions accept <code>*void</code>, while string functions work with null-terminated <code>*char</code> values.</p>
+            <div class="table-wrap"><table><thead><tr><th>Function</th><th>Behavior</th><th>Failure / ownership</th></tr></thead><tbody>
+              <tr><td><code>memory_alloc(size: usize): *void</code></td><td>Allocates a new block of at least <code>size</code> bytes.</td><td>Returns <code>null</code> if allocation fails. The caller owns a successful allocation.</td></tr>
+              <tr><td><code>memory_realloc(buffer: *void, size: usize): *void</code></td><td>Resizes an existing allocation; the block may move.</td><td>For a nonzero size, failure returns <code>null</code> and leaves the original block valid. Use the returned pointer on success.</td></tr>
+              <tr><td><code>memory_free(ptr: *void): void</code></td><td>Releases a block allocated by a compatible C allocator.</td><td>Release each owned block once; do not use the pointer after freeing it.</td></tr>
+              <tr><td><code>memory_copy(dst: *void, src: *void, size: usize): *void</code></td><td>Copies exactly <code>size</code> bytes, like C <code>memcpy</code>.</td><td>Source and destination regions must not overlap. Returns <code>dst</code>.</td></tr>
+              <tr><td><code>memory_move(dst: *void, src: *void, size: usize): *void</code></td><td>Moves exactly <code>size</code> bytes, like C <code>memmove</code>.</td><td>Overlapping regions are supported. Returns <code>dst</code>.</td></tr>
+              <tr><td><code>memory_set(dst: *void, value: i32, size: usize): *void</code></td><td>Sets each byte in the region to the low byte of <code>value</code>, like <code>memset</code>.</td><td>Returns <code>dst</code>; this sets bytes, not typed elements.</td></tr>
+              <tr><td><code>memory_compare(left: *void, right: *void, size: usize): i32</code></td><td>Compares byte regions, like <code>memcmp</code>.</td><td>Returns zero if equal; otherwise only the negative/positive sign is meaningful.</td></tr>
+              <tr><td><code>string_length(value: *char): usize</code></td><td>Counts bytes before the null terminator, like <code>strlen</code>.</td><td>Requires a valid null-terminated string.</td></tr>
+              <tr><td><code>string_compare(left: *char, right: *char): i32</code></td><td>Lexicographically compares two C strings, like <code>strcmp</code>.</td><td>Zero means equal; otherwise only the negative/positive sign is meaningful.</td></tr>
+              <tr><td><code>string_ncompare(left: *char, right: *char, limit: usize): i32</code></td><td>Compares at most <code>limit</code> bytes, like <code>strncmp</code>.</td><td>Zero means equal within that limit.</td></tr>
+              <tr><td><code>string_find(value: *char, needle: *char): *char</code></td><td>Finds the first occurrence of a substring, like <code>strstr</code>.</td><td>Returns a pointer into <code>value</code>, or <code>null</code> if not found.</td></tr>
+              <tr><td><code>string_find_char(value: *char, character: i32): *char</code></td><td>Finds a character, like <code>strchr</code>.</td><td>Returns a pointer into <code>value</code>, or <code>null</code> if not found.</td></tr>
+            </tbody></table></div>
+            <h3>Keep the original pointer until resize succeeds</h3>
+            <p>Store the result of <code>memory_realloc</code> separately. If it is <code>null</code>, the original allocation is still yours and must still be freed or retained. Once resize succeeds, replace the old pointer with the returned pointer.</p>
+            <div class="code-card"><div class="code-head"><span class="code-language">core:c allocation pattern</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "core:c" as c;
+
+fn main(): i32 {
+    let buffer: *char = c.memory_alloc(16);
+    if (buffer == null) {
+        return 1;
+    }
+
+    c.memory_copy(buffer, "crow", 5);
+    let found: *char = c.string_find(buffer, "ow");
+    if (
+        c.string_length(buffer) != 4
+        || c.string_compare(buffer, "crow") != 0
+        || found == null
+    ) {
+        c.memory_free(buffer);
+        return 2;
+    }
+
+    let resized: *char = c.memory_realloc(buffer, 32);
+    if (resized == null) {
+        c.memory_free(buffer);
+        return 3;
+    }
+
+    buffer = resized;
+    c.memory_free(buffer);
+    return 0;
+}</code></pre></div>
+            <h3>Memory and string helpers</h3>
+            <p><code>memory_copy</code> requires non-overlapping regions; use <code>memory_move</code> when they may overlap. <code>memory_set</code> fills bytes, so it is useful for zero-initializing storage but does not assign a typed value to each element. The compare functions follow C conventions: check for zero or test the sign instead of expecting a particular nonzero result.</p>
+            <p><code>string_length</code>, <code>string_compare</code>, <code>string_ncompare</code>, and the search functions expect valid null-terminated strings. The search results point into the original input; they do not allocate a new string. Keep the original buffer alive while using such a result.</p>
+            <div class="callout"><span class="callout-mark">i</span><p>The underlying C prototypes in <code>include</code> are module-local, not exports. Call the public <code>memory_*</code> and <code>string_*</code> wrappers through your import alias.</p></div>`
+        },
+        {
+          id: "core-containers", title: "String and List containers", group: "Core library",
+          summary: "Use the owned String wrapper and generic growable List from the core modules.",
+          content: `
+            <h3><code>core:string</code></h3>
+            <p>The <code>String</code> struct owns a heap-allocated, null-terminated character buffer. Its public methods and helper function are:</p>
+            <div class="table-wrap"><table><thead><tr><th>API</th><th>Result</th><th>Notes</th></tr></thead><tbody>
+              <tr><td><code>string(s: *char): String</code></td><td>New owned String</td><td>Copies a non-null, null-terminated C string into a new allocation.</td></tr>
+              <tr><td><code>equal(other: *char): bool</code></td><td>Whether contents match</td><td>Case-sensitive; argument must not be null.</td></tr>
+              <tr><td><code>char_at(index: usize): char</code></td><td>Character at a zero-based index</td><td>Returns <code>'\\0'</code> when index is out of range.</td></tr>
+              <tr><td><code>append(other: *char): bool</code></td><td>Whether append succeeded</td><td>Argument must not be null. Allocation failure returns false and keeps the original buffer valid.</td></tr>
+              <tr><td><code>to_string(): str</code></td><td>Independent allocated copy</td><td>May return <code>null</code>; caller frees the copy with <code>io.free_string</code> or C <code>free</code>.</td></tr>
+              <tr><td><code>length(): usize</code></td><td>Current character count</td><td>Does not include the null terminator.</td></tr>
+              <tr><td><code>destroy(): void</code></td><td>Releases the owned buffer</td><td>Safe to call repeatedly; do not use the String after destruction.</td></tr>
+            </tbody></table></div>
+            <div class="code-card"><div class="code-head"><span class="code-language">Owned String and independent copy</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "core:string" as textlib;
+import "core:io" as io;
+
+fn main(): i32 {
+    let text: textlib.String = textlib.string("Hello");
+    if (!text.equal("Hello")) {
+        text.destroy();
+        return 1;
+    }
+
+    let copy: str = text.to_string();
+    if (copy == null) {
+        text.destroy();
+        return 2;
+    }
+
+    text.append("!");
+    text.destroy();
+    io.println(copy);
+    io.free_string(copy);
+    return 0;
+}</code></pre></div>
+            <p>The returned <code>copy</code> has independent storage, so it remains valid after <code>text.destroy()</code>. The current <code>string(s)</code> helper expects a valid non-null C string and does not report allocation failure; its allocation path should not be treated as a recoverable error result.</p>
+            <h3><code>core:list</code></h3>
+            <p><code>List&lt;T&gt;</code> is a generic growable array. Construct it with an explicit element type and an empty struct literal; the constructor initializes an empty list. Capacity starts at four elements and grows geometrically.</p>
+            <div class="table-wrap"><table><thead><tr><th>Method</th><th>Behavior</th><th>Precondition / result</th></tr></thead><tbody>
+              <tr><td><code>push(value: T): bool</code></td><td>Adds an element, growing storage when needed.</td><td>False on allocation or capacity overflow; list remains unchanged.</td></tr>
+              <tr><td><code>pop(): T</code></td><td>Removes and returns the last element.</td><td>Requires a non-empty list.</td></tr>
+              <tr><td><code>get(index: usize): T</code></td><td>Reads an element.</td><td>Requires <code>index &lt; length()</code>.</td></tr>
+              <tr><td><code>set(index: usize, value: T): bool</code></td><td>Replaces an element.</td><td>Returns false if the index is outside the current length.</td></tr>
+              <tr><td><code>length(): usize</code>, <code>is_empty(): bool</code></td><td>Reports list state.</td><td>Length counts elements currently stored.</td></tr>
+              <tr><td><code>destroy(): void</code></td><td>Releases storage and resets the list to empty.</td><td>Call when finished with the list.</td></tr>
+            </tbody></table></div>
+            <div class="code-card"><div class="code-head"><span class="code-language">Generic List</span><button class="copy-button" type="button" aria-label="Copy code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0 1 1v10a1 1 0 0 0 1 1h3"></path></svg><span>Copy</span></button></div><pre><code>import "core:list" as lists;
+
+fn main(): i32 {
+    let numbers: lists.List&lt;i32&gt; = lists.List&lt;i32&gt; {};
+    if (!numbers.push(10) || !numbers.push(20)) {
+        numbers.destroy();
+        return 1;
+    }
+
+    if (!numbers.set(0, 15) || numbers.get(0) != 15) {
+        numbers.destroy();
+        return 2;
+    }
+
+    const last: i32 = numbers.pop();
+    numbers.destroy();
+    return last == 20 ? 0 : 3;
+}</code></pre></div>
+            <div class="callout warning"><span class="callout-mark">!</span><p><code>pop</code> and <code>get</code> assume valid indices; they do not return an error result for an empty list or out-of-range access. Check <code>is_empty()</code> or <code>length()</code> first.</p></div>`
+        },
+        {
           id: "keywords", title: "Keyword and syntax index", group: "Reference",
           summary: "A compact index of reserved words, built-in types, and punctuation used by the language.",
           content: `
