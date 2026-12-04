@@ -2,15 +2,64 @@
 
 import "core:c";
 
+fn read_file(path: str): str {
+    let stream: *void = c.file_open(path, "rb");
+    if (stream == null) {
+        return null;
+    }
 
-include "./fileutil.h" {
-    fn read_file(path: const *char): *char;
+    let capacity: usize = 4096;
+    let buffer: *char = c.memory_alloc(capacity);
+    if (buffer == null) {
+        c.file_close(stream);
+        return null;
+    }
+
+    let length: usize = 0;
+    while (true) {
+        let remaining: usize = capacity - length - 1;
+        let bytes_read: usize = c.file_read(buffer + length, 1, remaining, stream);
+        length += bytes_read;
+
+        if (bytes_read < remaining) {
+            if (c.file_has_error(stream) != 0) {
+                c.memory_free(buffer);
+                c.file_close(stream);
+                return null;
+            }
+            if (c.file_is_eof(stream) != 0) {
+                break;
+            }
+        }
+
+        if (length + 1 >= capacity) {
+            let new_capacity: usize = capacity * 2;
+            if (new_capacity <= capacity) {
+                c.memory_free(buffer);
+                c.file_close(stream);
+                return null;
+            }
+
+            let resized: *void = c.memory_realloc(buffer, new_capacity);
+            if (resized == null) {
+                c.memory_free(buffer);
+                c.file_close(stream);
+                return null;
+            }
+
+            buffer = resized;
+            capacity = new_capacity;
+        }
+    }
+
+    buffer[length] = '\0';
+    c.file_close(stream);
+    return buffer;
 }
 
-
 pub struct File {
-    file_path: str;
-    file_data: str;
+    pub file_path: str;
+    pub file_data: str;
 
     fn construct(): void {
         self.file_path = null;
@@ -22,7 +71,6 @@ pub struct File {
     }
 
     pub fn destroy(): void {
-        c.memo(self.file_path);
         c.memory_free(self.file_data);
         self.file_path = null;
         self.file_data = null;
@@ -34,6 +82,7 @@ pub struct File {
  */
 pub fn file(path: str): File {
     return File {
-        file_path = path
+        file_path = path,
+        
     };
 }
