@@ -234,5 +234,4 @@ __marimo__/
 release
 
 # Third Party Libraries
-third_party/crow-vscode-extension
 third_party/tinycc-runtime
