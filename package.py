@@ -76,30 +76,67 @@ def build_tinycc(compiler: str) -> tuple[Path, Path]:
     env["CC"] = compiler
     build_dir = ROOT / "build" / "tinycc"
     build_dir.mkdir(parents=True, exist_ok=True)
+    source_include = TINYCC_SOURCE / "include"
 
-    configure = TINYCC_SOURCE / "configure"
-    configure_command = [
-        str(configure),
-        "--disable-static",
-        f"--source-path={TINYCC_SOURCE}",
-    ]
     if sys.platform.startswith("win"):
-        configure_command.extend(["--config-mingw32=yes"])
+        staged_source = build_dir / "tinycc-source"
+        if staged_source.exists():
+            shutil.rmtree(staged_source)
+        shutil.copytree(
+            TINYCC_SOURCE,
+            staged_source,
+            ignore=shutil.ignore_patterns(".git"),
+        )
 
-    run(
-        configure_command,
-        cwd=build_dir,
-        env={
-            **env,
-            "TOP": str(TINYCC_SOURCE),
-            "TOPSRC": str(TINYCC_SOURCE),
-        },
-    )
+        build_script = staged_source / "win32" / "build-tcc.bat"
+        command_shell = os.environ.get("COMSPEC", "cmd.exe")
+        env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
+        compiler_command = (
+            "gcc"
+            if Path(compiler).name.lower() in {"gcc", "gcc.exe"}
+            else compiler
+        )
+        run(
+            [
+                command_shell,
+                "/d",
+                "/c",
+                "call",
+                str(build_script),
+                "-c",
+                compiler_command,
+            ],
+            cwd=build_script.parent,
+            env=env,
+        )
 
-    make = find_executable("make")
-    if make is None:
-        raise PackageError("make was not found in PATH")
-    run([make, "-j2"], cwd=build_dir, env=env)
+        windows_build_dir = build_script.parent
+        source_include = windows_build_dir / "include"
+        shutil.copy2(windows_build_dir / "libtcc.dll", build_dir)
+        support_library = windows_build_dir / "lib" / "libtcc1.a"
+        if support_library.is_file():
+            shutil.copy2(support_library, build_dir / "libtcc1.a")
+    else:
+        configure = TINYCC_SOURCE / "configure"
+        configure_command = [
+            str(configure),
+            "--disable-static",
+            f"--source-path={TINYCC_SOURCE}",
+        ]
+        run(
+            configure_command,
+            cwd=build_dir,
+            env={
+                **env,
+                "TOP": str(TINYCC_SOURCE),
+                "TOPSRC": str(TINYCC_SOURCE),
+            },
+        )
+
+        make = find_executable("make")
+        if make is None:
+            raise PackageError("make was not found in PATH")
+        run([make, "-j2"], cwd=build_dir, env=env)
 
     library_name = platform_library_name()
     library = build_dir / library_name
@@ -124,24 +161,18 @@ def build_tinycc(compiler: str) -> tuple[Path, Path]:
 
     runtime_include = TINYCC_RUNTIME / "include"
     runtime_include.mkdir(parents=True, exist_ok=True)
-    source_include = TINYCC_SOURCE / "include"
     if source_include.is_dir():
-        for include_file in source_include.iterdir():
-            if include_file.is_file():
-                shutil.copy2(
-                    include_file,
-                    runtime_include / include_file.name,
-                )
+        shutil.copytree(source_include, runtime_include, dirs_exist_ok=True)
 
     return runtime_library, TINYCC_RUNTIME
 
 
 def build_pyinstaller(
     python: str,
-    icon: Path,
+    icon: Path | None,
     dist_dir: Path,
 ) -> Path:
-    if not icon.is_file():
+    if icon is not None and not icon.is_file():
         raise PackageError(f"application icon is missing: {icon}")
 
     work_dir = ROOT / "build" / "pyinstaller"
@@ -161,13 +192,11 @@ def build_pyinstaller(
             "--clean",
             "--noconfirm",
         ])
+    command.extend(["--onefile", "--name", "crowc"])
+    if icon is not None:
+        command.extend(["--icon", str(icon)])
     command.extend(
         [
-            "--onefile",
-            "--name",
-            "crowc",
-            "--icon",
-            str(icon),
             "--distpath",
             str(dist_dir),
             "--workpath",
@@ -310,9 +339,14 @@ def main() -> int:
             executable = executables[0]
         else:
             print("[3/3] Building CROWC and assembling release")
+            icon = (
+                ROOT / "assets" / "crow.ico"
+                if sys.platform.startswith("win")
+                else None
+            )
             executable = build_pyinstaller(
                 python,
-                ROOT / "assets" / "crow.ico",
+                icon,
                 dist_dir,
             )
 

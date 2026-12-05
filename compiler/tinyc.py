@@ -67,6 +67,7 @@ class TinyC:
         runtime = self._runtime_directory()
         if runtime.is_dir():
             self.set_lib_path(runtime)
+            self.add_library_path(runtime)
             self.add_include_path(runtime / "include")
 
     @staticmethod

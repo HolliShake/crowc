@@ -57,7 +57,6 @@ include "<stdlib.h>" {
 include "<ctype.h>" {
     fn isalnum(c: i32): i32;
     fn isalpha(c: i32): i32;
-    fn isblank(c: i32): i32;
     fn iscntrl(c: i32): i32;
     fn isdigit(c: i32): i32;
     fn isgraph(c: i32): i32;
@@ -524,13 +523,13 @@ pub fn char_is_alpha(c: i32): i32 {
 }
 
 /**
- * @brief Tests whether a character is a space or tab, per the current locale.
+ * @brief Tests whether a character is a space or horizontal tab.
  *
  * @param c (i32) Value 0..255 or EOF; other values are undefined.
  * @return (i32) Nonzero if the character is a space or tab, otherwise 0.
  */
 pub fn char_is_blank(c: i32): i32 {
-    return isblank(c);
+    return c == 32 || c == 9 ? 1 : 0;
 }
 
 /**
