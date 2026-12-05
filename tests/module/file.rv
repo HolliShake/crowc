@@ -65,6 +65,7 @@ include "../external.h" {
 
 fn main(): i32 {
     dd.tahol();
+    
     io.println("Hello World!");
     ++x;
     add(1, 2);
