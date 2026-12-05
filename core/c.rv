@@ -4,7 +4,8 @@
 // is 32-bit on 64-bit Windows and 64-bit on 64-bit Linux.
 //
 // Build notes:
-//   Linux (GCC/Clang): link the math library with -lm.
+//   Linux/macOS: pass -l m to CROWC when importing this module, including
+//                transitively through core:io. Manually compiled C uses -lm.
 //   MSVC: define _CRT_SECURE_NO_WARNINGS to silence C4996 on standard
 //         functions such as fopen, getenv, strcpy and strtok.
 

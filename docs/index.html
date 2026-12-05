@@ -753,6 +753,7 @@ fn main(): i32 {
 <section class="doc-section" id="raw-memory" data-group="Core library" data-title="Raw memory with core:c">
 <header><h2>Raw memory with <code>core:c</code></h2><p>Allocate, manipulate, search, compare, and release raw memory and C strings.</p></header>
 <p>Import <code>"core:c"</code> to use public CROWC wrappers around common C standard-library memory and string functions. Allocation sizes are byte counts expressed as <code>usize</code>; generic memory functions accept <code>*void</code>, while string functions work with null-terminated <code>*char</code> values.</p>
+<p>On Linux and macOS, pass <code>-l m</code> when a program imports <code>core:c</code>, directly or indirectly (including through <code>core:io</code>).</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Function</th><th>Behavior</th><th>Failure / ownership</th></tr></thead>
 <tbody>

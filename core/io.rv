@@ -1,54 +1,45 @@
-
-
-include "<stdio.h>" {
-    // usable inside this file, only, cannot mark as public for import 
-    fn printf(__fmt: const str, ...): i32;
-    fn fflush(stream: *void): i32;
-    fn getchar(): i32;
-    fn sprintf(__str: str, __fmt: const str, ...): i32;
-}
-
-include "<stdlib.h>" {
-    fn malloc(size: usize): *void;
-    fn realloc(ptr: *void, size: usize): *void;
-    fn free(ptr: *void): void;
-}
-
+import "core:c" as c;
 
 pub fn print(s: str): void {
-    printf("%s", s);
+    let length: usize = c.string_length(s);
+    let index: usize = 0;
+    while (index < length) {
+        c.console_write_char(s[index] as i32);
+        index++;
+    }
 }
 
 pub fn println(s: str): void {
-    printf("%s\n", s);
+    print(s);
+    c.console_write_char(10);
 }
 
 pub fn scan(prompt: str): str {
-    printf("%s", prompt);
-    fflush(null);
+    print(prompt);
+    c.file_flush(null);
 
     let capacity: usize = 16;
-    let buffer: *char = malloc(capacity);
+    let buffer: *char = c.memory_alloc(capacity);
     if (buffer == null) {
         return null;
     }
 
     let result: str = buffer;
-    sprintf(buffer, "%s", "");
+    buffer[0] = '\0';
 
     let length: usize = 0;
-    let character: i32 = getchar();
+    let character: i32 = c.console_read_char();
     while (character != -1 && character != 10) {
         if (length + 1 >= capacity) {
             let new_capacity: usize = capacity * 2;
             if (new_capacity <= capacity) {
-                free(buffer);
+                c.memory_free(buffer);
                 return null;
             }
 
-            let allocated: *void = realloc(buffer, new_capacity);
+            let allocated: *void = c.memory_realloc(buffer, new_capacity);
             if (allocated == null) {
-                free(buffer);
+                c.memory_free(buffer);
                 return null;
             }
 
@@ -57,14 +48,15 @@ pub fn scan(prompt: str): str {
             capacity = new_capacity;
         }
 
-        sprintf(buffer + length, "%c", character);
+        buffer[length] = character as char;
         length++;
-        character = getchar();
+        buffer[length] = '\0';
+        character = c.console_read_char();
     }
 
     return result;
 }
 
 pub fn free_string(s: str): void {
-    free(s);
+    c.memory_free(s);
 }

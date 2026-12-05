@@ -37,6 +37,9 @@ python3 main.py --lsp-serve
 With `--file` only, the executable is named after the source stem. The default
 transpile output is `out.c`.
 
+On Linux and macOS, pass `-l m` when a program imports `core:c`, including
+indirectly through `core:io`.
+
 ## Language server
 
 Start the CROWC language server with either command:
