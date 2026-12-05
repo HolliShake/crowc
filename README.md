@@ -401,7 +401,8 @@ stack and heap structs, constructors, methods, include calls, and free.
 The repository includes a TinyCC binding for executable compilation. TinyCC
 runtime headers and libraries are available under `third_party/tinycc-runtime`;
 the full TinyCC source checkout remains available as a Git submodule under
-`third_party/tinycc`.
+`third_party/tinycc`. Packaged executables use the `third_party/tinycc-runtime`
+directory beside the executable.
 
 TinyCC is licensed separately from this project under LGPL-2.1. See
 `THIRD_PARTY_NOTICES` and `third_party/tinycc/COPYING` for the notice and

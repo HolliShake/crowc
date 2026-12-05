@@ -2,6 +2,7 @@ import ctypes
 import ctypes.util
 import os
 import re
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -63,16 +64,26 @@ class TinyC:
             self._error_callback,
         )
 
-        runtime = Path(__file__).resolve().parent.parent / "third_party" / "tinycc-runtime"
+        runtime = self._runtime_directory()
         if runtime.is_dir():
             self.set_lib_path(runtime)
             self.add_include_path(runtime / "include")
 
     @staticmethod
+    def _runtime_directory() -> Path:
+        if getattr(sys, "frozen", False):
+            root = Path(os.path.abspath(sys.executable)).parent
+        else:
+            root = Path(__file__).resolve().parent.parent
+        return root / "third_party" / "tinycc-runtime"
+
+    @staticmethod
     def _find_library() -> Path | None:
-        runtime = Path(__file__).resolve().parent.parent / "third_party" / "tinycc-runtime"
         names = ["libtcc.so", "libtcc.dylib", "libtcc.dll", "tcc.dll"]
-        candidates = [runtime / name for name in names]
+        candidates = [
+            TinyC._runtime_directory() / name
+            for name in names
+        ]
 
         installed = ctypes.util.find_library("tcc")
         if installed:
