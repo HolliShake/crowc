@@ -208,7 +208,8 @@ def build_pyinstaller(
     )
     run(command, cwd=ROOT)
 
-    executable_name = "crowc.exe" if sys.platform.startswith("win") else "crowc"
+    executable_name = "crowc.exe" if sys.platform.startswith(
+        "win") else "crowc"
     executable = dist_dir / executable_name
     if not executable.is_file():
         raise PackageError(
@@ -269,7 +270,8 @@ def cleanup_package_artifacts() -> None:
     if spec_file.exists():
         spec_file.unlink()
 
-    executable_name = "crowc.exe" if sys.platform.startswith("win") else "crowc"
+    executable_name = "crowc.exe" if sys.platform.startswith(
+        "win") else "crowc"
     dist_executable = ROOT / "dist" / executable_name
     if dist_executable.exists():
         dist_executable.unlink()
