@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/crow.ico" alt="CROWC logo" width="128">
+</p>
+
 # CROWC
 
 A small typed language that parses into an AST, generates C, and compiles
