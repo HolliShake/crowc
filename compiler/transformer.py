@@ -282,6 +282,7 @@ class Transformer:
         self.imports: dict[str, Module] = {}
         self.module_prefix: str | None = None
         self.include_headers: list[str] = []
+        self.include_libraries: list[str] = []
         self.registered_module_includes: set[str] = set()
         self.active_generic_module: Module | None = None
         self.global_scope: Scope | None = None
@@ -3737,6 +3738,13 @@ def _process_includes(
         if header not in t.include_headers:
             t.include_headers.append(header)
 
+        if node.c is not None:
+            library = _decode_string(node.c.value)
+            if not library:
+                _type_error(p, node.c, "link library cannot be empty")
+            if library not in t.include_libraries:
+                t.include_libraries.append(library)
+
         for prototype in _iter_nodes(node.b):
             name = prototype.a.value
             _check_user_name(p, name, prototype.a.position)
@@ -3807,6 +3815,7 @@ def _prepare_declarations(
     declarations = _process_imports(p, t, declarations)
     ast.a = _link_nodes(declarations)
     ast.include_headers = list(t.include_headers)
+    ast.link_libraries = list(t.include_libraries)
     return declarations
 
 

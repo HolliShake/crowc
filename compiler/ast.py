@@ -408,10 +408,12 @@ def ast_include_statement(
     position: Position,
     file_name: Ast,
     prototypes: Ast | None,
+    link_library: Ast | None = None,
 ) -> Ast:
     node = Ast(AstType.INCLUDE_DECLARATION, position)
     node.a = file_name
     node.b = prototypes
+    node.c = link_library
     return node
 
 

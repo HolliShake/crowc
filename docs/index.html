@@ -1067,8 +1067,8 @@ python -m pip install -r requirements.txt</code></pre>
 
 # macOS/Linux
 ./release/crowc -f ./path/to/program.rv -r</code></pre>
-            <p>When a program imports <code>core:math</code>, pass
-              <code>-l m</code> on Linux and macOS. Do not pass it on Windows.</p>
+            <p><code>core:math</code> declares its math library with <code>link "m"</code>, so CROWC adds it
+              automatically when building an executable.</p>
             <h3>Reuse existing build outputs</h3>
             <ul>
               <li><code>--skip-tinycc</code> reuses the platform runtime library already present in
@@ -1645,6 +1645,8 @@ pub fn answer(): i32 {
             <p><code>include</code> names a C header and contains the C function prototypes and variables needed by the
               CROWC module. A prototype uses CROWC parameter and return type syntax. C's variadic marker
               <code>...</code> is supported for a function's final arguments.</p>
+            <p>Append <code>link "m"</code> after the header path to automatically link a library when building an
+              executable. Libraries declared in imported modules are linked as well.</p>
             <pre data-title="Calling printf"><code>include "&lt;stdio.h&gt;" {
     fn printf(format: const str, ...): i32;
 }
@@ -1658,8 +1660,8 @@ pub fn greet(name: str): void {
               a way to export C symbols through an imported CROWC module.</p>
             <h3>Linking extra C code</h3>
             <p>Pass C files with <code>-s</code>, library paths with <code>-L</code>, and libraries with
-              <code>-l</code>. Each option can be repeated. The <code>-s</code> argument may be a path or a glob
-              pattern.</p>
+              <code>-l</code> when not declared in an include block. Each option can be repeated. The
+              <code>-s</code> argument may be a path or a glob pattern.</p>
             <pre data-title="Terminal" data-lang="shell"><code>python3 main.py -f app.rv -s native/helper.c
 python3 main.py -f app.rv -s 'native/**/*.c' -L ./lib -l helper</code></pre>
           </section>

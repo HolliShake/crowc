@@ -82,9 +82,9 @@ or another directory with a source path:
 ./release/crowc -f ./path/to/program.rv -r
 ```
 
-When a program imports `core:math`, add `-l m` on Linux and macOS. Do not pass
-`-l m` on Windows. The packaging script can reuse existing platform outputs
-with `--skip-tinycc` and `--skip-pyinstaller`.
+`core:math` declares its math library with `link "m"`, so CROWC adds it
+automatically when building an executable. The packaging script can reuse
+existing platform outputs with `--skip-tinycc` and `--skip-pyinstaller`.
 
 ## Command line
 
@@ -113,8 +113,6 @@ python3 main.py --lsp-serve
 
 With `--file` only, the executable is named after the source stem. The default
 transpile output is `out.c`.
-
-On Linux and macOS, pass `-l m` when a program imports `core:math`.
 
 ## Language server
 
@@ -190,6 +188,9 @@ pub fn println(s: str): void {
 
 The include body contains C function prototypes. The header is emitted in the
 generated C module, and the function names are registered in source scope.
+Append `link "m"` after a header path to have the compiler automatically link
+that library when building an executable, including when the include is in an
+imported module.
 Use `include "./local.h" { ... }` for a local header. Existing relative
 headers resolve from the directory containing the `.rv` source file; otherwise
 the C compiler searches for them normally. The form

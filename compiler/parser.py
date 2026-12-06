@@ -4,7 +4,7 @@ from typing import Callable, Literal, NoReturn, Optional
 
 from compiler.ast import Ast, AstType, ast_binary, ast_block_statement, ast_break_statement, ast_continue_statement, ast_empty_statement, ast_postfix, ast_return_statement, ast_terminal, ast_member, ast_index, ast_call, ast_cast, ast_ternary, ast_array, ast_parenthesized, ast_expression_statement, ast_program, ast_unary, ast_variable_initializer, ast_variable_declaration, ast_function_declaration, ast_struct_declaration, ast_union_declaration, ast_public_modifier, ast_pointer_type, ast_array_type, ast_generic_type, ast_if_statement, ast_for_statement, ast_while_statement, ast_do_while_statement, ast_switch_statement, ast_switch_case, ast_import_statement, ast_include_statement, ast_c_function_proto, ast_struct_literal, ast_field_initializer, ast_new, ast_sizeof, ast_result_type
 from compiler.error import raise_compile_error
-from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_INCLUDE, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_USIZE, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, KEY_NEW, KEY_SIZEOF, is_keyword
+from compiler.keyword import KEY_BREAK, KEY_CONTINUE, KEY_FALSE, KEY_FN, KEY_INCLUDE, KEY_LINK, KEY_STRUCT, KEY_UNION, KEY_PUB, KEY_VAR, KEY_LET, KEY_CONST, KEY_RETURN, KEY_NULL, KEY_TRUE, KEY_IF, KEY_ELSE, KEY_SWITCH, KEY_CASE, KEY_DEFAULT, KEY_FOR, KEY_WHILE, KEY_DO, KEY_IMPORT, KEY_AS, KEY_I8, KEY_I16, KEY_I32, KEY_I64, KEY_U8, KEY_U16, KEY_U32, KEY_U64, KEY_USIZE, KEY_F32, KEY_F64, KEY_BOOL, KEY_CHAR, KEY_STR, KEY_VOID, KEY_NEW, KEY_SIZEOF, is_keyword
 from compiler.position import Position
 from compiler.source_file import SourceFile
 from compiler.token import Token, TokenType
@@ -17,7 +17,15 @@ class Parser:
     The content and its length are cached to avoid repeated attribute lookups.
     """
 
-    __slots__ = ("source_file", "content", "length", "index", "position", "lookahead")
+    __slots__ = (
+        "source_file",
+        "content",
+        "length",
+        "index",
+        "position",
+        "lookahead",
+        "link_libraries",
+    )
 
     def __init__(self, source_file: SourceFile):
         self.source_file:SourceFile = source_file
@@ -26,6 +34,7 @@ class Parser:
         self.index:int = 0
         self.position:Position = Position(0, 0)
         self.lookahead:Token = None
+        self.link_libraries: list[str] = []
 
 
 # Longest operators first so that maximal munch works.
@@ -1178,10 +1187,14 @@ def _parse_include_statement(p: Parser) -> Ast:
     pos = p.lookahead.position
     _expect(p, KEY_INCLUDE)
     file_name = _parse_string(p, optional=False)
+    link_library = None
+    if _check(p, KEY_LINK):
+        _expect(p, KEY_LINK)
+        link_library = _parse_string(p, optional=False)
     _expect(p, "{")
     prototypes = _parse_list(p, _parse_include_body, what="C prototype") 
     _expect(p, "}")
-    return ast_include_statement(pos, file_name, prototypes)
+    return ast_include_statement(pos, file_name, prototypes, link_library)
 
 #[private]
 def _parse_field_declaration(p: Parser, modifier_position: Optional[Position]) -> Ast:

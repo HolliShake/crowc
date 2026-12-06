@@ -1406,7 +1406,7 @@ def _apply_alias(
                 break
 
 
-def _generate_dependency(module) -> tuple[str, str | None]:
+def _generate_dependency(module) -> tuple[str, str | None, list[str]]:
     """Return a module's C code and the initializer `main` must call, if aliased."""
     aliases = sorted(module.aliases)
     alias = aliases[0] if aliases else None
@@ -1422,7 +1422,11 @@ def _generate_dependency(module) -> tuple[str, str | None]:
     code = generate_program(
         module.parser, transformed, is_main=False, initializer_name=init_name
     )
-    return code, None if alias is None else init_name
+    return (
+        code,
+        None if alias is None else init_name,
+        list(getattr(transformed, "link_libraries", [])),
+    )
 
 
 def generate(p: Parser) -> str:
@@ -1433,15 +1437,19 @@ def generate(p: Parser) -> str:
 
     units: list[str] = []
     dependency_init_names: list[str] = []
+    link_libraries: list[str] = []
     for module in modules:
         if os.path.realpath(module.path) == root_path:
             continue
-        code, init_name = _generate_dependency(module)
+        code, init_name, module_libraries = _generate_dependency(module)
         units.append(code)
+        link_libraries.extend(module_libraries)
         if init_name is not None:
             dependency_init_names.append(init_name)
 
     transformed_root = transform_ast(p, graph.by_path[root_path].ast, require_main=True)
+    link_libraries.extend(getattr(transformed_root, "link_libraries", []))
+    p.link_libraries = list(dict.fromkeys(link_libraries))
     units.append(
         generate_program(
             p,

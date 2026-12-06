@@ -1,8 +1,7 @@
 
-// Linux/macOS: pass -l m when importing this module. Windows needs no extra
-// library.
+// The include declaration below automatically links libm where required.
 
-include "<stdlib.h>" {
+include "<stdlib.h>" link "m" {
     fn abs(value: i32): i32;
     fn llabs(value: i64): i64;
 }

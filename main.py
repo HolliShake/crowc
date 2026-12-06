@@ -181,7 +181,8 @@ def main() -> int:
         file_data = file.read()
 
     source = SourceFile(file_path, file_data)
-    c_source = generate(parser(source))
+    program_parser = parser(source)
+    c_source = generate(program_parser)
 
     try:
         c_sources = resolve_c_sources(args.c_sources)
@@ -210,7 +211,9 @@ def main() -> int:
             tinyc.compile_string(c_source, 2)
             for c_source_path in c_sources:
                 tinyc.add_file(c_source_path)
-            for library in args.libraries:
+            for library in dict.fromkeys(
+                [*args.libraries, *program_parser.link_libraries]
+            ):
                 if tinyc.add_library(library) != 0:
                     raise TinyCError(f"failed to add library: {library}")
             tinyc.output_file(out_path)
