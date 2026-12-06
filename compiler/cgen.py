@@ -40,6 +40,7 @@ from compiler.ast import (
     is_binary_expression,
 )
 from compiler.error import raise_compile_error
+from compiler.keyword import KEY_NEW, KEY_STRUCT, KEY_UNION
 from compiler.module import ModuleGraph
 from compiler.parser import Parser
 from compiler.transformer import (
@@ -569,7 +570,7 @@ def _array_literal(p: Parser, node: Ast) -> str:
 
 def _new_expression(p: Parser, node: Ast) -> str:
     # `__new` makes its own copy, so `__create` is not needed here.
-    return _constructor_call(p, node.a, "new")
+    return _constructor_call(p, node.a, KEY_NEW)
 
 
 def _panic_call(p: Parser, node: Ast) -> str:
@@ -1182,7 +1183,7 @@ def _type_definition(
         )
         fields.append(f"{field_type} {field_name};")
 
-    if keyword == "union":
+    if keyword == KEY_UNION:
         # Standard C does not allow an empty union.
         if not fields:
             fields.append("char _unused;")
@@ -1241,9 +1242,9 @@ def _type_declaration(
 ) -> tuple[str, str, str]:
     """Return the (name, typedef, definition) of a struct or union."""
     if node.ast_type == AstType.STRUCT_DECLARATION:
-        keyword = "struct"
+        keyword = KEY_STRUCT
     elif node.ast_type == AstType.UNION_DECLARATION:
-        keyword = "union"
+        keyword = KEY_UNION
     else:
         raise_compile_error(p.source_file, "unsupported declaration", node.position)
 

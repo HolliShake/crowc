@@ -42,7 +42,17 @@ from compiler.ast import (
     is_unary_expression,
 )
 from compiler.error import emit_warning, raise_compile_error
-from compiler.keyword import is_keyword
+from compiler.keyword import (
+    KEY_BREAK,
+    KEY_CONTINUE,
+    KEY_FALSE,
+    KEY_INITIALIZER,
+    KEY_NEW,
+    KEY_RETURN,
+    KEY_SWITCH,
+    KEY_TRUE,
+    is_keyword,
+)
 from compiler.module import Module, ModuleGraph, decode_string, resolve_module_path
 from compiler.position import Position
 from compiler.parser import Parser, parse
@@ -1479,7 +1489,7 @@ def _constant_value(p: Parser, node: Ast) -> bool | int | float | None:
     if ast_type == AstType.NUM:
         return float(str(node.value).replace("_", ""))
     if ast_type == AstType.BOOL:
-        return str(node.value).lower() == "true"
+        return str(node.value).lower() == KEY_TRUE
     if ast_type == AstType.CAST:
         value = _constant_value(p, node.a)
         if value is None:
@@ -1620,7 +1630,7 @@ def _fold_binary(p: Parser, ast: Ast) -> Ast:
 
     if isinstance(ast.data_type, Bool):
         ast.ast_type = AstType.BOOL
-        ast.value = "true" if result else "false"
+        ast.value = KEY_TRUE if result else KEY_FALSE
     elif _is_integer(ast.data_type):
         ast.ast_type = AstType.INT
         ast.value = result
@@ -2789,7 +2799,7 @@ def _visit_return_value(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
 
 def _visit_return_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     if t.return_type is None:
-        _type_error(p, ast, "'return' is only allowed inside a function")
+        _type_error(p, ast, f"'{KEY_RETURN}' is only allowed inside a function")
 
     if isinstance(t.return_type, Void):
         if ast.a is not None:
@@ -2845,7 +2855,7 @@ def _visit_switch_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> As
     switch_type = ast.a.data_type
 
     if not _is_integer(switch_type) and not isinstance(switch_type, Char):
-        _type_error(p, ast.a, "'switch' needs an integer or a 'char'")
+        _type_error(p, ast.a, f"'{KEY_SWITCH}' needs an integer or a 'char'")
 
     seen: set[int | str] = set()
 
@@ -2923,13 +2933,13 @@ def _visit_for_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
 
 def _visit_break_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     if t.loop_depth == 0 and t.switch_depth == 0:
-        _type_error(p, ast, "'break' needs a loop or a switch")
+        _type_error(p, ast, f"'{KEY_BREAK}' needs a loop or a switch")
     return ast
 
 
 def _visit_continue_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
     if t.loop_depth == 0:
-        _type_error(p, ast, "'continue' needs a loop")
+        _type_error(p, ast, f"'{KEY_CONTINUE}' needs a loop")
     return ast
 
 
@@ -3411,7 +3421,7 @@ def _create_struct_and_union_helper_function(
 
     for kind, result_type in (
         ("create", struct_or_union_type),
-        ("new", PointerType(struct_or_union_type)),
+        (KEY_NEW, PointerType(struct_or_union_type)),
     ):
         # Build fresh nodes for each helper: linked nodes must not be shared.
         param = ast_variable_initializer(
@@ -3622,8 +3632,10 @@ def _check_reserved_global_names(p: Parser, declarations: list[Ast]) -> None:
             names = []
 
         for name in names:
-            if name.value == "initializer":
-                _type_error(p, name, "'initializer' is reserved by the compiler")
+            if name.value == KEY_INITIALIZER:
+                _type_error(
+                    p, name, f"'{KEY_INITIALIZER}' is reserved by the compiler"
+                )
 
 
 def _check_main_function(

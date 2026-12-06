@@ -1,12 +1,12 @@
 
 // The include declaration below automatically links libm where required.
 
-include "<stdlib.h>" link "m" {
+include "<stdlib.h>" {
     fn abs(value: i32): i32;
     fn llabs(value: i64): i64;
 }
 
-include "<math.h>" {
+include "<math.h>" link "m" {
     fn fabs(x: f64): f64;
     fn floor(x: f64): f64;
     fn ceil(x: f64): f64;
