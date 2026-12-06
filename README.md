@@ -9,6 +9,84 @@ executables with TinyCC.
 
 Source files use the `.rv` extension.
 
+## Clone and install
+
+Clone the repository with its TinyCC and VS Code extension submodules:
+
+```sh
+git clone --recurse-submodules https://github.com/HolliShake/crowc.git
+cd crowc
+```
+
+If the repository was cloned without submodules, initialize them from the
+repository root:
+
+```sh
+git submodule update --init --recursive
+```
+
+Use Python 3.10 or newer. Install the platform build tools before packaging:
+
+- Windows: install MinGW-w64 and make sure `gcc` is available on `PATH`.
+- macOS: install the Xcode Command Line Tools with `xcode-select --install`.
+- Debian/Ubuntu: install `python3`, `python3-venv`, `build-essential`, and `git`:
+
+  ```sh
+  sudo apt update
+  sudo apt install python3 python3-venv build-essential git
+  ```
+
+Create and activate a virtual environment, then install PyInstaller from
+`requirements.txt`:
+
+```powershell
+# Windows PowerShell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+```sh
+# macOS/Linux
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+## Build and install a release
+
+From the repository root, build a release for the current operating system:
+
+```sh
+python package.py
+```
+
+The build requires the TinyCC submodule, PyInstaller, and a C compiler. Windows
+uses the checked-in `third_party/tinycc/win32/build-tcc.bat` with MinGW-w64;
+macOS and Linux use TinyCC's `configure` script and `make`. The script builds
+for the host platform and does not cross-compile. To select a compiler, pass
+`--compiler PATH`, for example `python package.py --compiler clang`.
+
+The distributable is assembled in `release/`, with `crowc.exe` on Windows or
+`crowc` on macOS/Linux, the `core/` and `tests/` directories, and the TinyCC
+runtime library, headers, and support archive. Run it from the repository root
+or another directory with a source path:
+
+```sh
+# Windows PowerShell
+.\release\crowc.exe -f .\path\to\program.rv -r
+
+# macOS/Linux
+./release/crowc -f ./path/to/program.rv -r
+```
+
+When a program imports `core:c` (including indirectly through `core:io`), add
+`-l m` on Linux and macOS. Do not pass `-l m` on Windows. The packaging script
+can reuse existing platform outputs with `--skip-tinycc` and
+`--skip-pyinstaller`.
+
 ## Command line
 
 ```text
