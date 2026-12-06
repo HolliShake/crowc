@@ -1067,7 +1067,7 @@ python -m pip install -r requirements.txt</code></pre>
 
 # macOS/Linux
 ./release/crowc -f ./path/to/program.rv -r</code></pre>
-            <p>When a program imports <code>core:c</code>, directly or through <code>core:io</code>, pass
+            <p>When a program imports <code>core:math</code>, pass
               <code>-l m</code> on Linux and macOS. Do not pass it on Windows.</p>
             <h3>Reuse existing build outputs</h3>
             <ul>
@@ -1812,8 +1812,7 @@ fn main(): i32 {
               string functions. Allocation sizes are byte counts expressed as <code>usize</code>; generic memory
               functions accept <code>*void</code>, while string functions work with null-terminated <code>*char</code>
               values.</p>
-            <p>On Linux and macOS, pass <code>-l m</code> when a program imports <code>core:c</code>, directly or
-              indirectly (including through <code>core:io</code>).</p>
+            <p>Math wrappers are provided separately by <code>core:math</code>.</p>
             <div class="table-wrap">
               <table>
                 <thead>

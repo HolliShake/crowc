@@ -82,10 +82,9 @@ or another directory with a source path:
 ./release/crowc -f ./path/to/program.rv -r
 ```
 
-When a program imports `core:c` (including indirectly through `core:io`), add
-`-l m` on Linux and macOS. Do not pass `-l m` on Windows. The packaging script
-can reuse existing platform outputs with `--skip-tinycc` and
-`--skip-pyinstaller`.
+When a program imports `core:math`, add `-l m` on Linux and macOS. Do not pass
+`-l m` on Windows. The packaging script can reuse existing platform outputs
+with `--skip-tinycc` and `--skip-pyinstaller`.
 
 ## Command line
 
@@ -115,8 +114,7 @@ python3 main.py --lsp-serve
 With `--file` only, the executable is named after the source stem. The default
 transpile output is `out.c`.
 
-On Linux and macOS, pass `-l m` when a program imports `core:c`, including
-indirectly through `core:io`.
+On Linux and macOS, pass `-l m` when a program imports `core:math`.
 
 ## Language server
 
