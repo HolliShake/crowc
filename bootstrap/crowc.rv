@@ -1,6 +1,6 @@
 import "./ast.rv" as ast;
 import "./parser.rv" as parser;
-import "./sourcefile.rv" as sourcefile;
+import "./source_file.rv" as source_file;
 import "./transformer.rv" as transformer;
 import "./module.rv" as modules;
 import "./cgen.rv" as cgen;
@@ -305,7 +305,7 @@ fn write_text(path: str, text: str): bool {
 fn destroy_compilation(
     state: *transformer.Transformer,
     parsed: *parser.Parser,
-    source: *sourcefile.SourceFile,
+    source: *source_file.SourceFile,
     input: *fileio.File,
     module_name: str
 ): void {
@@ -378,7 +378,7 @@ fn compile_with_options(options: *Options): i32 {
         c.console_write_error_string("\n");
         return 1;
     }
-    const source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+    const source: *source_file.SourceFile = new source_file.SourceFile {
         file_path = options.file,
         file_data = input.file_data
     };

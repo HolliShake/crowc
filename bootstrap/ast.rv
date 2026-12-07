@@ -1,4 +1,4 @@
-import "./type.rv" as type;
+import "./typetag.rv" as typetag;
 
 pub const ast_idn: i32 = 1;
 pub const ast_int: i32 = 2;
@@ -94,7 +94,7 @@ pub struct Ast {
     pub kind: i32;
     pub line: i32;
     pub column: i32;
-    pub data_type: *type.TypeTag;
+    pub data_type: *typetag.TypeTag;
     pub is_const: bool;
     pub address_of: bool;
     pub value: str;
@@ -119,4 +119,40 @@ pub struct Ast {
     pub generic_type_guard: str;
     pub generic_function_guard: str;
     pub allocation_next: *Ast;
+
+    fn construct(): void {
+        self.a = null;
+        self.b = null;
+        self.c = null;
+        self.d = null;
+        self.next = null;
+        self.generic_parameters = null;
+        self.generic_arguments = null;
+        self.value = "";
+        self.number = 0;
+        self.data_type = null;
+        self.is_const = false;
+        self.address_of = false;
+        self.variadic = false;
+        self.helper = "";
+        self.has_construct = false;
+        self.has_dynamic = false;
+        self.result_wrap = false;
+        self.result_is_error = false;
+        self.error_call = false;
+        self.panic_call = false;
+        self.array_helper = "";
+        self.c_type_override = "";
+        self.generic_type_guard = "";
+        self.generic_function_guard = "";
+        self.allocation_next = null;
+    }
+}
+
+pub fn create_ast_node(kind: i32, line: i32, column: i32): *Ast {
+    return new Ast {
+        kind = kind,
+        line = line,
+        column = column
+    };
 }

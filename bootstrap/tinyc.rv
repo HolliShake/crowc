@@ -1,5 +1,5 @@
 import "core:file/fileio" as fileio;
-import "./sourcefile.rv" as sourcefile;
+import "./source_file.rv" as source_file;
 import "core:path/path" as path;
 import "core:libtcc/libtcc" as libtcc;
 import "core:c" as c;
@@ -18,7 +18,7 @@ pub struct AddedFile {
 
 pub struct TinyC {
     pub state: *void;
-    pub source_file: *sourcefile.SourceFile;
+    pub source_file: *source_file.SourceFile;
     pub added_files: *AddedFile;
     pub last_error: str;
 }
@@ -28,7 +28,7 @@ fn set_failure(context: *TinyC, message: str): bool {
     return false;
 }
 
-pub fn create(source_file: *sourcefile.SourceFile): *TinyC {
+pub fn create(source_file: *source_file.SourceFile): *TinyC {
     const state: *void = libtcc.create();
     if (state == null) return null;
     const context: *TinyC = new TinyC {

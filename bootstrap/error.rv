@@ -1,6 +1,6 @@
 import "core:c" as c;
 import "core:stringbuilder" as stringbuilder;
-import "./sourcefile.rv" as sourcefile;
+import "./source_file.rv" as source_file;
 
 const diagnostic_padding: i32 = 4;
 
@@ -111,7 +111,7 @@ fn invalid_position(): void {
 }
 
 pub fn format_diagnostic(
-    file: *sourcefile.SourceFile,
+    file: *source_file.SourceFile,
     message: str,
     line: i32,
     column: i32,
@@ -204,7 +204,7 @@ pub fn format_diagnostic(
 }
 
 pub fn format_error(
-    file: *sourcefile.SourceFile,
+    file: *source_file.SourceFile,
     message: str,
     line: i32,
     column: i32
@@ -213,7 +213,7 @@ pub fn format_error(
 }
 
 pub fn format_warning(
-    file: *sourcefile.SourceFile,
+    file: *source_file.SourceFile,
     message: str,
     line: i32,
     column: i32
@@ -222,7 +222,7 @@ pub fn format_warning(
 }
 
 pub fn raise_compile_error(
-    file: *sourcefile.SourceFile,
+    file: *source_file.SourceFile,
     message: str,
     line: i32,
     column: i32
@@ -234,7 +234,7 @@ pub fn raise_compile_error(
 }
 
 pub fn emit_warning(
-    file: *sourcefile.SourceFile,
+    file: *source_file.SourceFile,
     message: str,
     line: i32,
     column: i32

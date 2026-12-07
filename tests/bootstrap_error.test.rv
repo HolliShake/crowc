@@ -1,10 +1,10 @@
 import "../bootstrap/error.rv" as error;
 import "../bootstrap/error_callback.rv" as error_callback;
-import "../bootstrap/sourcefile.rv" as sourcefile;
+import "../bootstrap/source_file.rv" as source_file;
 import "core:c" as c;
 
 fn main(): i32 {
-    const file: *sourcefile.SourceFile = new sourcefile.SourceFile {
+    const file: *source_file.SourceFile = new source_file.SourceFile {
         file_path = "sample.rv",
         file_data = "first\n\tbad\r\nthird\n"
     };

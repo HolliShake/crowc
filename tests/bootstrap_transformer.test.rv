@@ -1,18 +1,18 @@
 import "../bootstrap/ast.rv" as ast;
 import "../bootstrap/parser.rv" as parser;
 import "../bootstrap/scope.rv" as scope;
-import "../bootstrap/sourcefile.rv" as sourcefile;
+import "../bootstrap/source_file.rv" as source_file;
 import "../bootstrap/transformer.rv" as transformer;
 import "../bootstrap/module.rv" as modules;
 import "../bootstrap/function.rv" as functions;
-import "../bootstrap/type.rv" as type;
+import "../bootstrap/typetag.rv" as typetag;
 import "core:file/fileio" as fileio;
 import "core:c" as c;
 
 fn main(): i32 {
     const helper_function: *functions.Function = functions.create("sample");
     if (helper_function == null
-        || !functions.add_parameter(helper_function, "value", type.named_type("i32"))
+        || !functions.add_parameter(helper_function, "value", typetag.named_type("i32"))
         || !functions.append_code(helper_function, "return value;")
         || helper_function.parameters == null
         || helper_function.code_buffer == null) return 45;
@@ -37,26 +37,26 @@ fn main(): i32 {
     ));
     if (parsed == null || parsed.kind != ast.ast_program) return 1;
 
-    const widget: *type.TypeTag = transformer.register_struct(
+    const widget: *typetag.TypeTag = transformer.register_struct(
         state, state.global_scope, "Widget", "test", true
     );
-    if (widget == null || widget.kind != type.type_struct) return 2;
+    if (widget == null || widget.kind != typetag.type_struct) return 2;
 
     const declaration: *ast.Ast = parsed.a;
     if (declaration == null || declaration.b == null || declaration.b.b == null) return 40;
     if (declaration.b.b.kind != ast.ast_pointer_type) return 41;
-    const pointer_type: *type.TypeTag = transformer.resolve_type(
+    const pointer_type: *typetag.TypeTag = transformer.resolve_type(
         state, state.global_scope, declaration.b.b
     );
     if (pointer_type == null) return 30;
-    if (pointer_type.kind != type.type_pointer) return 3;
-    if (pointer_type.element_type.kind != type.type_pointer) return 4;
-    if (pointer_type.element_type.element_type.kind != type.type_signed_int) return 5;
+    if (pointer_type.kind != typetag.type_pointer) return 3;
+    if (pointer_type.element_type.kind != typetag.type_pointer) return 4;
+    if (pointer_type.element_type.element_type.kind != typetag.type_signed_int) return 5;
 
-    const named_type: *type.TypeTag = transformer.resolve_type(
+    const named_type: *typetag.TypeTag = transformer.resolve_type(
         state, state.global_scope, declaration.b.next.b
     );
-    if (named_type == null || !type.same_type(named_type, widget)) return 6;
+    if (named_type == null || !typetag.same_type(named_type, widget)) return 6;
 
     const local_scope: *scope.Scope = transformer.create_scope(state.global_scope);
     if (scope.find(local_scope, "i32") == null) return 7;
@@ -70,15 +70,15 @@ fn main(): i32 {
         declaration_state.global_scope, "Record"
     );
     if (record_variable == null) return 9;
-    const first_field: *type.TypeField = record_variable.data_type.fields as *type.TypeField;
-    if (first_field == null || !type.string_equal(first_field.name, "value")) return 10;
+    const first_field: *typetag.TypeField = record_variable.data_type.fields as *typetag.TypeField;
+    if (first_field == null || !typetag.string_equal(first_field.name, "value")) return 10;
     if (first_field.is_public) return 11;
-    const second_field: *type.TypeField = first_field.next as *type.TypeField;
+    const second_field: *typetag.TypeField = first_field.next as *typetag.TypeField;
     if (second_field == null || !second_field.is_public) return 12;
 
-    const wide: *type.TypeTag = type.named_type("i32");
-    const narrow: *type.TypeTag = type.named_type("i16");
-    if (!type.can_store(wide, narrow) || type.can_store(narrow, wide)) return 13;
+    const wide: *typetag.TypeTag = typetag.named_type("i32");
+    const narrow: *typetag.TypeTag = typetag.named_type("i16");
+    if (!typetag.can_store(wide, narrow) || typetag.can_store(narrow, wide)) return 13;
 
     const simple_program: *ast.Ast = parser.parse(parser.parser(
         "fn main(): i32 { var count: i32 = 1 + 2; if (count > 0) { count += 1; } return count; }"
@@ -104,8 +104,8 @@ fn main(): i32 {
     );
     const imported_type_state: *transformer.Transformer =
         transformer.create_transformer();
-    const imported_type_source: *sourcefile.SourceFile =
-        new sourcefile.SourceFile {
+    const imported_type_source: *source_file.SourceFile =
+        new source_file.SourceFile {
             file_path = "tests/bootstrap_transformer.test.rv",
             file_data = imported_type_text
         };
@@ -120,17 +120,17 @@ fn main(): i32 {
     const file_ast: *ast.Ast = parser.parse(parser.parser(file.file_data));
     if (file_ast == null) return 15;
     const file_state: *transformer.Transformer = transformer.create_transformer();
-    const file_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+    const file_source: *source_file.SourceFile = new source_file.SourceFile {
         file_path = "tests/module/file.rv",
         file_data = file.file_data
     };
     transformer.set_source_file(file_state, file_source);
     if (!transformer.transform_program(file_state, file_ast, "file")) return 16;
     const add_variable: *scope.Variable = scope.find(file_state.global_scope, "add");
-    if (add_variable == null || add_variable.data_type.kind != type.type_function) return 17;
+    if (add_variable == null || add_variable.data_type.kind != typetag.type_function) return 17;
     if (add_variable.data_type.parameter_count != 2) return 18;
     const array_variable: *scope.Variable = scope.find(file_state.global_scope, "my_arr");
-    if (array_variable == null || array_variable.data_type.kind != type.type_array) return 19;
+    if (array_variable == null || array_variable.data_type.kind != typetag.type_array) return 19;
     file.destroy();
     return 0;
 }

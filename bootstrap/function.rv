@@ -1,8 +1,8 @@
-import "./type.rv" as type;
+import "./typetag.rv" as typetag;
 
 pub struct Parameter {
     pub name: str;
-    pub type_tag: *type.TypeTag;
+    pub type_tag: *typetag.TypeTag;
     pub next: *Parameter;
 }
 
@@ -13,7 +13,7 @@ pub struct CodeChunk {
 
 pub struct Function {
     pub name: str;
-    pub return_type: *type.TypeTag;
+    pub return_type: *typetag.TypeTag;
     pub parameters: *Parameter;
     pub parameters_tail: *Parameter;
     pub code_buffer: *CodeChunk;
@@ -27,7 +27,7 @@ pub fn create(name: str): *Function {
 pub fn add_parameter(
     function: *Function,
     name: str,
-    type_tag: *type.TypeTag
+    type_tag: *typetag.TypeTag
 ): bool {
     if (function == null || name == null || type_tag == null) return false;
     const parameter: *Parameter = new Parameter {

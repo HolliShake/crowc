@@ -1,4 +1,4 @@
-import "./type.rv" as type;
+import "./typetag.rv" as typetag;
 
 pub const scope_global: i32 = 1;
 pub const scope_local: i32 = 2;
@@ -9,7 +9,7 @@ pub const scope_union: i32 = 5;
 pub struct Variable {
     pub name: str;
     pub file_name: str;
-    pub data_type: *type.TypeTag;
+    pub data_type: *typetag.TypeTag;
     pub is_const: bool;
     pub is_parameter: bool;
     pub is_public: bool;
@@ -38,7 +38,7 @@ pub fn create_scope(kind: i32, parent: *Scope): *Scope {
     return child;
 }
 
-pub fn destroy(scope: *Scope, destroyer: *type.TypeDestroyer): void {
+pub fn destroy(scope: *Scope, destroyer: *typetag.TypeDestroyer): void {
     if (scope == null) return;
 
     let child: *Scope = scope.children;
@@ -51,7 +51,7 @@ pub fn destroy(scope: *Scope, destroyer: *type.TypeDestroyer): void {
     let variable: *Variable = scope.variables;
     while (variable != null) {
         const next: *Variable = variable.next;
-        type.add_to_destroyer(destroyer, variable.data_type);
+        typetag.add_to_destroyer(destroyer, variable.data_type);
         variable.free();
         variable = next;
     }
@@ -62,7 +62,7 @@ pub fn find_local(scope: *Scope, name: str): *Variable {
     if (scope == null) return null;
     let variable: *Variable = scope.variables;
     while (variable != null) {
-        if (type.string_equal(variable.name, name)) return variable;
+        if (typetag.string_equal(variable.name, name)) return variable;
         variable = variable.next;
     }
     return null;
@@ -81,7 +81,7 @@ pub fn find(scope: *Scope, name: str): *Variable {
 pub fn define(
     scope: *Scope,
     name: str,
-    data_type: *type.TypeTag,
+    data_type: *typetag.TypeTag,
     is_const: bool,
     is_public: bool
 ): bool {

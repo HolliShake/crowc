@@ -7,22 +7,27 @@ fn main(): i32 {
         || position_state.lookahead.position == null
         || position_state.lookahead.position.line != 0
         || position_state.lookahead.position.column != 0) return 50;
+    parser.destroy(position_state);
 
     const source: str = "struct Box<T> { value: T; fn get(): T { return self.value; } pub fn echo<U>(value: U): U { return value; } }\nfn main(): i32 { let text: str = \"ok\"; let number: i32 = 0x2a; let nested: Box<Box<i32>> = Box<Box<i32>> { value = Box<i32> { value = 1 } }; let computed: i32 = (1 + 2) * 3 / 2 % 4; computed += 1; if (number >= 42): 1, 2; for (let i: i32 = 0; i < 1; i++) { switch (i) { case 0: continue; default: break; } } return nested.echo<i32>(nested.get().value); }";
     const state: *parser.Parser = parser.parser(source);
     const tree: *ast.Ast = parser.parse(state);
     if (tree == null || tree.kind != ast.ast_program) return 1;
+    parser.destroy(state);
 
     const invalid_state: *parser.Parser = parser.parser("fn f(): void { let x: i32 = ; }");
     const invalid_tree: *ast.Ast = parser.parse(invalid_state);
     if (invalid_tree != null || invalid_state.error == null) return 2;
+    parser.destroy(invalid_state);
 
     const lexical_state: *parser.Parser = parser.parser("/*");
     const lexical_tree: *ast.Ast = parser.parse(lexical_state);
     if (lexical_tree != null || lexical_state.error == null) return 3;
+    parser.destroy(lexical_state);
 
     const declarations_state: *parser.Parser = parser.parser("import \"core:io\" as io; include \"<stdio.h>\" { const stderr: *void; fn printf(format: str, ...): i32; } union Value { integer: i32; }");
     const declarations_tree: *ast.Ast = parser.parse(declarations_state);
     if (declarations_tree == null) return 4;
+    parser.destroy(declarations_state);
     return 0;
 }

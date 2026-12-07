@@ -1,5 +1,5 @@
 import "./error.rv" as error;
-import "./sourcefile.rv" as sourcefile;
+import "./source_file.rv" as source_file;
 import "core:c" as c;
 
 fn is_digit(value: char): bool {
@@ -50,7 +50,7 @@ fn copy_range(value: str, start: usize, end: usize): str {
 
 pub fn remap_source_error(
     message: str,
-    file: *sourcefile.SourceFile
+    file: *source_file.SourceFile
 ): str {
     if (message == null || file == null || file.file_path == null) return message;
     const length: usize = c.string_length(message);

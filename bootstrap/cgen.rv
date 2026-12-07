@@ -1,21 +1,21 @@
 import "./ast.rv" as ast;
-import "./sourcefile.rv" as sourcefile;
+import "./source_file.rv" as source_file;
 import "./transformer.rv" as transformer;
 import "./module.rv" as modules;
-import "./type.rv" as type;
+import "./typetag.rv" as typetag;
 import "./error.rv" as error;
 import "core:c" as c;
 import "core:stringbuilder" as stringbuilder;
 
 pub struct GeneratedArray {
-    pub data_type: *type.TypeTag;
-    pub get_result_type: *type.TypeTag;
+    pub data_type: *typetag.TypeTag;
+    pub get_result_type: *typetag.TypeTag;
     pub has_set: bool;
     pub next: *GeneratedArray;
 }
 
 pub struct GeneratedType {
-    pub data_type: *type.TypeTag;
+    pub data_type: *typetag.TypeTag;
     pub declaration: *ast.Ast;
     pub emitted: bool;
     pub active: bool;
@@ -28,7 +28,7 @@ pub struct GeneratedPath {
 }
 
 pub struct Generator {
-    pub source_file: *sourcefile.SourceFile;
+    pub source_file: *source_file.SourceFile;
     pub module_name: str;
     pub arrays: *GeneratedArray;
     pub arrays_tail: *GeneratedArray;
@@ -120,35 +120,35 @@ fn compile_error(generator: *Generator, node: *ast.Ast, message: str): void {
 }
 
 fn is_c_keyword(name: str): bool {
-    return type.string_equal(name, "auto") || type.string_equal(name, "break")
-        || type.string_equal(name, "case") || type.string_equal(name, "char")
-        || type.string_equal(name, "const") || type.string_equal(name, "continue")
-        || type.string_equal(name, "default") || type.string_equal(name, "do")
-        || type.string_equal(name, "double") || type.string_equal(name, "else")
-        || type.string_equal(name, "enum") || type.string_equal(name, "extern")
-        || type.string_equal(name, "float") || type.string_equal(name, "for")
-        || type.string_equal(name, "goto") || type.string_equal(name, "if")
-        || type.string_equal(name, "inline") || type.string_equal(name, "int")
-        || type.string_equal(name, "long") || type.string_equal(name, "register")
-        || type.string_equal(name, "restrict") || type.string_equal(name, "return")
-        || type.string_equal(name, "short") || type.string_equal(name, "signed")
-        || type.string_equal(name, "sizeof") || type.string_equal(name, "static")
-        || type.string_equal(name, "struct") || type.string_equal(name, "switch")
-        || type.string_equal(name, "typedef") || type.string_equal(name, "union")
-        || type.string_equal(name, "unsigned") || type.string_equal(name, "void")
-        || type.string_equal(name, "volatile") || type.string_equal(name, "while")
-        || type.string_equal(name, "_Alignas") || type.string_equal(name, "_Alignof")
-        || type.string_equal(name, "_Atomic") || type.string_equal(name, "_Bool")
-        || type.string_equal(name, "_Complex") || type.string_equal(name, "_Generic")
-        || type.string_equal(name, "_Imaginary") || type.string_equal(name, "_Noreturn")
-        || type.string_equal(name, "_Static_assert")
-        || type.string_equal(name, "_Thread_local")
-        || type.string_equal(name, "alignas") || type.string_equal(name, "alignof")
-        || type.string_equal(name, "bool") || type.string_equal(name, "constexpr")
-        || type.string_equal(name, "false") || type.string_equal(name, "nullptr")
-        || type.string_equal(name, "static_assert")
-        || type.string_equal(name, "thread_local") || type.string_equal(name, "true")
-        || type.string_equal(name, "typeof") || type.string_equal(name, "typeof_unqual");
+    return typetag.string_equal(name, "auto") || typetag.string_equal(name, "break")
+        || typetag.string_equal(name, "case") || typetag.string_equal(name, "char")
+        || typetag.string_equal(name, "const") || typetag.string_equal(name, "continue")
+        || typetag.string_equal(name, "default") || typetag.string_equal(name, "do")
+        || typetag.string_equal(name, "double") || typetag.string_equal(name, "else")
+        || typetag.string_equal(name, "enum") || typetag.string_equal(name, "extern")
+        || typetag.string_equal(name, "float") || typetag.string_equal(name, "for")
+        || typetag.string_equal(name, "goto") || typetag.string_equal(name, "if")
+        || typetag.string_equal(name, "inline") || typetag.string_equal(name, "int")
+        || typetag.string_equal(name, "long") || typetag.string_equal(name, "register")
+        || typetag.string_equal(name, "restrict") || typetag.string_equal(name, "return")
+        || typetag.string_equal(name, "short") || typetag.string_equal(name, "signed")
+        || typetag.string_equal(name, "sizeof") || typetag.string_equal(name, "static")
+        || typetag.string_equal(name, "struct") || typetag.string_equal(name, "switch")
+        || typetag.string_equal(name, "typedef") || typetag.string_equal(name, "union")
+        || typetag.string_equal(name, "unsigned") || typetag.string_equal(name, "void")
+        || typetag.string_equal(name, "volatile") || typetag.string_equal(name, "while")
+        || typetag.string_equal(name, "_Alignas") || typetag.string_equal(name, "_Alignof")
+        || typetag.string_equal(name, "_Atomic") || typetag.string_equal(name, "_Bool")
+        || typetag.string_equal(name, "_Complex") || typetag.string_equal(name, "_Generic")
+        || typetag.string_equal(name, "_Imaginary") || typetag.string_equal(name, "_Noreturn")
+        || typetag.string_equal(name, "_Static_assert")
+        || typetag.string_equal(name, "_Thread_local")
+        || typetag.string_equal(name, "alignas") || typetag.string_equal(name, "alignof")
+        || typetag.string_equal(name, "bool") || typetag.string_equal(name, "constexpr")
+        || typetag.string_equal(name, "false") || typetag.string_equal(name, "nullptr")
+        || typetag.string_equal(name, "static_assert")
+        || typetag.string_equal(name, "thread_local") || typetag.string_equal(name, "true")
+        || typetag.string_equal(name, "typeof") || typetag.string_equal(name, "typeof_unqual");
 }
 
 fn append_name(
@@ -273,7 +273,7 @@ fn emit_literal_string(
     else append_char(builder, '"');
 }
 
-fn append_type(builder: *stringbuilder.StringBuilder, data_type: *type.TypeTag): void {
+fn append_type(builder: *stringbuilder.StringBuilder, data_type: *typetag.TypeTag): void {
     if (data_type == null || data_type.c_name == null) {
         append(builder, "void");
         return;
@@ -283,9 +283,9 @@ fn append_type(builder: *stringbuilder.StringBuilder, data_type: *type.TypeTag):
 
 fn append_const_type(
     builder: *stringbuilder.StringBuilder,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): void {
-    if (data_type.kind == type.type_pointer || data_type.kind == type.type_str) {
+    if (data_type.kind == typetag.type_pointer || data_type.kind == typetag.type_str) {
         append_type(builder, data_type);
         append(builder, " const");
     } else {
@@ -391,14 +391,14 @@ fn collect_include_metadata(
     }
 }
 
-fn add_array_type(generator: *Generator, data_type: *type.TypeTag): void {
+fn add_array_type(generator: *Generator, data_type: *typetag.TypeTag): void {
     if (data_type == null) return;
-    if (data_type.kind == type.type_array) {
+    if (data_type.kind == typetag.type_array) {
         add_array_type(generator, data_type.element_type);
     } else return;
     let item: *GeneratedArray = generator.arrays;
     while (item != null) {
-        if (type.same_type(item.data_type, data_type)) return;
+        if (typetag.same_type(item.data_type, data_type)) return;
         item = item.next;
     }
     const array: *GeneratedArray = new GeneratedArray { data_type = data_type };
@@ -409,11 +409,11 @@ fn add_array_type(generator: *Generator, data_type: *type.TypeTag): void {
 
 fn find_generated_array(
     generator: *Generator,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): *GeneratedArray {
     let item: *GeneratedArray = generator.arrays;
     while (item != null) {
-        if (type.same_type(item.data_type, data_type)) return item;
+        if (typetag.same_type(item.data_type, data_type)) return item;
         item = item.next;
     }
     return null;
@@ -426,25 +426,25 @@ fn collect_expression_metadata(
     if (node == null) return;
     if (node.data_type != null) {
         add_array_type(generator, node.data_type);
-        if (node.data_type.kind == type.type_result
-            || type.string_equal(node.data_type.name, "Error")) {
+        if (node.data_type.kind == typetag.type_result
+            || typetag.string_equal(node.data_type.name, "Error")) {
             add_generated_type(generator, node.data_type, null);
         }
     }
     if (node.kind == ast.ast_call) {
         if (node.panic_call) generator.panic_used = true;
-        if (type.string_equal(node.array_helper, "get")
-            || type.string_equal(node.array_helper, "set")) {
+        if (typetag.string_equal(node.array_helper, "get")
+            || typetag.string_equal(node.array_helper, "set")) {
             const receiver: *ast.Ast = node.a.a;
             if (receiver != null && receiver.data_type != null
-                && receiver.data_type.kind == type.type_array) {
+                && receiver.data_type.kind == typetag.type_array) {
                 add_array_type(generator, receiver.data_type);
                 let array: *GeneratedArray =
                     find_generated_array(generator, receiver.data_type);
-                if (array != null && type.string_equal(node.array_helper, "get")) {
+                if (array != null && typetag.string_equal(node.array_helper, "get")) {
                     array.get_result_type = node.data_type;
                 }
-                if (array != null && type.string_equal(node.array_helper, "set")) {
+                if (array != null && typetag.string_equal(node.array_helper, "set")) {
                     array.has_set = true;
                 }
             }
@@ -466,7 +466,7 @@ fn collect_statement_arrays(generator: *Generator, head: *ast.Ast): void {
             let item: *ast.Ast = node.a;
             while (item != null) {
                 add_array_type(generator, item.b.data_type);
-                if (type.string_equal(item.b.data_type.name, "Error")) {
+                if (typetag.string_equal(item.b.data_type.name, "Error")) {
                     add_generated_type(generator, item.b.data_type, null);
                 }
                 item = item.next;
@@ -490,7 +490,7 @@ fn collect_statement_arrays(generator: *Generator, head: *ast.Ast): void {
                 let item: *ast.Ast = node.a.a;
                 while (item != null) {
                     add_array_type(generator, item.b.data_type);
-                    if (type.string_equal(item.b.data_type.name, "Error")) {
+                    if (typetag.string_equal(item.b.data_type.name, "Error")) {
                         add_generated_type(generator, item.b.data_type, null);
                     }
                     item = item.next;
@@ -519,7 +519,7 @@ fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
                 if (member.kind == ast.ast_public_modifier) member = member.a;
                 if (member.kind != ast.ast_fn_declaration) {
                     add_array_type(generator, member.b.data_type);
-                    if (type.string_equal(member.b.data_type.name, "Error")) {
+                    if (typetag.string_equal(member.b.data_type.name, "Error")) {
                         add_generated_type(generator, member.b.data_type, null);
                     }
                 }
@@ -527,13 +527,13 @@ fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
             }
         } else if (actual.kind == ast.ast_fn_declaration) {
             add_array_type(generator, actual.c.data_type);
-            if (type.string_equal(actual.c.data_type.name, "Error")) {
+            if (typetag.string_equal(actual.c.data_type.name, "Error")) {
                 add_generated_type(generator, actual.c.data_type, null);
             }
             let parameter: *ast.Ast = actual.b;
             while (parameter != null) {
                 add_array_type(generator, parameter.b.data_type);
-                if (type.string_equal(parameter.b.data_type.name, "Error")) {
+                if (typetag.string_equal(parameter.b.data_type.name, "Error")) {
                     add_generated_type(generator, parameter.b.data_type, null);
                 }
                 parameter = parameter.next;
@@ -545,7 +545,7 @@ fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
             let item: *ast.Ast = actual.a;
             while (item != null) {
                 add_array_type(generator, item.b.data_type);
-                if (type.string_equal(item.b.data_type.name, "Error")) {
+                if (typetag.string_equal(item.b.data_type.name, "Error")) {
                     add_generated_type(generator, item.b.data_type, null);
                 }
                 item = item.next;
@@ -557,13 +557,13 @@ fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
 
 fn add_generated_type(
     generator: *Generator,
-    data_type: *type.TypeTag,
+    data_type: *typetag.TypeTag,
     declaration: *ast.Ast
 ): void {
     if (data_type == null) return;
     let item: *GeneratedType = generator.types;
     while (item != null) {
-        if (type.same_type(item.data_type, data_type)) {
+        if (typetag.same_type(item.data_type, data_type)) {
             if (item.declaration == null) item.declaration = declaration;
             return;
         }
@@ -576,22 +576,22 @@ fn add_generated_type(
     if (generator.types_tail == null) generator.types = generated;
     else generator.types_tail.next = generated;
     generator.types_tail = generated;
-    if (data_type.kind == type.type_array) {
+    if (data_type.kind == typetag.type_array) {
         add_array_type(generator, data_type);
         add_generated_type(generator, data_type.element_type, null);
-    } else if (data_type.kind == type.type_struct || data_type.kind == type.type_union
-        || data_type.kind == type.type_result) {
-        let field: *type.TypeField = data_type.fields as *type.TypeField;
+    } else if (data_type.kind == typetag.type_struct || data_type.kind == typetag.type_union
+        || data_type.kind == typetag.type_result) {
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
         while (field != null) {
-            if (field.data_type.kind != type.type_function
-                && field.data_type.kind != type.type_pointer
-                && (field.data_type.kind == type.type_array
-                    || field.data_type.kind == type.type_struct
-                    || field.data_type.kind == type.type_union
-                    || field.data_type.kind == type.type_result)) {
+            if (field.data_type.kind != typetag.type_function
+                && field.data_type.kind != typetag.type_pointer
+                && (field.data_type.kind == typetag.type_array
+                    || field.data_type.kind == typetag.type_struct
+                    || field.data_type.kind == typetag.type_union
+                    || field.data_type.kind == typetag.type_result)) {
                 add_generated_type(generator, field.data_type, null);
             }
-            field = field.next as *type.TypeField;
+            field = field.next as *typetag.TypeField;
         }
     }
 }
@@ -616,7 +616,7 @@ fn collect_generated_types(generator: *Generator, program: *ast.Ast): void {
 
 fn emit_array_definition(
     builder: *stringbuilder.StringBuilder,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): void {
     append(builder, "struct ");
     append_type(builder, data_type);
@@ -653,7 +653,7 @@ fn is_c_constant(node: *ast.Ast): bool {
     if (node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
         || node.kind == ast.ast_unaryminus) return is_c_constant(node.a);
     if (node.kind >= ast.ast_binmul && node.kind <= ast.ast_logor) {
-        return node.data_type.kind != type.type_pointer
+        return node.data_type.kind != typetag.type_pointer
             && is_c_constant(node.a) && is_c_constant(node.b);
     }
     if (node.kind == ast.ast_struct_literal) {
@@ -667,24 +667,24 @@ fn is_c_constant(node: *ast.Ast): bool {
     return false;
 }
 
-fn has_special_default(data_type: *type.TypeTag): bool {
+fn has_special_default(data_type: *typetag.TypeTag): bool {
     if (data_type == null) return false;
-    if (data_type.kind == type.type_array) return true;
-    if (data_type.kind != type.type_struct) return false;
-    let field: *type.TypeField = data_type.fields as *type.TypeField;
+    if (data_type.kind == typetag.type_array) return true;
+    if (data_type.kind != typetag.type_struct) return false;
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
     while (field != null) {
-        if (field.data_type.kind != type.type_function
+        if (field.data_type.kind != typetag.type_function
             && has_special_default(field.data_type)) return true;
-        field = field.next as *type.TypeField;
+        field = field.next as *typetag.TypeField;
     }
     return false;
 }
 
 fn append_default_value(
     builder: *stringbuilder.StringBuilder,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): void {
-    if (data_type.kind == type.type_array) {
+    if (data_type.kind == typetag.type_array) {
         append(builder, "{");
         if (has_special_default(data_type.element_type)) {
             append(builder, " .elements = {");
@@ -701,12 +701,12 @@ fn append_default_value(
         append(builder, ", .index = 0 }");
         return;
     }
-    if (data_type.kind == type.type_struct) {
+    if (data_type.kind == typetag.type_struct) {
         append(builder, "{");
-        let field: *type.TypeField = data_type.fields as *type.TypeField;
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
         let wrote: bool = false;
         while (field != null) {
-            if (field.data_type.kind != type.type_function
+            if (field.data_type.kind != typetag.type_function
                 && has_special_default(field.data_type)) {
                 if (wrote) append(builder, ",");
                 append(builder, " .");
@@ -715,7 +715,7 @@ fn append_default_value(
                 append_default_value(builder, field.data_type);
                 wrote = true;
             }
-            field = field.next as *type.TypeField;
+            field = field.next as *typetag.TypeField;
         }
         if (!wrote) append(builder, "0");
         append(builder, " }");
@@ -727,7 +727,7 @@ fn append_default_value(
 fn has_literal_field(node: *ast.Ast, name: str): bool {
     let field: *ast.Ast = node.b;
     while (field != null) {
-        if (type.string_equal(field.a.value, name)) return true;
+        if (typetag.string_equal(field.a.value, name)) return true;
         field = field.next;
     }
     return false;
@@ -751,12 +751,12 @@ fn append_literal_compound(
         append_expression(generator, builder, field.b, true);
         field = field.next;
     }
-    if (node.data_type.kind == type.type_struct) {
-        let data_field: *type.TypeField =
-            node.data_type.fields as *type.TypeField;
+    if (node.data_type.kind == typetag.type_struct) {
+        let data_field: *typetag.TypeField =
+            node.data_type.fields as *typetag.TypeField;
         let comma: bool = node.b != null;
         while (data_field != null) {
-            if (data_field.data_type.kind != type.type_function
+            if (data_field.data_type.kind != typetag.type_function
                 && has_special_default(data_field.data_type)
                 && !has_literal_field(node, data_field.name)) {
                 if (comma) append(builder, ", ");
@@ -766,7 +766,7 @@ fn append_literal_compound(
                 append_default_value(builder, data_field.data_type);
                 comma = true;
             }
-            data_field = data_field.next as *type.TypeField;
+            data_field = data_field.next as *typetag.TypeField;
         }
     }
     append_char(builder, '}');
@@ -777,14 +777,14 @@ fn append_constructor_flags(
     node: *ast.Ast
 ): void {
     if (!type_has_method(node.data_type, "construct")) return;
-    let field: *type.TypeField = node.data_type.fields as *type.TypeField;
+    let field: *typetag.TypeField = node.data_type.fields as *typetag.TypeField;
     while (field != null) {
-        if (field.data_type.kind != type.type_function) {
+        if (field.data_type.kind != typetag.type_function) {
             append(builder, ", ");
             if (has_literal_field(node, field.name)) append(builder, "true");
             else append(builder, "false");
         }
-        field = field.next as *type.TypeField;
+        field = field.next as *typetag.TypeField;
     }
 }
 
@@ -808,11 +808,11 @@ fn append_expression(
     }
     if (node.kind == ast.ast_str) {
         emit_literal_string(builder, node.value, node.data_type != null
-            && node.data_type.kind == type.type_char);
+            && node.data_type.kind == typetag.type_char);
         return;
     }
     if (node.kind == ast.ast_bool) {
-        if (type.string_equal(node.value, "true")) append(builder, "true");
+        if (typetag.string_equal(node.value, "true")) append(builder, "true");
         else append(builder, "false");
         return;
     }
@@ -840,9 +840,9 @@ fn append_expression(
     }
     if (node.kind == ast.ast_member) {
         append_expression(generator, builder, node.a, true);
-        if ((node.a.data_type != null && node.a.data_type.kind == type.type_pointer)
+        if ((node.a.data_type != null && node.a.data_type.kind == typetag.type_pointer)
             || (node.a.kind == ast.ast_idn
-                && type.string_equal(node.a.value, "self"))) {
+                && typetag.string_equal(node.a.value, "self"))) {
             append(builder, "->");
         } else append_char(builder, '.');
         append_name(generator, builder, node.b.value, node.b);
@@ -850,7 +850,7 @@ fn append_expression(
     }
     if (node.kind == ast.ast_index) {
         append_expression(generator, builder, node.a, true);
-        if (node.a.data_type != null && node.a.data_type.kind == type.type_array) {
+        if (node.a.data_type != null && node.a.data_type.kind == typetag.type_array) {
             append(builder, ".elements");
         }
         append_char(builder, '[');
@@ -877,7 +877,7 @@ fn append_expression(
             append_char(builder, ')');
             return;
         }
-        if (type.string_equal(node.array_helper, "get")) {
+        if (typetag.string_equal(node.array_helper, "get")) {
             const receiver: *ast.Ast = node.a.a;
             append_type(builder, receiver.data_type);
             append(builder, "_get(");
@@ -893,7 +893,7 @@ fn append_expression(
             append_char(builder, ')');
             return;
         }
-        if (type.string_equal(node.array_helper, "set")) {
+        if (typetag.string_equal(node.array_helper, "set")) {
             const receiver: *ast.Ast = node.a.a;
             append_type(builder, receiver.data_type);
             append(builder, "_set(&(");
@@ -906,9 +906,9 @@ fn append_expression(
             return;
         }
         if (node.a.kind == ast.ast_member && node.a.b != null
-            && type.string_equal(node.a.b.value, "length")
+            && typetag.string_equal(node.a.b.value, "length")
             && node.a.a.data_type != null
-            && node.a.a.data_type.kind == type.type_array) {
+            && node.a.a.data_type.kind == typetag.type_array) {
             append_type(builder, node.a.a.data_type);
             append(builder, "_length(");
             append_expression(generator, builder, node.a.a, true);
@@ -1015,7 +1015,7 @@ fn append_expression(
         return;
     }
     if (node.kind == ast.ast_struct_literal) {
-        if (node.data_type.kind == type.type_result) {
+        if (node.data_type.kind == typetag.type_result) {
             append_literal_compound(generator, builder, node);
         } else {
             append_type(builder, node.data_type);
@@ -1090,12 +1090,12 @@ fn append_constant_expression(
             append_constant_expression(generator, builder, field.b);
             field = field.next;
         }
-        if (node.data_type.kind == type.type_struct) {
-            let data_field: *type.TypeField =
-                node.data_type.fields as *type.TypeField;
+        if (node.data_type.kind == typetag.type_struct) {
+            let data_field: *typetag.TypeField =
+                node.data_type.fields as *typetag.TypeField;
             let comma: bool = node.b != null;
             while (data_field != null) {
-                if (data_field.data_type.kind != type.type_function
+                if (data_field.data_type.kind != typetag.type_function
                     && has_special_default(data_field.data_type)
                     && !has_literal_field(node, data_field.name)) {
                     if (comma) append(builder, ", ");
@@ -1105,7 +1105,7 @@ fn append_constant_expression(
                     append_default_value(builder, data_field.data_type);
                     comma = true;
                 }
-                data_field = data_field.next as *type.TypeField;
+                data_field = data_field.next as *typetag.TypeField;
             }
         }
         append_char(builder, '}');
@@ -1166,7 +1166,7 @@ fn emit_variable_declaration(
 ): void {
     let item: *ast.Ast = declaration.a;
     while (item != null) {
-        const data_type: *type.TypeTag = item.b.data_type;
+        const data_type: *typetag.TypeTag = item.b.data_type;
         const is_const: bool = declaration.kind == ast.ast_const_declaration;
         const deferred: bool = global && item.c != null && !is_c_constant(item.c);
         if (global) line_directive(generator, builder, item);
@@ -1190,11 +1190,11 @@ fn emit_variable_declaration(
             append(builder, " = ");
             if (global) append_constant_expression(generator, builder, item.c);
             else append_expression(generator, builder, item.c, true);
-        } else if (global && data_type.kind == type.type_array) {
+        } else if (global && data_type.kind == typetag.type_array) {
             append(builder, " = ");
             append_default_value(builder, data_type);
-        } else if (!global && (data_type.kind == type.type_struct
-            || data_type.kind == type.type_union || data_type.kind == type.type_array)) {
+        } else if (!global && (data_type.kind == typetag.type_struct
+            || data_type.kind == typetag.type_union || data_type.kind == typetag.type_array)) {
             append(builder, " = ");
             if (has_special_default(data_type)) append_default_value(builder, data_type);
             else append(builder, "{0}");
@@ -1444,7 +1444,7 @@ fn emit_function(
         emit_statement(generator, builder, statement, 1);
         statement = statement.next;
     }
-    if (owner != null && type.string_equal(node.a.value, "free")) {
+    if (owner != null && typetag.string_equal(node.a.value, "free")) {
         append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
     }
     append(builder, "}\n\n");
@@ -1457,7 +1457,7 @@ fn emit_type_definition(
     declaration: *ast.Ast
 ): void {
     const is_union: bool = declaration.kind == ast.ast_union_declaration;
-    const data_type: *type.TypeTag = declaration.data_type;
+    const data_type: *typetag.TypeTag = declaration.data_type;
     line_directive(generator, builder, declaration);
     if (is_union) append(builder, "struct ");
     else append(builder, "struct ");
@@ -1489,11 +1489,11 @@ fn emit_type_definition(
 
 fn find_generated_type(
     generator: *Generator,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): *GeneratedType {
     let item: *GeneratedType = generator.types;
     while (item != null) {
-        if (type.same_type(item.data_type, data_type)) return item;
+        if (typetag.same_type(item.data_type, data_type)) return item;
         item = item.next;
     }
     return null;
@@ -1502,7 +1502,7 @@ fn find_generated_type(
 fn append_generated_guard(
     builder: *stringbuilder.StringBuilder,
     prefix: str,
-    data_type: *type.TypeTag,
+    data_type: *typetag.TypeTag,
     suffix: str
 ): void {
     append(builder, "#ifndef ");
@@ -1545,8 +1545,8 @@ fn emit_ordered_definition(
 ): void {
     if (item == null || item.emitted || item.active) return;
     item.active = true;
-    const data_type: *type.TypeTag = item.data_type;
-    if (data_type.kind == type.type_array) {
+    const data_type: *typetag.TypeTag = item.data_type;
+    if (data_type.kind == typetag.type_array) {
         emit_ordered_definition(
             generator, builder, find_generated_type(generator, data_type.element_type)
         );
@@ -1556,7 +1556,7 @@ fn emit_ordered_definition(
             let member: *ast.Ast = member_node;
             if (member.kind == ast.ast_public_modifier) member = member.a;
             if (member.kind != ast.ast_fn_declaration
-                && member.b.data_type.kind != type.type_pointer) {
+                && member.b.data_type.kind != typetag.type_pointer) {
                 emit_ordered_definition(
                     generator,
                     builder,
@@ -1565,25 +1565,25 @@ fn emit_ordered_definition(
             }
             member_node = member_node.next;
         }
-    } else if (data_type.kind == type.type_struct || data_type.kind == type.type_union
-        || data_type.kind == type.type_result) {
-        let field: *type.TypeField = data_type.fields as *type.TypeField;
+    } else if (data_type.kind == typetag.type_struct || data_type.kind == typetag.type_union
+        || data_type.kind == typetag.type_result) {
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
         while (field != null) {
-            if (field.data_type.kind != type.type_function
-                && field.data_type.kind != type.type_pointer) {
+            if (field.data_type.kind != typetag.type_function
+                && field.data_type.kind != typetag.type_pointer) {
                 emit_ordered_definition(
                     generator,
                     builder,
                     find_generated_type(generator, field.data_type)
                 );
             }
-            field = field.next as *type.TypeField;
+            field = field.next as *typetag.TypeField;
         }
     }
     if (item.declaration == null) {
         append_generated_guard(builder, "CROW_GENERATED_TYPE_", data_type, "");
     }
-    if (data_type.kind == type.type_array) {
+    if (data_type.kind == typetag.type_array) {
         emit_array_definition(builder, data_type);
     } else if (item.declaration != null) {
         append_guard_start(
@@ -1591,35 +1591,35 @@ fn emit_ordered_definition(
         );
         emit_type_definition(generator, builder, item.declaration);
         append_guard_end(builder, item.declaration.generic_type_guard);
-    } else if (data_type.kind == type.type_struct || data_type.kind == type.type_union
-        || data_type.kind == type.type_result) {
+    } else if (data_type.kind == typetag.type_struct || data_type.kind == typetag.type_union
+        || data_type.kind == typetag.type_result) {
         append(builder, "struct ");
         append_type(builder, data_type);
         append(builder, " {\n");
-        let field: *type.TypeField = data_type.fields as *type.TypeField;
-        if (data_type.kind == type.type_union) append(builder, "    union {\n");
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+        if (data_type.kind == typetag.type_union) append(builder, "    union {\n");
         while (field != null) {
-            if (field.data_type.kind != type.type_function) {
-                if (data_type.kind == type.type_union) append(builder, "        ");
+            if (field.data_type.kind != typetag.type_function) {
+                if (data_type.kind == typetag.type_union) append(builder, "        ");
                 else append(builder, "    ");
-                if (type.string_equal(data_type.name, "Error")
-                    && type.string_equal(field.name, "file")) {
+                if (typetag.string_equal(data_type.name, "Error")
+                    && typetag.string_equal(field.name, "file")) {
                     append(builder, "const char*");
-                } else if (type.string_equal(data_type.name, "Error")
-                    && (type.string_equal(field.name, "line")
-                        || type.string_equal(field.name, "column"))) {
+                } else if (typetag.string_equal(data_type.name, "Error")
+                    && (typetag.string_equal(field.name, "line")
+                        || typetag.string_equal(field.name, "column"))) {
                     append(builder, "int");
                 } else append_type(builder, field.data_type);
                 append_char(builder, ' ');
                 append(builder, field.name);
                 append(builder, ";\n");
             }
-            field = field.next as *type.TypeField;
+            field = field.next as *typetag.TypeField;
         }
-        if (data_type.kind == type.type_union && data_type.fields == null) {
+        if (data_type.kind == typetag.type_union && data_type.fields == null) {
             append(builder, "        char _unused;\n");
         }
-        if (data_type.kind == type.type_union) append(builder, "    };\n");
+        if (data_type.kind == typetag.type_union) append(builder, "    };\n");
         if (data_type.has_dynamic) append(builder, "    bool dynamic;\n");
         append(builder, "};\n\n");
     }
@@ -1628,39 +1628,39 @@ fn emit_ordered_definition(
     item.emitted = true;
 }
 
-fn type_has_method(data_type: *type.TypeTag, method_name: str): bool {
-    let field: *type.TypeField = data_type.fields as *type.TypeField;
+fn type_has_method(data_type: *typetag.TypeTag, method_name: str): bool {
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
     while (field != null) {
-        if (field.data_type.kind == type.type_function
-            && type.string_equal(field.name, method_name)) return true;
-        field = field.next as *type.TypeField;
+        if (field.data_type.kind == typetag.type_function
+            && typetag.string_equal(field.name, method_name)) return true;
+        field = field.next as *typetag.TypeField;
     }
     return false;
 }
 
 fn emit_helper_parameters(
     builder: *stringbuilder.StringBuilder,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): void {
     if (!type_has_method(data_type, "construct")) return;
-    let field: *type.TypeField = data_type.fields as *type.TypeField;
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
     while (field != null) {
-        if (field.data_type.kind != type.type_function) {
+        if (field.data_type.kind != typetag.type_function) {
             append(builder, ", bool provided_");
             append(builder, field.name);
         }
-        field = field.next as *type.TypeField;
+        field = field.next as *typetag.TypeField;
     }
 }
 
 fn emit_apply_provided_fields(
     builder: *stringbuilder.StringBuilder,
-    data_type: *type.TypeTag,
+    data_type: *typetag.TypeTag,
     target: str
 ): void {
-    let field: *type.TypeField = data_type.fields as *type.TypeField;
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
     while (field != null) {
-        if (field.data_type.kind != type.type_function) {
+        if (field.data_type.kind != typetag.type_function) {
             append(builder, "    if (provided_");
             append(builder, field.name);
             append(builder, ") ");
@@ -1670,13 +1670,13 @@ fn emit_apply_provided_fields(
             append(builder, field.name);
             append(builder, ";\n");
         }
-        field = field.next as *type.TypeField;
+        field = field.next as *typetag.TypeField;
     }
 }
 
 fn emit_struct_helpers(
     builder: *stringbuilder.StringBuilder,
-    data_type: *type.TypeTag
+    data_type: *typetag.TypeTag
 ): void {
     append_generated_guard(builder, "CROW_GENERATED_HELPERS_", data_type, "");
     const has_construct: bool = type_has_method(data_type, "construct");
@@ -1749,10 +1749,10 @@ fn emit_array_operation_helpers(
     builder: *stringbuilder.StringBuilder,
     array: *GeneratedArray
 ): void {
-    const data_type: *type.TypeTag = array.data_type;
+    const data_type: *typetag.TypeTag = array.data_type;
     append_generated_guard(builder, "CROW_ARRAY_HELPERS_", data_type, "");
     if (array.get_result_type != null) {
-        const result_type: *type.TypeTag = array.get_result_type;
+        const result_type: *typetag.TypeTag = array.get_result_type;
         append_type(builder, result_type);
         append(builder, " ");
         append_type(builder, data_type);
@@ -1853,7 +1853,7 @@ fn generate_program_internal(
             const path: str = actual.a.value;
             const decoded_header: str = decode_string_literal(path);
             const skip_gpa_header: bool = state.gpa_header_include
-                && type.string_equal(decoded_header, "gpa.h");
+                && typetag.string_equal(decoded_header, "gpa.h");
             c.memory_free(decoded_header as *void);
             if (!skip_gpa_header) {
                 const length: usize = c.string_length(path);
@@ -1902,9 +1902,9 @@ fn generate_program_internal(
     let type_alias: *GeneratedType = generator.types;
     while (type_alias != null) {
         if (type_alias.declaration == null
-            && (type_alias.data_type.kind == type.type_struct
-                || type_alias.data_type.kind == type.type_union
-                || type_alias.data_type.kind == type.type_result)) {
+            && (type_alias.data_type.kind == typetag.type_struct
+                || type_alias.data_type.kind == typetag.type_union
+                || type_alias.data_type.kind == typetag.type_result)) {
             append(typedefs, "typedef struct ");
             append_type(typedefs, type_alias.data_type);
             append_char(typedefs, ' ');
@@ -1958,9 +1958,9 @@ fn generate_program_internal(
     }
     generated_type = generator.types;
     while (generated_type != null) {
-        if (generated_type.data_type.kind == type.type_struct
-            || generated_type.data_type.kind == type.type_union
-            || generated_type.data_type.kind == type.type_result) {
+        if (generated_type.data_type.kind == typetag.type_struct
+            || generated_type.data_type.kind == typetag.type_union
+            || generated_type.data_type.kind == typetag.type_result) {
             emit_struct_helpers(definitions, generated_type.data_type);
         }
         generated_type = generated_type.next;
@@ -2049,7 +2049,7 @@ fn generate_program_internal(
             let actual: *ast.Ast = declaration;
             if (actual.kind == ast.ast_public_modifier) actual = actual.a;
             if (actual.kind == ast.ast_fn_declaration
-                && type.string_equal(actual.a.value, "main")) main_function = actual;
+                && typetag.string_equal(actual.a.value, "main")) main_function = actual;
             declaration = declaration.next;
         }
         if (main_function == null) {
@@ -2067,7 +2067,7 @@ fn generate_program_internal(
         append(body, "    ");
         append(body, state.module_name);
         append(body, "_initializer();\n    ");
-        if (main_function.c.data_type.kind != type.type_void) {
+        if (main_function.c.data_type.kind != typetag.type_void) {
             if (state.gpa_runtime_required) {
                 append(body, "int crowc_main_result = ");
             } else {
@@ -2081,7 +2081,7 @@ fn generate_program_internal(
         if (state.gpa_runtime_required) {
             append(body, "    crow_gpa_deinit(&crowc_gpa);\n");
         }
-        if (main_function.c.data_type.kind == type.type_void) {
+        if (main_function.c.data_type.kind == typetag.type_void) {
             append(body, "    return 0;\n");
         } else if (state.gpa_runtime_required) {
             append(body, "    return crowc_main_result;\n");
@@ -2115,7 +2115,7 @@ pub fn generate_program(
 fn path_was_generated(head: *GeneratedPath, path: str): bool {
     let item: *GeneratedPath = head;
     while (item != null) {
-        if (type.string_equal(item.path, path)) return true;
+        if (typetag.string_equal(item.path, path)) return true;
         item = item.next;
     }
     return false;

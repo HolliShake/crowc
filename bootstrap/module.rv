@@ -1,6 +1,6 @@
 import "./ast.rv" as ast;
 import "./keyword.rv" as keyword;
-import "./sourcefile.rv" as sourcefile;
+import "./source_file.rv" as source_file;
 import "core:c" as c;
 import "core:stringbuilder" as stringbuilder;
 
@@ -9,7 +9,7 @@ pub struct Module {
     pub path: str;
     pub module_name: str;
     pub program: *ast.Ast;
-    pub source_file: *sourcefile.SourceFile;
+    pub source_file: *source_file.SourceFile;
     pub module_transformer: *void;
     pub next: *Module;
 }
