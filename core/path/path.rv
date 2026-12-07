@@ -1,3 +1,18 @@
+// core:path/path
+//
+// String-based path helpers for CROWC.
+//
+// Usage:
+//     import "core:path/path" as path;
+//
+// Ownership: every function that returns a `str` returns a NEW heap
+// allocation (or null if allocation fails). Release it with
+// `io.free_string(...)` or `c.memory_free(...)` when you are finished.
+//
+// Both '/' and '\\' are accepted as separators on input. Output produced by
+// `join` and `normalize` uses '/'. Drive prefixes such as "C:" are not
+// treated specially.
+
 import "core:c" as c;
 
 include "./core/path/path.h" {
@@ -17,23 +32,6 @@ pub fn create_parent_directories(path: str): bool {
 pub fn runtime_rpath_option(): str {
     return crowc_runtime_rpath_option();
 }
-
-
-
-// core:path/path
-//
-// String-based path helpers for CROWC.
-//
-// Usage:
-//     import "core:path/path" as path;
-//
-// Ownership: every function that returns a `str` returns a NEW heap
-// allocation (or null if allocation fails). Release it with
-// `io.free_string(...)` or `c.memory_free(...)` when you are finished.
-//
-// Both '/' and '\\' are accepted as separators on input. Output produced by
-// `join` and `normalize` uses '/'. Drive prefixes such as "C:" are not
-// treated specially.
 
 pub const separator: char = '/';
 
