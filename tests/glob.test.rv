@@ -1,0 +1,14 @@
+import "core:c" as c;
+import "core:glob/glob" as paths;
+
+fn main(): i32 {
+    const result: paths.GlobResult = paths.expand_sources("tests/**/*.c");
+    if (!result.success || result.paths == null) return 1;
+    if (c.string_compare(result.paths.value, "tests/external.c") != 0
+        || result.paths.next != null) {
+        paths.free_sources(result.paths);
+        return 2;
+    }
+    paths.free_sources(result.paths);
+    return 0;
+}

@@ -6,21 +6,299 @@ import "./module.rv" as modules;
 import "./cgen.rv" as cgen;
 import "./tinyc.rv" as tinyc;
 import "./error.rv" as error;
+import "./lsp.rv" as lsp;
 import "core:file/fileio" as fileio;
 import "core:c" as c;
 import "core:io" as io;
+import "core:process/process" as process;
+import "core:glob/glob" as source_globs;
+import "core:path/path" as path;
 
-pub fn compile_file(input_path: str, output_path: str): bool {
-    if (input_path == null || output_path == null) return false;
-    let input: fileio.File = fileio.file(input_path);
+struct StringNode {
+    pub value: str;
+    pub next: *StringNode;
+}
+
+struct StringList {
+    pub head: *StringNode;
+    pub tail: *StringNode;
+}
+
+struct Options {
+    pub file: str;
+    pub output: str;
+    pub transpile: bool;
+    pub run: bool;
+    pub lsp_serve: bool;
+    pub library_paths: *StringList;
+    pub libraries: *StringList;
+    pub c_sources: *StringList;
+    pub resolved_c_sources: *StringList;
+}
+
+fn append_string(list: *StringList, value: str): void {
+    if (contains_string(list, value)) return;
+    const node: *StringNode = new StringNode { value = value };
+    if (list.tail == null) list.head = node;
+    else list.tail.next = node;
+    list.tail = node;
+}
+
+fn equal(left: str, right: str): bool {
+    return c.string_compare(left, right) == 0;
+}
+
+fn print_help(): void {
+    io.println("usage: crowc [-f PATH] [-t | -r] [-o PATH] [-L PATH] [-l NAME] [-s PATH] [--lsp-serve]");
+    io.println("  -f, --file PATH       source file to compile or transpile");
+    io.println("  -t, --transpile       generate C without producing an executable");
+    io.println("  -r, --run             compile and run the executable");
+    io.println("  -o, --out PATH        executable or C output path");
+    io.println("  -L PATH               add a library search path (repeatable)");
+    io.println("  -l NAME               link against a library (repeatable)");
+    io.println("  -s, --source PATH     add a C source file (repeatable)");
+    io.println("  --lsp-serve           run the language server over standard I/O");
+}
+
+fn report_cli_error(message: str): i32 {
+    c.console_write_error_string("error: ");
+    c.console_write_error_string(message);
+    c.console_write_error_string("\n");
+    return 2;
+}
+
+fn is_c_source(path: str): bool {
+    const length: usize = c.string_length(path);
+    if (length < 2) return false;
+    const extension: char = path[length - 1];
+    return path[length - 2] == '.' && (extension == 'c' || extension == 'C');
+}
+
+fn has_wildcard(path: str): bool {
+    let index: usize = 0;
+    while (path[index] != '\0') {
+        if (path[index] == '*' || path[index] == '?') return true;
+        index++;
+    }
+    return false;
+}
+
+fn suffix(value: str, start: usize): str {
+    const length: usize = c.string_length(value);
+    if (start > length) return null;
+    const result: *char = c.memory_alloc(length - start + 1);
+    if (result == null) return null;
+    let index: usize = 0;
+    while (start + index < length) {
+        result[index] = value[start + index];
+        index++;
+    }
+    result[index] = '\0';
+    return result;
+}
+
+fn short_option_value(argument: str, option: str): str {
+    let index: usize = 0;
+    while (option[index] != '\0') {
+        if (argument[index] != option[index]) return null;
+        index++;
+    }
+    if (argument[index] == '\0') return null;
+    return suffix(argument, index);
+}
+
+fn long_option_value(argument: str, option: str): str {
+    let index: usize = 0;
+    while (option[index] != '\0') {
+        if (argument[index] != option[index]) return null;
+        index++;
+    }
+    if (argument[index] != '=') return null;
+    return suffix(argument, index + 1);
+}
+
+fn inline_option_value(argument: str, short_option: str, long_option: str): str {
+    const short_value: str = short_option_value(argument, short_option);
+    if (short_value != null) return short_value;
+    return long_option_value(argument, long_option);
+}
+
+fn parse_options(argc: i32, argv: **char, options: *Options): i32 {
+    let index: i32 = 1;
+    while (index < argc) {
+        const argument: str = argv[index];
+        let option: str = argument;
+        let value: str = null;
+        if (equal(argument, "-f") || equal(argument, "--file")) {
+            option = "-f";
+        } else if (equal(argument, "-o") || equal(argument, "--out")) {
+            option = "-o";
+        } else if (equal(argument, "-L")) {
+            option = "-L";
+        } else if (equal(argument, "-l")) {
+            option = "-l";
+        } else if (equal(argument, "-s") || equal(argument, "--source")) {
+            option = "-s";
+        } else {
+            value = inline_option_value(argument, "-f", "--file");
+            if (value != null) option = "-f";
+            else {
+                value = inline_option_value(argument, "-o", "--out");
+                if (value != null) option = "-o";
+                else {
+                    value = short_option_value(argument, "-L");
+                    if (value != null) option = "-L";
+                    else {
+                        value = short_option_value(argument, "-l");
+                        if (value != null) option = "-l";
+                        else {
+                            value = inline_option_value(
+                                argument, "-s", "--source"
+                            );
+                            if (value != null) option = "-s";
+                        }
+                    }
+                }
+            }
+        }
+
+        if (equal(option, "-h") || equal(option, "--help")) {
+            print_help();
+            return 0;
+        } else if (equal(option, "-t") || equal(option, "--transpile")) {
+            options.transpile = true;
+        } else if (equal(option, "-r") || equal(option, "--run")) {
+            options.run = true;
+        } else if (equal(option, "--lsp-serve")) {
+            options.lsp_serve = true;
+        } else if (equal(option, "-f") || equal(option, "-o")
+            || equal(option, "-L") || equal(option, "-l")
+            || equal(option, "-s")) {
+            if (value == null) {
+                index++;
+                if (index >= argc) {
+                    return report_cli_error("expected a value after option");
+                }
+                value = argv[index];
+            }
+            if (equal(option, "-f")) {
+                options.file = value;
+            } else if (equal(option, "-o")) {
+                options.output = value;
+            } else if (equal(option, "-L")) {
+                append_string(options.library_paths, value);
+            } else if (equal(option, "-l")) {
+                append_string(options.libraries, value);
+            } else {
+                append_string(options.c_sources, value);
+            }
+        } else {
+            c.console_write_error_string("error: unrecognized argument: ");
+            c.console_write_error_string(option);
+            c.console_write_error_string("\n");
+            return 2;
+        }
+        index++;
+    }
+    return -1;
+}
+
+fn file_stem(path: str): str {
+    let basename: usize = 0;
+    let last_dot: usize = 0;
+    let index: usize = 0;
+    while (path[index] != '\0') {
+        if (path[index] == '/' || path[index] == '\\') {
+            basename = index + 1;
+            last_dot = 0;
+        } else if (path[index] == '.') {
+            last_dot = index;
+        }
+        index++;
+    }
+    let end: usize = index;
+    if (last_dot > basename) end = last_dot;
+    const length: usize = end - basename;
+    const result: *char = c.memory_alloc(length + 1);
+    if (result == null) return null;
+    index = 0;
+    while (index < length) {
+        result[index] = path[basename + index];
+        index++;
+    }
+    result[length] = '\0';
+    return result;
+}
+
+fn write_text(path: str, text: str): bool {
+    const stream: *void = c.file_open(path, "wb");
+    if (stream == null) return false;
+    const length: usize = c.string_length(text);
+    const written: usize = c.file_write(text as *void, 1, length, stream);
+    const closed: i32 = c.file_close(stream);
+    return written == length && closed == 0;
+}
+
+fn contains_string(list: *StringList, value: str): bool {
+    let node: *StringNode = list.head;
+    while (node != null) {
+        if (equal(node.value, value)) return true;
+        node = node.next;
+    }
+    return false;
+}
+
+fn resolve_c_sources(options: *Options): bool {
+    let pattern: *StringNode = options.c_sources.head;
+    while (pattern != null) {
+        if (!has_wildcard(pattern.value) && !is_c_source(pattern.value)) {
+            c.console_write_error_string("error: C source must end with .c: ");
+            c.console_write_error_string(pattern.value);
+            c.console_write_error_string("\n");
+            return false;
+        }
+        const result: source_globs.GlobResult =
+            source_globs.expand_sources(pattern.value);
+        if (!result.success) {
+            c.console_write_error_string("error: failed to resolve C source pattern: ");
+            c.console_write_error_string(pattern.value);
+            c.console_write_error_string("\n");
+            return false;
+        }
+        let match: *source_globs.GlobPath = result.paths;
+        while (match != null) {
+            const absolute_match: str = path.absolute(match.value);
+            if (absolute_match == null) {
+                source_globs.free_sources(result.paths);
+                c.console_write_error_string("error: unable to resolve C source path\n");
+                return false;
+            }
+            append_string(options.resolved_c_sources, absolute_match);
+            match = match.next;
+        }
+        source_globs.free_sources(result.paths);
+        pattern = pattern.next;
+    }
+    return true;
+}
+
+fn compile_with_options(options: *Options): i32 {
+    if (options.file == null) return report_cli_error("--file is required");
+
+    options.file = path.absolute(options.file);
+    if (options.file == null) {
+        return report_cli_error("unable to resolve source file path");
+    }
+    let input: fileio.File = fileio.file(options.file);
     input.read();
     if (input.file_data == null) {
-        c.console_write_error_string("error: unable to read input file\n");
-        return false;
+        c.console_write_error_string("error: file not found: ");
+        c.console_write_error_string(options.file);
+        c.console_write_error_string("\n");
+        return 1;
     }
-
     const source: *sourcefile.SourceFile = new sourcefile.SourceFile {
-        file_path = input_path,
+        file_path = options.file,
         file_data = input.file_data
     };
     const parsed: *parser.Parser = parser.parser(input.file_data);
@@ -30,59 +308,209 @@ pub fn compile_file(input_path: str, output_path: str): bool {
             source, parsed.error, parsed.error_line, parsed.error_column
         );
         input.destroy();
-        return false;
+        return 1;
     }
 
     const state: *transformer.Transformer = transformer.create_transformer();
     transformer.set_source_file(state, source);
-    const module_name: str = modules.module_name_from_path(input_path);
+    const module_name: str = modules.module_name_from_path(options.file);
     const generated: str = cgen.generate(state, program, module_name, true);
     if (generated == null) {
         input.destroy();
-        return false;
+        return 1;
+    }
+    if (!resolve_c_sources(options)) {
+        c.memory_free(generated);
+        input.destroy();
+        return 1;
     }
 
-    const compiler: *tinyc.TinyC = tinyc.create(source);
+    if (options.transpile) {
+        let output_path: str = options.output;
+        if (output_path == null) output_path = "out.c";
+        output_path = path.absolute(output_path);
+        if (output_path == null
+            || !path.create_parent_directories(output_path)
+            || !write_text(output_path, generated)) {
+            c.console_write_error_string("error: failed to write output: ");
+            if (output_path != null) c.console_write_error_string(output_path);
+            c.console_write_error_string("\n");
+            c.memory_free(generated);
+            input.destroy();
+            return 1;
+        }
+        io.println(output_path);
+        c.memory_free(generated);
+        input.destroy();
+        return 0;
+    }
+
+    let output_path: str = options.output;
+    if (output_path == null) output_path = file_stem(options.file);
+    output_path = path.absolute(output_path);
+    if (output_path == null) {
+        c.console_write_error_string("error: unable to determine output path\n");
+        c.memory_free(generated);
+        input.destroy();
+        return 1;
+    }
+    let compiler: *tinyc.TinyC = tinyc.create(source);
     if (compiler == null || compiler.state == null) {
         c.console_write_error_string("error: unable to initialize TinyCC\n");
         input.destroy();
-        return false;
+        return 1;
     }
-    let library: *transformer.LinkLibrary = state.link_libraries;
-    while (library != null) {
-        if (!tinyc.add_library(compiler, library.name)) {
+
+    let library_path: *StringNode = options.library_paths.head;
+    while (library_path != null) {
+        const absolute_library_path: str = path.absolute(library_path.value);
+        if (absolute_library_path == null) {
+            c.console_write_error_string("error: unable to resolve library path: ");
+            c.console_write_error_string(library_path.value);
+            c.console_write_error_string("\n");
+            tinyc.close(compiler);
+            c.memory_free(generated);
+            input.destroy();
+            return 1;
+        }
+        if (!tinyc.add_library_path(compiler, absolute_library_path)) {
             c.console_write_error_string("error: ");
             c.console_write_error_string(tinyc.error_text(compiler));
             c.console_write_error_string("\n");
             tinyc.close(compiler);
             c.memory_free(generated);
             input.destroy();
-            return false;
+            return 1;
         }
-        library = library.next;
+        library_path = library_path.next;
     }
-    const compiled: bool = tinyc.compile_executable(
-        compiler, generated, output_path
-    );
-    if (!compiled) {
+
+    if (!tinyc.compile_string(compiler, generated, tinyc.output_executable)) {
         c.console_write_error_string("error: ");
         c.console_write_error_string(tinyc.error_text(compiler));
         c.console_write_error_string("\n");
+        tinyc.close(compiler);
+        c.memory_free(generated);
+        input.destroy();
+        return 1;
+    }
+
+    let c_source: *StringNode = options.resolved_c_sources.head;
+    while (c_source != null) {
+        if (!tinyc.add_file(compiler, c_source.value)) {
+            c.console_write_error_string("error: ");
+            c.console_write_error_string(tinyc.error_text(compiler));
+            c.console_write_error_string("\n");
+            tinyc.close(compiler);
+            c.memory_free(generated);
+            input.destroy();
+            return 1;
+        }
+        c_source = c_source.next;
+    }
+
+    let requested_library: *StringNode = options.libraries.head;
+    while (requested_library != null) {
+        if (!tinyc.add_library(compiler, requested_library.value)) {
+            c.console_write_error_string("error: ");
+            c.console_write_error_string(tinyc.error_text(compiler));
+            c.console_write_error_string("\n");
+            tinyc.close(compiler);
+            c.memory_free(generated);
+            input.destroy();
+            return 1;
+        }
+        requested_library = requested_library.next;
+    }
+    let library: *transformer.LinkLibrary = state.link_libraries;
+    while (library != null) {
+        if (!contains_string(options.libraries, library.name)
+            && !tinyc.add_library(compiler, library.name)) {
+            c.console_write_error_string("error: ");
+            c.console_write_error_string(tinyc.error_text(compiler));
+            c.console_write_error_string("\n");
+            tinyc.close(compiler);
+            c.memory_free(generated);
+            input.destroy();
+            return 1;
+        }
+        library = library.next;
+    }
+
+    if (!tinyc.output_file(compiler, output_path)) {
+        c.console_write_error_string("error: ");
+        c.console_write_error_string(tinyc.error_text(compiler));
+        c.console_write_error_string("\n");
+        tinyc.close(compiler);
+        c.memory_free(generated);
+        input.destroy();
+        return 1;
     }
     tinyc.close(compiler);
     c.memory_free(generated);
     input.destroy();
-    return compiled;
+
+    if (options.run) {
+        const status: i32 = process.run(output_path);
+        if (status < 0) {
+            c.console_write_error_string("error: failed to run ");
+            c.console_write_error_string(output_path);
+            c.console_write_error_string("\n");
+            return 1;
+        }
+        return status;
+    }
+    io.println(output_path);
+    return 0;
 }
 
-fn main(): i32 {
-    const input_path: str = c.process_get_env("CROWC_FILE");
-    if (input_path == null) {
-        io.println("Set CROWC_FILE and CROWC_OUT to compile with the bootstrap compiler.");
+pub fn compile_file(input_path: str, output_path: str): bool {
+    const options: *Options = new Options {
+        file = input_path,
+        output = output_path,
+        library_paths = new StringList {},
+        libraries = new StringList {},
+        c_sources = new StringList {},
+        resolved_c_sources = new StringList {}
+    };
+    return compile_with_options(options) == 0;
+}
+
+pub fn run_cli(argc: i32, argv: **char): i32 {
+    const options: *Options = new Options {
+        library_paths = new StringList {},
+        libraries = new StringList {},
+        c_sources = new StringList {},
+        resolved_c_sources = new StringList {}
+    };
+    const parsed: i32 = parse_options(argc, argv, options);
+    if (parsed >= 0) return parsed;
+    if (options.lsp_serve) {
+        if (options.file != null || options.output != null
+            || options.transpile || options.run
+            || options.library_paths.head != null
+            || options.libraries.head != null
+            || options.c_sources.head != null) {
+            return report_cli_error("--lsp-serve cannot be used with compilation options");
+        }
+        return lsp.serve();
+    }
+    if (options.transpile && options.file == null) {
+        return report_cli_error("--transpile requires --file");
+    }
+    if (options.run && options.file == null) {
+        return report_cli_error("--run requires --file");
+    }
+    if (options.transpile && options.run) {
+        return report_cli_error("--run cannot be used with --transpile");
+    }
+    if (options.file == null) {
+        print_help();
         return 0;
     }
-    let output_path: str = c.process_get_env("CROWC_OUT");
-    if (output_path == null) output_path = "out";
-    if (compile_file(input_path, output_path)) return 0;
-    return 1;
+    return compile_with_options(options);
+}
+
+fn main(argc: i32, argv: **char): i32 {
+    return run_cli(argc, argv);
 }

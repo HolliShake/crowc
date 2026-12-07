@@ -1,0 +1,33 @@
+import "core:c" as c;
+
+include "./core/glob/glob.h" {
+    fn crowc_glob_sources(pattern: str, matches: **void): i32;
+    fn crowc_glob_free(matches: *void): void;
+}
+
+pub struct GlobPath {
+    pub value: str;
+    pub next: *GlobPath;
+}
+
+pub struct GlobResult {
+    pub success: bool;
+    pub paths: *GlobPath;
+}
+
+pub fn expand_sources(pattern: str): GlobResult {
+    const storage: **void = c.memory_alloc(sizeof(usize)) as **void;
+    if (storage == null) return GlobResult { success = false };
+    storage[0] = null;
+    const success: bool = crowc_glob_sources(pattern, storage) == 0;
+    const paths: *GlobPath = storage[0] as *GlobPath;
+    c.memory_free(storage);
+    if (!success) {
+        return GlobResult { success = false };
+    }
+    return GlobResult { success = true, paths = paths };
+}
+
+pub fn free_sources(matches: *GlobPath): void {
+    crowc_glob_free(matches as *void);
+}

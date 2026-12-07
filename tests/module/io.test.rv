@@ -1,4 +1,4 @@
-import "../../core/io" as io;
+import "core:io" as io;
 
 include "<string.h>" {
     fn strcmp(left: const str, right: const str): i32;

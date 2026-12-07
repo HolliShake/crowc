@@ -3663,7 +3663,7 @@ def _check_reserved_global_names(p: Parser, declarations: list[Ast]) -> None:
 def _check_main_function(
     p: Parser, s: Scope, program: Ast, declarations: list[Ast]
 ) -> None:
-    """Require `fn main()` with no parameters, returning `i32` or `void`."""
+    """Require a supported C entry point returning `i32` or `void`."""
     node = next(
         (
             item
@@ -3678,7 +3678,23 @@ def _check_main_function(
     main_type = s.retrieve("main").type_tag
 
     if main_type.param_types:
-        _type_error(p, node.a, "'main' cannot have parameters")
+        valid_arguments = (
+            len(main_type.param_types) == 2
+            and isinstance(main_type.param_types[0].type_tag, I32)
+            and isinstance(main_type.param_types[1].type_tag, PointerType)
+            and isinstance(
+                main_type.param_types[1].type_tag.element_type, PointerType
+            )
+            and isinstance(
+                main_type.param_types[1].type_tag.element_type.element_type, Char
+            )
+        )
+        if not valid_arguments:
+            _type_error(
+                p,
+                node.a,
+                "'main' parameters must be either absent or (i32, **char)",
+            )
     if not isinstance(main_type.return_type, (I32, Void)):
         _type_error(p, node.a, "'main' must return 'i32' or 'void'")
 

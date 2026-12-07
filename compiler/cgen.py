@@ -827,7 +827,9 @@ def _c_main(
     dependency_init_names: list[str] | None = None,
 ) -> str:
     """Generate the C entry point, which calls the module's `main`."""
-    call = f"{main_function.a.value}()"
+    takes_arguments = main_function.b is not None
+    arguments = "(argc, argv)" if takes_arguments else "()"
+    call = f"{main_function.a.value}{arguments}"
 
     # Globals must be ready before the program starts.
     initializers = [*(dependency_init_names or [])]
@@ -840,7 +842,12 @@ def _c_main(
     else:
         body.append(f"return {call};")
 
-    return "\n".join(["int main(void) {", *_indent(body), "}"])
+    signature = (
+        "int main(int argc, char **argv) {"
+        if takes_arguments
+        else "int main(void) {"
+    )
+    return "\n".join([signature, *_indent(body), "}"])
 
 
 # endregion

@@ -1,6 +1,7 @@
-import "../core/file/fileio.rv" as fileio;
+import "core:file/fileio" as fileio;
 import "./sourcefile.rv" as sourcefile;
-import "core:libtcc" as libtcc;
+import "core:path/path" as path;
+import "core:libtcc/libtcc" as libtcc;
 import "core:c" as c;
 import "core:stringbuilder" as stringbuilder;
 
@@ -181,7 +182,36 @@ fn append_matching_source(
     }
     let source: fileio.File = fileio.file(source_path);
     source.read();
-    if (source.file_data == null) return true;
+    if (source.file_data == null) {
+        const cwd_builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        let copied: usize = 0;
+        let header_start: usize = 0;
+        if (header[0] == '.' && header[1] == '/') header_start = 2;
+        const header_base_length: usize = length - header_start - 1;
+        while (copied < header_base_length) {
+            if (!cwd_builder.append_char(header[header_start + copied])) {
+                cwd_builder.free();
+                return set_failure(context, "unable to build C source path");
+            }
+            copied++;
+        }
+        if (!cwd_builder.append_char('c')) {
+            cwd_builder.free();
+            return set_failure(context, "unable to build C source path");
+        }
+        const cwd_source_path: str = cwd_builder.to_string();
+        cwd_builder.free();
+        if (cwd_source_path == null) {
+            return set_failure(context, "unable to build C source path");
+        }
+        source = fileio.file(cwd_source_path);
+        source.read();
+        if (source.file_data == null) return true;
+        c.memory_free(source.file_data);
+        source.file_data = null;
+        return add_file(context, cwd_source_path);
+    }
     c.memory_free(source.file_data);
     source.file_data = null;
     return add_file(context, source_path);
@@ -244,6 +274,13 @@ pub fn compile_string(
 ): bool {
     if (context == null || context.state == null || source == null) return false;
     context.last_error = null;
+    if (output_type == output_executable) {
+        const rpath_option: str = path.runtime_rpath_option();
+        if (rpath_option != null && rpath_option[0] != '\0'
+            && libtcc.set_options(context.state, rpath_option) < 0) {
+            return set_failure(context, "TinyCC rejected the runtime search path");
+        }
+    }
     if (libtcc.set_output_type(context.state, output_type) < 0) {
         return set_failure(context, "TinyCC rejected the output type");
     }

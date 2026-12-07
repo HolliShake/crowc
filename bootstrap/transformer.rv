@@ -5,7 +5,7 @@ import "./sourcefile.rv" as sourcefile;
 import "./error.rv" as error;
 import "./parser.rv" as parser;
 import "./module.rv" as modules;
-import "../core/file/fileio.rv" as fileio;
+import "core:file/fileio" as fileio;
 import "core:c" as c;
 import "core:stringbuilder" as stringbuilder;
 
@@ -221,6 +221,10 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 module_transformer = module_state
             };
             append_module(state, module);
+            if (!load_imports(module_state, module_ast)) {
+                set_error(state, import_node, "unable to load imported module imports");
+                return false;
+            }
             if (!register_program_declarations(
                 module_state, module_ast, module.module_name
             )) {
@@ -1734,11 +1738,22 @@ fn validate_main(state: *Transformer): bool {
         return false;
     }
     const main_type: *type.TypeTag = main_variable.data_type;
-    if (main_type.parameter_count != 0
+    let valid_parameters: bool = main_type.parameter_count == 0;
+    if (main_type.parameter_count == 2) {
+        const first: *type.FunctionParameter =
+            main_type.parameters as *type.FunctionParameter;
+        const second: *type.FunctionParameter = first.next as *type.FunctionParameter;
+        valid_parameters = first.data_type.kind == type.type_signed_int
+            && first.data_type.byte_size == 4
+            && second.data_type.kind == type.type_pointer
+            && second.data_type.element_type.kind == type.type_pointer
+            && second.data_type.element_type.element_type.kind == type.type_char;
+    }
+    if (!valid_parameters
         || (main_type.return_type.kind != type.type_void
             && !(main_type.return_type.kind == type.type_signed_int
                 && main_type.return_type.byte_size == 4))) {
-        set_error(state, null, "'main' must take no parameters and return i32 or void");
+        set_error(state, null, "'main' must take no parameters or (i32, **char), and return i32 or void");
         return false;
     }
     return true;

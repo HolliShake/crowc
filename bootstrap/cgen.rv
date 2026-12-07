@@ -174,8 +174,6 @@ fn append_literal_character(
     else if (!character && value == '"') append(builder, "\\\"");
     else if ((value as i32) < 32 || (value as i32) == 127) {
         append_char(builder, '\\');
-        append_char(builder, '0');
-        append_char(builder, '0');
         const first_digit: i32 = (value as i32) / 64;
         const second_digit: i32 = ((value as i32) / 8) % 8;
         const third_digit: i32 = (value as i32) % 8;
@@ -799,7 +797,11 @@ fn append_expression(
             append(builder, "&(");
             append_expression(generator, builder, node.a, true);
             append_char(builder, ')');
-        } else append_expression(generator, builder, node.a, outer);
+        } else {
+            append_char(builder, '(');
+            append_expression(generator, builder, node.a, true);
+            append_char(builder, ')');
+        }
         return;
     }
     if (node.kind == ast.ast_member) {
@@ -1987,18 +1989,24 @@ fn generate_program_internal(
         if (main_function == null) {
             compile_error(generator, program, "missing required function 'main'");
         }
-        append(body, "\nint main(void) {\n");
+        if (main_function.b == null) {
+            append(body, "\nint main(void) {\n");
+        } else {
+            append(body, "\nint main(int argc, char **argv) {\n");
+        }
         append(body, dependency_initializers);
         append(body, "    ");
         append(body, state.module_name);
         append(body, "_initializer();\n    ");
-        if (main_function.c.data_type.kind == type.type_void) {
-            append(body, state.module_name);
-            append(body, "_main();\n    return 0;\n");
-        } else {
+        if (main_function.c.data_type.kind != type.type_void) {
             append(body, "return ");
-            append(body, state.module_name);
-            append(body, "_main();\n");
+        }
+        append(body, state.module_name);
+        append(body, "_main(");
+        if (main_function.b != null) append(body, "argc, argv");
+        append(body, ");\n");
+        if (main_function.c.data_type.kind == type.type_void) {
+            append(body, "    return 0;\n");
         }
         append(body, "}\n");
     }

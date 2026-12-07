@@ -3,7 +3,7 @@ import "../bootstrap/cgen.rv" as cgen;
 import "../bootstrap/parser.rv" as parser;
 import "../bootstrap/sourcefile.rv" as sourcefile;
 import "../bootstrap/transformer.rv" as transformer;
-import "../core/file/fileio.rv" as fileio;
+import "core:file/fileio" as fileio;
 import "core:c" as c;
 
 fn main(): i32 {
@@ -24,6 +24,60 @@ fn main(): i32 {
     if (c.string_find(generated, "int main(void)") == null) return 4;
     if (c.string_find(generated, "sample_main") == null) return 5;
     if (c.string_find(generated, "count += 1") == null) return 6;
+    const argument_text: str = "fn main(argc: i32, argv: **char): i32 { return argc; }";
+    const argument_program: *ast.Ast =
+        parser.parse(parser.parser(argument_text));
+    const argument_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const argument_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = argument_text
+    };
+    transformer.set_source_file(argument_state, argument_source);
+    if (!transformer.transform_program(
+        argument_state, argument_program, "argument_entry"
+    )) return 37;
+    const argument_output: str = cgen.generate_program(
+        argument_state, argument_program, true
+    );
+    if (argument_output == null
+        || c.string_find(argument_output, "int main(int argc, char **argv)") == null
+        || c.string_find(argument_output, "argument_entry_main(argc, argv)") == null) return 38;
+    const zero_text: str =
+        "fn main(): i32 { let terminator: char = '\\0'; return terminator as i32; }";
+    const zero_program: *ast.Ast = parser.parse(parser.parser(zero_text));
+    const zero_state: *transformer.Transformer = transformer.create_transformer();
+    const zero_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = zero_text
+    };
+    transformer.set_source_file(zero_state, zero_source);
+    if (!transformer.transform_program(zero_state, zero_program, "zero_literal")) return 39;
+    const zero_output: str = cgen.generate_program(
+        zero_state, zero_program, true
+    );
+    if (zero_output == null
+        || c.string_find(zero_output, "'\\000'") == null
+        || c.string_find(zero_output, "'\\00000'") != null) return 40;
+    const grouped_text: str =
+        "fn main(): i32 { let value: bool = true && (false || true); if (value) return 0; return 1; }";
+    const grouped_program: *ast.Ast =
+        parser.parse(parser.parser(grouped_text));
+    const grouped_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const grouped_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = grouped_text
+    };
+    transformer.set_source_file(grouped_state, grouped_source);
+    if (!transformer.transform_program(
+        grouped_state, grouped_program, "grouped"
+    )) return 41;
+    const grouped_output: str = cgen.generate_program(
+        grouped_state, grouped_program, true
+    );
+    if (grouped_output == null
+        || c.string_find(grouped_output, "true && (false || true)") == null) return 42;
     const guarded_text: str = "struct Guarded { value: i32; } fn guarded(): i32 { return 1; } fn main(): i32 { return guarded(); }";
     const guarded_program: *ast.Ast = parser.parse(parser.parser(guarded_text));
     const guarded_state: *transformer.Transformer =

@@ -6,7 +6,7 @@ import "../bootstrap/transformer.rv" as transformer;
 import "../bootstrap/module.rv" as modules;
 import "../bootstrap/function.rv" as functions;
 import "../bootstrap/type.rv" as type;
-import "../core/file/fileio.rv" as fileio;
+import "core:file/fileio" as fileio;
 import "core:c" as c;
 
 fn main(): i32 {

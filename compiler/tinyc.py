@@ -188,12 +188,24 @@ class TinyC:
     def compile_string(self, source: str, output_type: int = TCC_OUTPUT_MEMORY) -> None:
         self._require_open()
         self.errors.clear()
+        rpath_option = self._runtime_rpath_option()
+        if output_type == TCC_OUTPUT_EXE and rpath_option is not None:
+            if self.set_options(rpath_option) < 0:
+                raise TinyCError(self.error_text)
         if self.library.tcc_set_output_type(self._state, output_type) == -1:
             raise TinyCError(self.error_text)
         if self.library.tcc_compile_string(self._state, source.encode("utf-8")) == -1:
             raise TinyCError(self.error_text)
         for source_path in self._matching_c_sources(source):
             self.add_file(source_path)
+
+    @staticmethod
+    def _runtime_rpath_option() -> str | None:
+        if sys.platform.startswith("linux"):
+            return "-Wl,-rpath=$ORIGIN/third_party/tinycc-runtime"
+        if sys.platform == "darwin":
+            return "-Wl,-rpath,@loader_path/third_party/tinycc-runtime"
+        return None
 
     def add_file(self, path: str | os.PathLike[str]) -> None:
         self._require_open()
@@ -218,7 +230,12 @@ class TinyC:
             if header_path.suffix.lower() != ".h":
                 continue
             if not header_path.is_absolute():
-                header_path = source_directory / header_path
+                module_header = source_directory / header_path
+                header_path = (
+                    module_header
+                    if module_header.is_file()
+                    else Path.cwd() / header_path
+                )
 
             source_path = header_path.with_suffix(".c").resolve()
             if source_path.is_file() and source_path not in seen:

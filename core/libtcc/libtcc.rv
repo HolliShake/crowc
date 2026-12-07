@@ -1,5 +1,5 @@
 
-include "core/libtcc.h" link "tcc" {
+include "core/libtcc/libtcc.h" link "tcc" {
     fn tcc_new(): *void;
     fn tcc_delete(state: *void): void;
     fn tcc_set_lib_path(state: *void, path: str): void;
