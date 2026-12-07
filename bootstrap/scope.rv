@@ -1,4 +1,5 @@
 import "./typetag.rv" as typetag;
+import "core:string" as core_string;
 
 pub const scope_global: i32 = 1;
 pub const scope_local: i32 = 2;
@@ -62,7 +63,7 @@ pub fn find_local(scope: *Scope, name: str): *Variable {
     if (scope == null) return null;
     let variable: *Variable = scope.variables;
     while (variable != null) {
-        if (typetag.string_equal(variable.name, name)) return variable;
+        if (core_string.string_equal(variable.name, name)) return variable;
         variable = variable.next;
     }
     return null;

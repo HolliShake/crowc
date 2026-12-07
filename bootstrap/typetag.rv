@@ -1,3 +1,5 @@
+import "core:string" as core_string;
+
 pub const type_unknown: i32 = 0;
 pub const type_void: i32 = 1;
 pub const type_bool: i32 = 2;
@@ -63,11 +65,6 @@ pub struct FunctionParameter {
     pub next: *void;
 }
 
-pub fn string_equal(left: str, right: str): bool {
-    if (left == null || right == null) return left == right;
-    return c.string_compare(left, right) == 0;
-}
-
 pub fn create_type(kind: i32, name: str, c_name: str, byte_size: usize): *TypeTag {
     return new TypeTag {
         kind = kind,
@@ -127,21 +124,21 @@ pub fn append_parameter(
 }
 
 pub fn named_type(name: str): *TypeTag {
-    if (string_equal(name, "void")) return create_type(type_void, name, name, 0);
-    if (string_equal(name, "bool")) return create_type(type_bool, name, name, 1);
-    if (string_equal(name, "char")) return create_type(type_char, name, name, 1);
-    if (string_equal(name, "str")) return create_type(type_str, name, "char*", 8);
-    if (string_equal(name, "i8")) return create_integer_type(type_signed_int, name, "int8_t", 1, true);
-    if (string_equal(name, "i16")) return create_integer_type(type_signed_int, name, "int16_t", 2, true);
-    if (string_equal(name, "i32")) return create_integer_type(type_signed_int, name, "int32_t", 4, true);
-    if (string_equal(name, "i64")) return create_integer_type(type_signed_int, name, "int64_t", 8, true);
-    if (string_equal(name, "u8")) return create_integer_type(type_unsigned_int, name, "uint8_t", 1, false);
-    if (string_equal(name, "u16")) return create_integer_type(type_unsigned_int, name, "uint16_t", 2, false);
-    if (string_equal(name, "u32")) return create_integer_type(type_unsigned_int, name, "uint32_t", 4, false);
-    if (string_equal(name, "u64")) return create_integer_type(type_unsigned_int, name, "uint64_t", 8, false);
-    if (string_equal(name, "usize")) return create_integer_type(type_unsigned_int, name, "size_t", 8, false);
-    if (string_equal(name, "f32")) return create_type(type_float, name, "float", 4);
-    if (string_equal(name, "f64")) return create_type(type_double, name, "double", 8);
+    if (core_string.string_equal(name, "void")) return create_type(type_void, name, name, 0);
+    if (core_string.string_equal(name, "bool")) return create_type(type_bool, name, name, 1);
+    if (core_string.string_equal(name, "char")) return create_type(type_char, name, name, 1);
+    if (core_string.string_equal(name, "str")) return create_type(type_str, name, "char*", 8);
+    if (core_string.string_equal(name, "i8")) return create_integer_type(type_signed_int, name, "int8_t", 1, true);
+    if (core_string.string_equal(name, "i16")) return create_integer_type(type_signed_int, name, "int16_t", 2, true);
+    if (core_string.string_equal(name, "i32")) return create_integer_type(type_signed_int, name, "int32_t", 4, true);
+    if (core_string.string_equal(name, "i64")) return create_integer_type(type_signed_int, name, "int64_t", 8, true);
+    if (core_string.string_equal(name, "u8")) return create_integer_type(type_unsigned_int, name, "uint8_t", 1, false);
+    if (core_string.string_equal(name, "u16")) return create_integer_type(type_unsigned_int, name, "uint16_t", 2, false);
+    if (core_string.string_equal(name, "u32")) return create_integer_type(type_unsigned_int, name, "uint32_t", 4, false);
+    if (core_string.string_equal(name, "u64")) return create_integer_type(type_unsigned_int, name, "uint64_t", 8, false);
+    if (core_string.string_equal(name, "usize")) return create_integer_type(type_unsigned_int, name, "size_t", 8, false);
+    if (core_string.string_equal(name, "f32")) return create_type(type_float, name, "float", 4);
+    if (core_string.string_equal(name, "f64")) return create_type(type_double, name, "double", 8);
     return null;
 }
 
@@ -382,7 +379,7 @@ pub fn same_type(left: *TypeTag, right: *TypeTag): bool {
             && same_type(left.element_type, right.element_type);
     }
     if (left.kind == type_struct || left.kind == type_union) {
-        return string_equal(left.c_name, right.c_name);
+        return core_string.string_equal(left.c_name, right.c_name);
     }
     if (left.kind == type_function) {
         if (!same_type(left.return_type, right.return_type)
@@ -397,7 +394,7 @@ pub fn same_type(left: *TypeTag, right: *TypeTag): bool {
         return a == null && b == null;
     }
     if (left.kind == type_result) return same_type(left.wrapped_type, right.wrapped_type);
-    return string_equal(left.name, right.name);
+    return core_string.string_equal(left.name, right.name);
 }
 
 pub fn can_store(destination: *TypeTag, source: *TypeTag): bool {

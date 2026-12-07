@@ -25,6 +25,13 @@ fn main(): i32 {
     heap.free();
 
     string.string("probe");
+    if (!string.string_equal("same", "same")
+        || string.string_equal("same", "different")
+        || !string.string_equal(null, null)
+        || string.string_equal(null, "value")) {
+        return 6;
+    }
+
     let v: string.String = string.string("Hello World!");
     if (!v.equal("Hello World!")) {
         return 3;

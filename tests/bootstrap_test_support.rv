@@ -1,0 +1,135 @@
+import "../bootstrap/ast.rv" as ast;
+import "../bootstrap/function.rv" as functions;
+import "../bootstrap/parser.rv" as parser;
+import "../bootstrap/typetag.rv" as typetag;
+import "../bootstrap/transformer.rv" as transformer;
+import "core:c" as c;
+
+const resource_parser: i32 = 1;
+const resource_transformer: i32 = 2;
+const resource_function: i32 = 3;
+const resource_string: i32 = 4;
+const resource_type: i32 = 5;
+
+pub struct TrackedResource {
+    pub kind: i32;
+    pub value: *void;
+    pub next: *TrackedResource;
+}
+
+pub struct TestContext {
+    pub resources: *TrackedResource;
+}
+
+pub fn create(): *TestContext {
+    return new TestContext {};
+}
+
+fn track_resource(
+    context: *TestContext,
+    kind: i32,
+    value: *void
+): bool {
+    const tracked: *TrackedResource = new TrackedResource {
+        kind = kind,
+        value = value
+    };
+    if (tracked == null) return false;
+    tracked.next = context.resources;
+    context.resources = tracked;
+    return true;
+}
+
+pub fn parse(context: *TestContext, content: str): *ast.Ast {
+    const state: *parser.Parser = parser.parser(content);
+    if (state == null) return null;
+    if (!track_resource(context, resource_parser, state as *void)) {
+        parser.destroy(state);
+        return null;
+    }
+    return parser.parse(state);
+}
+
+pub fn create_transformer(context: *TestContext): *transformer.Transformer {
+    const state: *transformer.Transformer = transformer.create_transformer();
+    if (state == null) return null;
+    if (!track_resource(
+        context, resource_transformer, state as *void
+    )) {
+        transformer.destroy(state);
+        return null;
+    }
+    return state;
+}
+
+pub fn create_function(
+    context: *TestContext,
+    name: str
+): *functions.Function {
+    const value: *functions.Function = functions.create(name);
+    if (value == null) return null;
+    if (!track_resource(context, resource_function, value as *void)) {
+        functions.destroy(value);
+        return null;
+    }
+    return value;
+}
+
+pub fn track_type(context: *TestContext, value: *typetag.TypeTag): *typetag.TypeTag {
+    if (!track_resource(context, resource_type, value as *void)) {
+        let destroyer: typetag.TypeDestroyer = typetag.TypeDestroyer {};
+        typetag.add_to_destroyer(&destroyer, value);
+        typetag.finish_destroyer(&destroyer);
+        return null;
+    }
+    return value;
+}
+
+pub fn track_string(context: *TestContext, value: str): str {
+    if (value == null) return null;
+    if (!track_resource(context, resource_string, value as *void)) {
+        c.memory_free(value as *void);
+        return null;
+    }
+    return value;
+}
+
+pub fn destroy(context: *TestContext): void {
+    if (context == null) return;
+
+    let destroyer: typetag.TypeDestroyer = typetag.TypeDestroyer {};
+    let resource: *TrackedResource = context.resources;
+    while (resource != null) {
+        if (resource.kind == resource_transformer) {
+            transformer.destroy(resource.value as *transformer.Transformer);
+        } else if (resource.kind == resource_function) {
+            functions.destroy(resource.value as *functions.Function);
+        } else if (resource.kind == resource_type) {
+            typetag.add_to_destroyer(
+                &destroyer, resource.value as *typetag.TypeTag
+            );
+        }
+        resource = resource.next;
+    }
+
+    typetag.finish_destroyer(&destroyer);
+
+    resource = context.resources;
+    while (resource != null) {
+        const next: *TrackedResource = resource.next;
+        if (resource.kind == resource_parser) {
+            parser.destroy(resource.value as *parser.Parser);
+        } else if (resource.kind == resource_string) {
+            c.memory_free(resource.value);
+        }
+        resource.free();
+        resource = next;
+    }
+
+    context.free();
+}
+
+pub fn finish(context: *TestContext, result: i32): i32 {
+    destroy(context);
+    return result;
+}

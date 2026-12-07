@@ -8,6 +8,7 @@ import "./module.rv" as modules;
 import "core:file/fileio" as fileio;
 import "core:c" as c;
 import "core:path/path" as path;
+import "core:string" as core_string;
 import "core:stringbuilder" as stringbuilder;
 
 pub struct LinkLibrary {
@@ -231,7 +232,7 @@ pub fn add_link_library(state: *Transformer, name: str): void {
     if (state == null || name == null) return;
     let library: *LinkLibrary = state.link_libraries;
     while (library != null) {
-        if (typetag.string_equal(library.name, name)) return;
+        if (core_string.string_equal(library.name, name)) return;
         library = library.next;
     }
     const name_copy: str = copy_string(name);
@@ -272,7 +273,7 @@ pub fn report_error(state: *Transformer): void {
 fn find_module(state: *Transformer, alias: str): *modules.Module {
     let module: *modules.Module = state.imports;
     while (module != null) {
-        if (typetag.string_equal(module.alias, alias)) return module;
+        if (core_string.string_equal(module.alias, alias)) return module;
         module = module.next;
     }
     return null;
@@ -281,7 +282,7 @@ fn find_module(state: *Transformer, alias: str): *modules.Module {
 fn find_module_by_path(state: *Transformer, path: str): *modules.Module {
     let module: *modules.Module = state.imports;
     while (module != null) {
-        if (typetag.string_equal(module.path, path)) return module;
+        if (core_string.string_equal(module.path, path)) return module;
         module = module.next;
     }
     return null;
@@ -351,11 +352,11 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
 
 fn is_gpa_module_source(state: *Transformer): bool {
     if (state == null || state.source_file == null) return false;
-    if (typetag.string_equal(state.source_file.file_path, "core/gpa/gpa.rv")) {
+    if (core_string.string_equal(state.source_file.file_path, "core/gpa/gpa.rv")) {
         return true;
     }
     const runtime_path: str = gpa_runtime_file_path(state, "gpa.rv");
-    const matches: bool = typetag.string_equal(
+    const matches: bool = core_string.string_equal(
         state.source_file.file_path, runtime_path
     );
     c.memory_free(runtime_path as *void);
@@ -368,7 +369,7 @@ fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
         return false;
     }
     const header: str = modules.decode_string(include_node.a.value);
-    if (typetag.string_equal(header, "gpa.h")
+    if (core_string.string_equal(header, "gpa.h")
         && is_gpa_module_source(state)) {
         c.memory_free(header as *void);
         return true;
@@ -415,7 +416,7 @@ fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
         c.memory_free(runtime_header as *void);
         return false;
     }
-    const matches: bool = typetag.string_equal(include_path, expected_path);
+    const matches: bool = core_string.string_equal(include_path, expected_path);
     c.memory_free(source_directory as *void);
     c.memory_free(joined_header as *void);
     c.memory_free(include_path as *void);
@@ -699,7 +700,7 @@ pub fn resolve_type(
     if (node.kind == ast.ast_idn) {
         const variable: *scope.Variable = scope.find(current_scope, node.value);
         if (variable == null) return null;
-        if (typetag.string_equal(node.value, "Error")
+        if (core_string.string_equal(node.value, "Error")
             && !load_gpa_runtime(state, node)) return null;
         node.data_type = variable.data_type;
         return node.data_type;
@@ -846,7 +847,7 @@ fn register_members(
         const name: str = field.a.value;
         let prior: *typetag.TypeField = data_type.fields as *typetag.TypeField;
         while (prior != null) {
-            if (typetag.string_equal(prior.name, name)) return false;
+            if (core_string.string_equal(prior.name, name)) return false;
             prior = prior.next as *typetag.TypeField;
         }
         const field_type: *typetag.TypeTag = resolve_type(state, current_scope, field.b);
@@ -1082,7 +1083,7 @@ fn find_type_field(data_type: *typetag.TypeTag, name: str): *typetag.TypeField {
     if (data_type == null) return null;
     let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
     while (field != null) {
-        if (typetag.string_equal(field.name, name)) return field;
+        if (core_string.string_equal(field.name, name)) return field;
         field = field.next as *typetag.TypeField;
     }
     return null;
@@ -1252,8 +1253,8 @@ fn transform_intrinsic_call(
 ): *ast.Ast {
     if (call.a == null || call.a.kind != ast.ast_idn
         || scope.find(current_scope, call.a.value) != null) return null;
-    const is_error: bool = typetag.string_equal(call.a.value, "error");
-    const is_panic: bool = typetag.string_equal(call.a.value, "panic");
+    const is_error: bool = core_string.string_equal(call.a.value, "error");
+    const is_panic: bool = core_string.string_equal(call.a.value, "panic");
     if (!is_error && !is_panic) return null;
     if (!visit_expression_list(state, current_scope, call.b)) return null;
     if (call.b == null || call.b.next != null) {
@@ -1293,7 +1294,7 @@ fn transform_method_call(
     const receiver: *ast.Ast = member.a;
     let owner: *typetag.TypeTag = receiver.data_type;
     if (owner.kind == typetag.type_array
-        && typetag.string_equal(member.b.value, "length")) {
+        && core_string.string_equal(member.b.value, "length")) {
         if (call.b != null) {
             set_error(state, call, "array.length takes no arguments");
             return null;
@@ -1302,9 +1303,9 @@ fn transform_method_call(
         return call;
     }
     if (owner.kind == typetag.type_array
-        && (typetag.string_equal(member.b.value, "get")
-            || typetag.string_equal(member.b.value, "set"))) {
-        const is_get: bool = typetag.string_equal(member.b.value, "get");
+        && (core_string.string_equal(member.b.value, "get")
+            || core_string.string_equal(member.b.value, "set"))) {
+        const is_get: bool = core_string.string_equal(member.b.value, "get");
         if (is_get) {
             if (call.b == null || call.b.next != null
                 || !is_integer(call.b.data_type)) {
@@ -1346,7 +1347,7 @@ fn transform_method_call(
     let method_field: *typetag.TypeField = find_type_field(owner, member.b.value);
     let method: *typetag.TypeTag = null;
     const intrinsic_free: bool = method_field == null
-        && typetag.string_equal(member.b.value, "free");
+        && core_string.string_equal(member.b.value, "free");
     if (intrinsic_free) {
         method = tracked_function_type(state, tracked_named_type(state, "void"));
         method.method_name = "free";
@@ -1680,8 +1681,8 @@ pub fn transform_expression(
     }
     if (node.kind == ast.ast_call) {
         if (node.a != null && node.a.kind == ast.ast_idn
-            && (typetag.string_equal(node.a.value, "error")
-                || typetag.string_equal(node.a.value, "panic"))
+            && (core_string.string_equal(node.a.value, "error")
+                || core_string.string_equal(node.a.value, "panic"))
             && scope.find(current_scope, node.a.value) == null) {
             return transform_intrinsic_call(state, current_scope, node);
         }

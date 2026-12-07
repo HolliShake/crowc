@@ -1,0 +1,42 @@
+import "core:file/fileio" as fileio;
+import "core:c" as c;
+
+fn check_repeated_read(path: str, minimum_length: usize): i32 {
+    let input: fileio.File = fileio.file(path);
+    input.read();
+    if (input.file_data == null) {
+        input.destroy();
+        return 1;
+    }
+
+    const first_length: usize = c.string_length(input.file_data);
+    if (first_length < minimum_length) {
+        input.destroy();
+        return 2;
+    }
+
+    input.read();
+    if (input.file_data == null
+        || c.string_length(input.file_data) != first_length) {
+        input.destroy();
+        return 3;
+    }
+
+    input.file_path = "tests/module/fileio-missing.test.rv";
+    input.read();
+    if (input.file_data != null) {
+        input.destroy();
+        return 4;
+    }
+    input.destroy();
+    return 0;
+}
+
+fn main(): i32 {
+    let missing: *fileio.File = null;
+    missing.read();
+
+    const small_result: i32 = check_repeated_read("tests/module/file.rv", 1);
+    if (small_result != 0) return small_result;
+    return check_repeated_read("tests/bootstrap_cgen.test.rv", 4096);
+}
