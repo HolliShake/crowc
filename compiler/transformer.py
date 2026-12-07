@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from pathlib import PurePosixPath
 from typing import NoReturn
 
@@ -53,7 +54,13 @@ from compiler.keyword import (
     KEY_TRUE,
     is_keyword,
 )
-from compiler.module import Module, ModuleGraph, decode_string, resolve_module_path
+from compiler.module import (
+    Module,
+    ModuleGraph,
+    decode_string,
+    executable_directory,
+    resolve_module_path,
+)
 from compiler.position import Position
 from compiler.parser import Parser, parse
 from compiler.scope import Allocation, Scope, ScopeType, Variable
@@ -294,6 +301,9 @@ class Transformer:
         self.include_headers: list[str] = []
         self.include_libraries: list[str] = []
         self.registered_module_includes: set[str] = set()
+        self.gpa_runtime_required = False
+        self.gpa_runtime_header: str | None = None
+        self.gpa_runtime_source: str | None = None
         self.active_generic_module: Module | None = None
         self.global_scope: Scope | None = None
 
@@ -398,6 +408,30 @@ def _strip_parentheses(node: Ast) -> Ast:
 
 def _type_error(p: Parser, ast: Ast, message: str) -> NoReturn:
     raise_compile_error(p.source_file, message, ast.position)
+
+
+def _load_gpa_runtime(p: Parser, t: Transformer, ast: Ast) -> None:
+    """Load the allocator runtime that generated heap helpers depend on."""
+    if t.gpa_runtime_required:
+        return
+
+    runtime_directory = Path(executable_directory()) / "core" / "gpa"
+    runtime_files: dict[str, Path] = {
+        "header": runtime_directory / "gpa.h",
+        "source": runtime_directory / "gpa.c",
+    }
+    contents: dict[str, str] = {}
+    for kind, path in runtime_files.items():
+        try:
+            contents[kind] = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            _type_error(p, ast, f"required GPA runtime file not found: {path}")
+        except OSError as error:
+            _type_error(p, ast, f"could not read GPA runtime file {path}: {error}")
+
+    t.gpa_runtime_header = contents["header"]
+    t.gpa_runtime_source = contents["source"].replace('#include "gpa.h"', "", 1)
+    t.gpa_runtime_required = True
 
 
 def _require(p: Parser, ast: Ast, condition: bool) -> None:
@@ -3318,6 +3352,7 @@ def _transform_method(
 
 
 def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    _load_gpa_runtime(p, t, ast)
     struct_name = ast.a.value
     struct_type = s.retrieve(struct_name).type_tag.type_tag
     instance = t.generated_structs_by_name.get(struct_name)
@@ -3387,6 +3422,7 @@ def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast)
 
 
 def _transform_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    _load_gpa_runtime(p, t, ast)
     union_name = ast.a.value
     union_type = s.retrieve(union_name).type_tag.type_tag
 
@@ -3833,7 +3869,16 @@ def _process_includes(
 
         header = _decode_string(node.a.value)
         header = _resolve_include_header(p.source_file.path, header)
-        if header not in t.include_headers:
+        header_path = Path(header[1:-1]) if header.startswith('"') else None
+        if header_path is not None and not header_path.is_absolute():
+            header_path = Path(p.source_file.path).resolve().parent / header_path
+        gpa_header_path = Path(executable_directory()) / "core" / "gpa" / "gpa.h"
+        if (
+            header_path is not None
+            and os.path.realpath(header_path) == os.path.realpath(gpa_header_path)
+        ):
+            _load_gpa_runtime(p, t, node)
+        elif header not in t.include_headers:
             t.include_headers.append(header)
 
         if node.c is not None:
@@ -3984,6 +4029,7 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     transformed = _transform_declarations(p, t, scope, declarations)
     transformed.extend(_transform_generated_structs(t, scope))
     if t.error_type_used:
+        _load_gpa_runtime(p, t, ast)
         transformed.extend(_generated_value_types(t, ast.position))
     transformed.extend(t.generated_method_functions)
 
@@ -3992,6 +4038,9 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     ast.array_get_types = list(t.array_get_types.values())
     ast.array_set_types = list(t.array_set_types.values())
     ast.panic_used = t.panic_used
+    ast.gpa_runtime_required = t.gpa_runtime_required
+    ast.gpa_runtime_header = t.gpa_runtime_header
+    ast.gpa_runtime_source = t.gpa_runtime_source
 
     _report_unreferenced_allocations(t)
     _flush_warnings(p, t)

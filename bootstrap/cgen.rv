@@ -51,6 +51,23 @@ fn append_char(builder: *stringbuilder.StringBuilder, value: char): void {
     }
 }
 
+fn append_gpa_source(
+    builder: *stringbuilder.StringBuilder,
+    source: str
+): void {
+    if (source == null) return;
+    let index: usize = 0;
+    const header_include: str = "#include \"gpa.h\"";
+    if (c.string_ncompare(source, header_include, 16) == 0) {
+        while (source[index] != '\0' && source[index] != '\n') index++;
+        if (source[index] == '\n') index++;
+    }
+    while (source[index] != '\0') {
+        append_char(builder, source[index]);
+        index++;
+    }
+}
+
 fn append_int(builder: *stringbuilder.StringBuilder, value: i32): void {
     if (!builder.append_int(value)) {
         c.console_write_error_string("code generation failed: out of memory\n");
@@ -1407,7 +1424,7 @@ fn emit_function(
         statement = statement.next;
     }
     if (owner != null && type.string_equal(node.a.value, "free")) {
-        append(builder, "    if (self != NULL && self->dynamic) free(self);\n");
+        append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
     }
     append(builder, "}\n\n");
     append_guard_end(builder, node.generic_function_guard);
@@ -1677,7 +1694,7 @@ fn emit_struct_helpers(
         append_type(builder, data_type);
         append(builder, "* instance = (");
         append_type(builder, data_type);
-        append(builder, "*)malloc(sizeof(");
+        append(builder, "*)crow_gpa_alloc(&crowc_gpa, sizeof(");
         append_type(builder, data_type);
         append(builder, "));\n");
         append(builder, "    if (instance == NULL) {\n");
@@ -1700,7 +1717,7 @@ fn emit_struct_helpers(
             append(builder, "_free(");
             append_type(builder, data_type);
             append(builder, "* self) {\n");
-            append(builder, "    if (self != NULL && self->dynamic) free(self);\n");
+            append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
             append(builder, "}\n\n");
         }
     }
@@ -1797,22 +1814,35 @@ fn generate_program_internal(
 
     append(body, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n");
     append(body, "#include <stdio.h>\n#include <stdlib.h>\n");
+    if (state.gpa_runtime_required) {
+        append(body, state.gpa_runtime_header);
+        append_char(body, '\n');
+        if (is_main) {
+            append_gpa_source(body, state.gpa_runtime_source);
+            append(body, "\nGeneralPurposeAllocator crowc_gpa;\n");
+        } else {
+            append(body, "extern GeneralPurposeAllocator crowc_gpa;\n");
+        }
+    }
     let declaration: *ast.Ast = program.a;
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
         if (actual.kind == ast.ast_include_declaration) {
             const path: str = actual.a.value;
-            const length: usize = c.string_length(path);
-            append(body, "#include ");
-            if (length > 2 && path[0] == '"' && path[1] == '<') {
-                let i: usize = 1;
-                while (i + 1 < length) {
-                    append_char(body, path[i]);
-                    i++;
-                }
-            } else emit_literal_string(body, path, false);
-            append_char(body, '\n');
+            if (!(state.gpa_runtime_required
+                && type.string_equal(decode_string_literal(path), "gpa.h"))) {
+                const length: usize = c.string_length(path);
+                append(body, "#include ");
+                if (length > 2 && path[0] == '"' && path[1] == '<') {
+                    let i: usize = 1;
+                    while (i + 1 < length) {
+                        append_char(body, path[i]);
+                        i++;
+                    }
+                } else emit_literal_string(body, path, false);
+                append_char(body, '\n');
+            }
         }
         declaration = declaration.next;
     }
@@ -1994,19 +2024,31 @@ fn generate_program_internal(
         } else {
             append(body, "\nint main(int argc, char **argv) {\n");
         }
+        if (state.gpa_runtime_required) {
+            append(body, "    crow_gpa_init(&crowc_gpa);\n");
+        }
         append(body, dependency_initializers);
         append(body, "    ");
         append(body, state.module_name);
         append(body, "_initializer();\n    ");
         if (main_function.c.data_type.kind != type.type_void) {
-            append(body, "return ");
+            if (state.gpa_runtime_required) {
+                append(body, "int crowc_main_result = ");
+            } else {
+                append(body, "return ");
+            }
         }
         append(body, state.module_name);
         append(body, "_main(");
         if (main_function.b != null) append(body, "argc, argv");
         append(body, ");\n");
+        if (state.gpa_runtime_required) {
+            append(body, "    crow_gpa_deinit(&crowc_gpa);\n");
+        }
         if (main_function.c.data_type.kind == type.type_void) {
             append(body, "    return 0;\n");
+        } else if (state.gpa_runtime_required) {
+            append(body, "    return crowc_main_result;\n");
         }
         append(body, "}\n");
     }
@@ -2080,6 +2122,13 @@ fn generate_module_dependencies(
     if (!transformer.transform_registered_bodies(module_state, module.program)) {
         transformer.report_error(module_state);
         return all_visited;
+    }
+    if (module_state.gpa_runtime_required) {
+        root_state.gpa_runtime_required = true;
+        if (root_state.gpa_runtime_header == null) {
+            root_state.gpa_runtime_header = module_state.gpa_runtime_header;
+            root_state.gpa_runtime_source = module_state.gpa_runtime_source;
+        }
     }
     const generated: str = generate_program_internal(
         module_state, module.program, false, null

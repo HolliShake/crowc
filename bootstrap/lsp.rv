@@ -435,7 +435,7 @@ fn remove_document(server: *Server, uri: str): void {
             else previous.next = document.next;
             c.memory_free(document.uri);
             c.memory_free(document.text);
-            c.memory_free(document);
+            document.free();
             return;
         }
         previous = document;
@@ -701,11 +701,11 @@ pub fn serve(): i32 {
         const next: *Document = document.next;
         c.memory_free(document.uri);
         c.memory_free(document.text);
-        c.memory_free(document);
+        document.free();
         document = next;
     }
     const result: i32 = server.shutdown_requested ? 0 : 1;
-    c.memory_free(server);
+    server.free();
     if (result == 0) return 0;
     return 1;
 }

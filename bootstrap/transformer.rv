@@ -33,6 +33,9 @@ pub struct Transformer {
     pub panic_used: bool;
     pub link_libraries: *LinkLibrary;
     pub link_libraries_tail: *LinkLibrary;
+    pub gpa_runtime_required: bool;
+    pub gpa_runtime_header: str;
+    pub gpa_runtime_source: str;
 }
 
 pub fn create_transformer(): *Transformer {
@@ -146,6 +149,78 @@ fn append_module(state: *Transformer, module: *modules.Module): void {
     tail.next = module;
 }
 
+fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
+    if (state == null || state.source_file == null) return null;
+    const module_path: str = modules.resolve_module_path(
+        state.source_file.file_path, "core:gpa/gpa.rv"
+    );
+    if (module_path == null) return null;
+
+    let directory_end: usize = 0;
+    let index: usize = 0;
+    while (module_path[index] != '\0') {
+        if (module_path[index] == '/' || module_path[index] == '\\') {
+            directory_end = index + 1;
+        }
+        index++;
+    }
+
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    index = 0;
+    while (index < directory_end) {
+        if (!builder.append_char(module_path[index])) {
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    if (!builder.append(filename)) {
+        builder.free();
+        return null;
+    }
+    const path: str = builder.to_string();
+    builder.free();
+    return path;
+}
+
+fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
+    if (state == null) return false;
+    if (state.gpa_runtime_required) return true;
+    if (state.source_file == null) return true;
+
+    const header_path: str = gpa_runtime_file_path(state, "gpa.h");
+    const source_path: str = gpa_runtime_file_path(state, "gpa.c");
+    if (header_path == null || source_path == null) {
+        set_error(state, node, "unable to resolve Pexe_path/core/gpa runtime files");
+        return false;
+    }
+
+    let header_file: fileio.File = fileio.file(header_path);
+    header_file.read();
+    if (header_file.file_data == null) {
+        set_error(
+            state, node,
+            "required GPA runtime file not found: Pexe_path/core/gpa/gpa.h"
+        );
+        return false;
+    }
+    let source_file: fileio.File = fileio.file(source_path);
+    source_file.read();
+    if (source_file.file_data == null) {
+        set_error(
+            state, node,
+            "required GPA runtime file not found: Pexe_path/core/gpa/gpa.c"
+        );
+        return false;
+    }
+
+    state.gpa_runtime_header = header_file.file_data;
+    state.gpa_runtime_source = source_file.file_data;
+    state.gpa_runtime_required = true;
+    return true;
+}
+
 pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
     let declaration: *ast.Ast = program.a;
     while (declaration != null) {
@@ -228,7 +303,11 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             if (!register_program_declarations(
                 module_state, module_ast, module.module_name
             )) {
-                set_error(state, import_node, "unable to register imported module declarations");
+                if (module_state.error_message != null) {
+                    set_error(state, import_node, module_state.error_message);
+                } else {
+                    set_error(state, import_node, "unable to register imported module declarations");
+                }
                 return false;
             }
         }
@@ -304,6 +383,8 @@ pub fn resolve_type(
     if (node.kind == ast.ast_idn) {
         const variable: *scope.Variable = scope.find(current_scope, node.value);
         if (variable == null) return null;
+        if (type.string_equal(node.value, "Error")
+            && !load_gpa_runtime(state, node)) return null;
         node.data_type = variable.data_type;
         return node.data_type;
     }
@@ -827,6 +908,7 @@ fn get_result_type(
     }
     const result: *type.TypeTag = type.result_type(wrapped_type, state.error_type);
     if (result == null) return null;
+    if (!load_gpa_runtime(state, null)) return null;
     result.next = state.result_types;
     state.result_types = result;
     return result;
@@ -849,6 +931,7 @@ fn transform_intrinsic_call(
         return null;
     }
     if (is_error) {
+        if (!load_gpa_runtime(state, call)) return null;
         if (!type.can_store(type.named_type("str"), call.b.data_type)) {
             set_error(state, call.b, "error message must be a string");
             return null;
@@ -856,6 +939,7 @@ fn transform_intrinsic_call(
         call.error_call = true;
         call.data_type = state.error_type;
     } else {
+        if (!load_gpa_runtime(state, call)) return null;
         if (!type.same_type(call.b.data_type, state.error_type)) {
             set_error(state, call.b, "panic expects an Error value");
             return null;
@@ -1327,6 +1411,9 @@ fn register_c_include(
     state: *Transformer,
     include_node: *ast.Ast
 ): bool {
+    const header: str = modules.decode_string(include_node.a.value);
+    if (type.string_equal(header, "gpa.h")
+        && !load_gpa_runtime(state, include_node)) return false;
     let declaration: *ast.Ast = include_node.b;
     while (declaration != null) {
         if (declaration.kind == ast.ast_c_function_prototype) {
@@ -1843,12 +1930,14 @@ pub fn register_program_types(
         const actual: *ast.Ast = unwrap_public(declaration);
         const is_public: bool = declaration_is_public(declaration);
         if (actual.kind == ast.ast_struct_declaration) {
+            if (!load_gpa_runtime(state, actual)) return false;
             const data_type: *type.TypeTag = register_struct(
                 state, state.global_scope, actual.a.value, module_name, is_public
             );
             if (data_type == null) return false;
             actual.data_type = data_type;
         } else if (actual.kind == ast.ast_union_declaration) {
+            if (!load_gpa_runtime(state, actual)) return false;
             const data_type: *type.TypeTag = register_union(
                 state, state.global_scope, actual.a.value, module_name, is_public
             );

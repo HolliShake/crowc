@@ -602,6 +602,93 @@ void c_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 #include <stdlib.h>
 #include <string.h>
 
@@ -705,7 +792,7 @@ stringbuilder_StringBuilder instance = {0};
 }
 
 stringbuilder_StringBuilder* stringbuilder_StringBuilder__new(stringbuilder_StringBuilder i, bool provided_buffer, bool provided_len, bool provided_buffer_capacity) {
-    stringbuilder_StringBuilder* instance = (stringbuilder_StringBuilder*)malloc(sizeof(stringbuilder_StringBuilder));
+    stringbuilder_StringBuilder* instance = (stringbuilder_StringBuilder*)crow_gpa_alloc(&crowc_gpa, sizeof(stringbuilder_StringBuilder));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -766,7 +853,7 @@ void stringbuilder_StringBuilder_free(stringbuilder_StringBuilder* self) {
     self->len = 0;
 #line 69 "core/stringbuilder.rv"
     self->buffer_capacity = 0;
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #line 80 "core/stringbuilder.rv"
@@ -1917,6 +2004,93 @@ void stringbuilder_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct type_TypeTag type_TypeTag;
 typedef struct type_TypeField type_TypeField;
@@ -2011,7 +2185,7 @@ type_TypeTag type_TypeTag__create(type_TypeTag i) {
 }
 
 type_TypeTag* type_TypeTag__new(type_TypeTag i) {
-    type_TypeTag* instance = (type_TypeTag*)malloc(sizeof(type_TypeTag));
+    type_TypeTag* instance = (type_TypeTag*)crow_gpa_alloc(&crowc_gpa, sizeof(type_TypeTag));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -2022,7 +2196,7 @@ type_TypeTag* type_TypeTag__new(type_TypeTag i) {
 }
 
 void type_TypeTag_free(type_TypeTag* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -2036,7 +2210,7 @@ type_TypeField type_TypeField__create(type_TypeField i) {
 }
 
 type_TypeField* type_TypeField__new(type_TypeField i) {
-    type_TypeField* instance = (type_TypeField*)malloc(sizeof(type_TypeField));
+    type_TypeField* instance = (type_TypeField*)crow_gpa_alloc(&crowc_gpa, sizeof(type_TypeField));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -2047,7 +2221,7 @@ type_TypeField* type_TypeField__new(type_TypeField i) {
 }
 
 void type_TypeField_free(type_TypeField* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -2061,7 +2235,7 @@ type_FunctionParameter type_FunctionParameter__create(type_FunctionParameter i) 
 }
 
 type_FunctionParameter* type_FunctionParameter__new(type_FunctionParameter i) {
-    type_FunctionParameter* instance = (type_FunctionParameter*)malloc(sizeof(type_FunctionParameter));
+    type_FunctionParameter* instance = (type_FunctionParameter*)crow_gpa_alloc(&crowc_gpa, sizeof(type_FunctionParameter));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -2072,7 +2246,7 @@ type_FunctionParameter* type_FunctionParameter__new(type_FunctionParameter i) {
 }
 
 void type_FunctionParameter_free(type_FunctionParameter* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -2842,6 +3016,93 @@ void type_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct ast_Ast ast_Ast;
 
@@ -2889,7 +3150,7 @@ ast_Ast ast_Ast__create(ast_Ast i) {
 }
 
 ast_Ast* ast_Ast__new(ast_Ast i) {
-    ast_Ast* instance = (ast_Ast*)malloc(sizeof(ast_Ast));
+    ast_Ast* instance = (ast_Ast*)crow_gpa_alloc(&crowc_gpa, sizeof(ast_Ast));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -2900,7 +3161,7 @@ ast_Ast* ast_Ast__new(ast_Ast i) {
 }
 
 void ast_Ast_free(ast_Ast* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -3098,6 +3359,93 @@ void ast_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct position_Position position_Position;
 
@@ -3122,7 +3470,7 @@ position_Position position_Position__create(position_Position i) {
 }
 
 position_Position* position_Position__new(position_Position i) {
-    position_Position* instance = (position_Position*)malloc(sizeof(position_Position));
+    position_Position* instance = (position_Position*)crow_gpa_alloc(&crowc_gpa, sizeof(position_Position));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -3133,7 +3481,7 @@ position_Position* position_Position__new(position_Position i) {
 }
 
 void position_Position_free(position_Position* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -3163,6 +3511,93 @@ void position_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct token_ParserToken token_ParserToken;
 
@@ -3188,7 +3623,7 @@ token_ParserToken token_ParserToken__create(token_ParserToken i) {
 }
 
 token_ParserToken* token_ParserToken__new(token_ParserToken i) {
-    token_ParserToken* instance = (token_ParserToken*)malloc(sizeof(token_ParserToken));
+    token_ParserToken* instance = (token_ParserToken*)crow_gpa_alloc(&crowc_gpa, sizeof(token_ParserToken));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -3199,7 +3634,7 @@ token_ParserToken* token_ParserToken__new(token_ParserToken i) {
 }
 
 void token_ParserToken_free(token_ParserToken* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -3362,6 +3797,93 @@ void keyword_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct parser_AstList parser_AstList;
 typedef struct parser_Parser parser_Parser;
@@ -3495,7 +4017,7 @@ parser_AstList parser_AstList__create(parser_AstList i) {
 }
 
 parser_AstList* parser_AstList__new(parser_AstList i) {
-    parser_AstList* instance = (parser_AstList*)malloc(sizeof(parser_AstList));
+    parser_AstList* instance = (parser_AstList*)crow_gpa_alloc(&crowc_gpa, sizeof(parser_AstList));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -3506,7 +4028,7 @@ parser_AstList* parser_AstList__new(parser_AstList i) {
 }
 
 void parser_AstList_free(parser_AstList* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -3520,7 +4042,7 @@ parser_Parser parser_Parser__create(parser_Parser i) {
 }
 
 parser_Parser* parser_Parser__new(parser_Parser i) {
-    parser_Parser* instance = (parser_Parser*)malloc(sizeof(parser_Parser));
+    parser_Parser* instance = (parser_Parser*)crow_gpa_alloc(&crowc_gpa, sizeof(parser_Parser));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -3531,7 +4053,7 @@ parser_Parser* parser_Parser__new(parser_Parser i) {
 }
 
 void parser_Parser_free(parser_Parser* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -6630,6 +7152,93 @@ void parser_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct sourcefile_SourceFile sourcefile_SourceFile;
 
@@ -6652,7 +7261,7 @@ sourcefile_SourceFile sourcefile_SourceFile__create(sourcefile_SourceFile i) {
 }
 
 sourcefile_SourceFile* sourcefile_SourceFile__new(sourcefile_SourceFile i) {
-    sourcefile_SourceFile* instance = (sourcefile_SourceFile*)malloc(sizeof(sourcefile_SourceFile));
+    sourcefile_SourceFile* instance = (sourcefile_SourceFile*)crow_gpa_alloc(&crowc_gpa, sizeof(sourcefile_SourceFile));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -6663,7 +7272,7 @@ sourcefile_SourceFile* sourcefile_SourceFile__new(sourcefile_SourceFile i) {
 }
 
 void sourcefile_SourceFile_free(sourcefile_SourceFile* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -6687,6 +7296,93 @@ void sourcefile_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct scope_Variable scope_Variable;
 typedef struct scope_Scope scope_Scope;
@@ -6736,7 +7432,7 @@ scope_Variable scope_Variable__create(scope_Variable i) {
 }
 
 scope_Variable* scope_Variable__new(scope_Variable i) {
-    scope_Variable* instance = (scope_Variable*)malloc(sizeof(scope_Variable));
+    scope_Variable* instance = (scope_Variable*)crow_gpa_alloc(&crowc_gpa, sizeof(scope_Variable));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -6747,7 +7443,7 @@ scope_Variable* scope_Variable__new(scope_Variable i) {
 }
 
 void scope_Variable_free(scope_Variable* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -6761,7 +7457,7 @@ scope_Scope scope_Scope__create(scope_Scope i) {
 }
 
 scope_Scope* scope_Scope__new(scope_Scope i) {
-    scope_Scope* instance = (scope_Scope*)malloc(sizeof(scope_Scope));
+    scope_Scope* instance = (scope_Scope*)crow_gpa_alloc(&crowc_gpa, sizeof(scope_Scope));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -6772,7 +7468,7 @@ scope_Scope* scope_Scope__new(scope_Scope i) {
 }
 
 void scope_Scope_free(scope_Scope* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -7390,6 +8086,93 @@ void error_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct module_Module module_Module;
 typedef struct module_PathPart module_PathPart;
@@ -7450,7 +8233,7 @@ module_Module module_Module__create(module_Module i) {
 }
 
 module_Module* module_Module__new(module_Module i) {
-    module_Module* instance = (module_Module*)malloc(sizeof(module_Module));
+    module_Module* instance = (module_Module*)crow_gpa_alloc(&crowc_gpa, sizeof(module_Module));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -7461,7 +8244,7 @@ module_Module* module_Module__new(module_Module i) {
 }
 
 void module_Module_free(module_Module* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -7475,7 +8258,7 @@ module_PathPart module_PathPart__create(module_PathPart i) {
 }
 
 module_PathPart* module_PathPart__new(module_PathPart i) {
-    module_PathPart* instance = (module_PathPart*)malloc(sizeof(module_PathPart));
+    module_PathPart* instance = (module_PathPart*)crow_gpa_alloc(&crowc_gpa, sizeof(module_PathPart));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -7486,7 +8269,7 @@ module_PathPart* module_PathPart__new(module_PathPart i) {
 }
 
 void module_PathPart_free(module_PathPart* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -7500,7 +8283,7 @@ module_PathList module_PathList__create(module_PathList i) {
 }
 
 module_PathList* module_PathList__new(module_PathList i) {
-    module_PathList* instance = (module_PathList*)malloc(sizeof(module_PathList));
+    module_PathList* instance = (module_PathList*)crow_gpa_alloc(&crowc_gpa, sizeof(module_PathList));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -7511,7 +8294,7 @@ module_PathList* module_PathList__new(module_PathList i) {
 }
 
 void module_PathList_free(module_PathList* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -7584,7 +8367,7 @@ void module_remove_last_path_part(module_PathList* parts) {
 #line 57 "/home/andydevs69420/Documents/crowc/bootstrap/module.rv"
     c_memory_free(removed->value);
 #line 58 "/home/andydevs69420/Documents/crowc/bootstrap/module.rv"
-    c_memory_free(removed);
+    module_PathPart_free(removed);
 }
 
 #line 61 "/home/andydevs69420/Documents/crowc/bootstrap/module.rv"
@@ -8306,6 +9089,93 @@ void module_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct fileio_File fileio_File;
 
@@ -8341,7 +9211,7 @@ fileio_File instance = {0};
 }
 
 fileio_File* fileio_File__new(fileio_File i, bool provided_file_path, bool provided_file_data) {
-    fileio_File* instance = (fileio_File*)malloc(sizeof(fileio_File));
+    fileio_File* instance = (fileio_File*)crow_gpa_alloc(&crowc_gpa, sizeof(fileio_File));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -8355,7 +9225,7 @@ fileio_File* fileio_File__new(fileio_File i, bool provided_file_path, bool provi
 }
 
 void fileio_File_free(fileio_File* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -8525,125 +9395,216 @@ void fileio_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct transformer_LinkLibrary transformer_LinkLibrary;
 typedef struct transformer_Transformer transformer_Transformer;
 
 
 
-#line 38 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 41 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 transformer_Transformer* transformer_create_transformer(void);
-#line 48 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 51 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_register_builtin_types(transformer_Transformer* state);
-#line 68 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 71 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_register_builtin_type(transformer_Transformer* state, char* name);
-#line 76 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 79 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 scope_Scope* transformer_create_scope(scope_Scope* parent);
-#line 80 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 83 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_set_source_file(transformer_Transformer* state, sourcefile_SourceFile* file);
-#line 84 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 87 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_add_link_library(transformer_Transformer* state, char* name);
-#line 97 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 100 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_set_error(transformer_Transformer* state, ast_Ast* node, char* message);
-#line 106 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 109 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_report_error(transformer_Transformer* state);
-#line 121 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 124 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 module_Module* transformer_find_module(transformer_Transformer* state, char* alias);
-#line 130 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 module_Module* transformer_find_module_by_path(transformer_Transformer* state, char* path);
-#line 139 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 142 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_append_module(transformer_Transformer* state, module_Module* module);
-#line 149 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 152 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+char* transformer_gpa_runtime_file_path(transformer_Transformer* state, char* filename);
+#line 187 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_load_gpa_runtime(transformer_Transformer* state, ast_Ast* node);
+#line 224 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_load_imports(transformer_Transformer* state, ast_Ast* program);
-#line 240 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 319 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_define_type(transformer_Transformer* state, scope_Scope* current_scope, char* name, int32_t kind, char* c_name, bool is_public);
-#line 256 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 335 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_resolve_type(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
-#line 334 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 415 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_register_struct(transformer_Transformer* state, scope_Scope* current_scope, char* name, char* module_name, bool is_public);
-#line 362 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 443 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_register_union(transformer_Transformer* state, scope_Scope* current_scope, char* name, char* module_name, bool is_public);
-#line 390 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 471 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_unwrap_public(ast_Ast* node);
-#line 395 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 476 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_declaration_is_public(ast_Ast* node);
-#line 399 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 480 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_members(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, type_TypeTag* data_type);
-#line 461 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 542 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_integer(type_TypeTag* data_type);
-#line 467 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_number(type_TypeTag* data_type);
-#line 473 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 554 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_pointer(type_TypeTag* data_type);
-#line 478 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 559 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_scalar(type_TypeTag* data_type);
-#line 484 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 565 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_comparison(int32_t kind);
-#line 490 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 571 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_assignment(int32_t kind);
-#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_is_integer_operator(int32_t kind);
-#line 503 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_promoted_type(type_TypeTag* data_type);
-#line 510 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_common_number_type(type_TypeTag* left, type_TypeTag* right);
-#line 536 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_integer_literal_type(transformer_Transformer* state, ast_Ast* node);
-#line 543 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_adapt_literal(transformer_Transformer* state, type_TypeTag* destination, ast_Ast* node);
 #line 575 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_is_integer_operator(int32_t kind);
+#line 584 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_promoted_type(type_TypeTag* data_type);
+#line 591 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_common_number_type(type_TypeTag* left, type_TypeTag* right);
+#line 617 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_integer_literal_type(transformer_Transformer* state, ast_Ast* node);
+#line 624 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_adapt_literal(transformer_Transformer* state, type_TypeTag* destination, ast_Ast* node);
+#line 656 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_check_store(transformer_Transformer* state, type_TypeTag* destination, ast_Ast* value);
-#line 605 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 686 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_visit_expression_list(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* head);
-#line 618 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 699 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_visit_binary_expression(transformer_Transformer* state, ast_Ast* node);
-#line 673 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 754 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeField* transformer_find_type_field(type_TypeTag* data_type, char* name);
-#line 683 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 764 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_imported_member(transformer_Transformer* state, ast_Ast* node);
-#line 736 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_imported_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call);
-#line 789 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_member(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
 #line 817 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_get_result_type(transformer_Transformer* state, type_TypeTag* wrapped_type);
-#line 835 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_intrinsic_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call);
+ast_Ast* transformer_transform_imported_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call);
 #line 870 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_transform_member(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
+#line 898 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_get_result_type(transformer_Transformer* state, type_TypeTag* wrapped_type);
+#line 917 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_transform_intrinsic_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call);
+#line 954 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_transform_method_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call);
-#line 995 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1079 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_transform_struct_literal(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
-#line 1028 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_transform_expression(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
-#line 1261 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1345 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_function_signature(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, bool is_public);
-#line 1299 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_global_variables(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, bool is_public);
-#line 1326 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1410 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_c_include(transformer_Transformer* state, ast_Ast* include_node);
-#line 1386 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1473 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_program_declarations(transformer_Transformer* state, ast_Ast* program, char* module_name);
-#line 1420 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1507 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_local_declaration(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration);
-#line 1452 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1539 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_statement_list(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
-#line 1465 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1552 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_branch(transformer_Transformer* state, scope_Scope* parent_scope, ast_Ast* branch);
-#line 1492 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1579 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_statement(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node);
-#line 1653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1740 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_function_body(transformer_Transformer* state, ast_Ast* declaration, type_TypeTag* method_owner);
-#line 1703 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1790 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_statement_list_returns(ast_Ast* statement);
-#line 1712 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1799 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_statement_returns(ast_Ast* node);
-#line 1731 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1818 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_validate_main(transformer_Transformer* state);
-#line 1762 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_program(transformer_Transformer* state, ast_Ast* program, char* module_name);
-#line 1777 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1864 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_registered_bodies(transformer_Transformer* state, ast_Ast* program);
-#line 1833 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1920 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_program_types(transformer_Transformer* state, ast_Ast* program, char* module_name);
 
 #line 12 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
@@ -8673,6 +9634,9 @@ struct transformer_Transformer {
     bool panic_used;
     transformer_LinkLibrary* link_libraries;
     transformer_LinkLibrary* link_libraries_tail;
+    bool gpa_runtime_required;
+    char* gpa_runtime_header;
+    char* gpa_runtime_source;
     bool dynamic;
 };
 
@@ -8685,7 +9649,7 @@ transformer_LinkLibrary transformer_LinkLibrary__create(transformer_LinkLibrary 
 }
 
 transformer_LinkLibrary* transformer_LinkLibrary__new(transformer_LinkLibrary i) {
-    transformer_LinkLibrary* instance = (transformer_LinkLibrary*)malloc(sizeof(transformer_LinkLibrary));
+    transformer_LinkLibrary* instance = (transformer_LinkLibrary*)crow_gpa_alloc(&crowc_gpa, sizeof(transformer_LinkLibrary));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -8696,7 +9660,7 @@ transformer_LinkLibrary* transformer_LinkLibrary__new(transformer_LinkLibrary i)
 }
 
 void transformer_LinkLibrary_free(transformer_LinkLibrary* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -8710,7 +9674,7 @@ transformer_Transformer transformer_Transformer__create(transformer_Transformer 
 }
 
 transformer_Transformer* transformer_Transformer__new(transformer_Transformer i) {
-    transformer_Transformer* instance = (transformer_Transformer*)malloc(sizeof(transformer_Transformer));
+    transformer_Transformer* instance = (transformer_Transformer*)crow_gpa_alloc(&crowc_gpa, sizeof(transformer_Transformer));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -8721,7 +9685,7 @@ transformer_Transformer* transformer_Transformer__new(transformer_Transformer i)
 }
 
 void transformer_Transformer_free(transformer_Transformer* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -8729,1202 +9693,1362 @@ void transformer_Transformer_free(transformer_Transformer* self) {
 
 void transformer_initializer(void);
 
-#line 38 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 41 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 transformer_Transformer* transformer_create_transformer(void) {
-#line 39 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 42 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     transformer_Transformer* const state = transformer_Transformer__new((transformer_Transformer){.global_scope = scope_create_scope(scope_scope_global, NULL), .require_main = true});
-#line 43 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 46 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     state->error_type = type_error_type();
-#line 44 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 47 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     transformer_register_builtin_types(state);
-#line 45 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 48 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return state;
 }
 
-#line 48 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-void transformer_register_builtin_types(transformer_Transformer* state) {
-#line 49 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "bool");
-#line 50 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "char");
 #line 51 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "str");
+void transformer_register_builtin_types(transformer_Transformer* state) {
 #line 52 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "i8");
+    transformer_register_builtin_type(state, "bool");
 #line 53 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "i16");
+    transformer_register_builtin_type(state, "char");
 #line 54 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "i32");
+    transformer_register_builtin_type(state, "str");
 #line 55 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "i64");
+    transformer_register_builtin_type(state, "i8");
 #line 56 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "u8");
+    transformer_register_builtin_type(state, "i16");
 #line 57 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "u16");
+    transformer_register_builtin_type(state, "i32");
 #line 58 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "u32");
+    transformer_register_builtin_type(state, "i64");
 #line 59 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "u64");
+    transformer_register_builtin_type(state, "u8");
 #line 60 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "usize");
+    transformer_register_builtin_type(state, "u16");
 #line 61 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "f32");
+    transformer_register_builtin_type(state, "u32");
 #line 62 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_register_builtin_type(state, "f64");
+    transformer_register_builtin_type(state, "u64");
 #line 63 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (scope_define(state->global_scope, "Error", state->error_type, true, false)) {
-#line 63 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
+    transformer_register_builtin_type(state, "usize");
 #line 64 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    transformer_register_builtin_type(state, "f32");
+#line 65 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    transformer_register_builtin_type(state, "f64");
+#line 66 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (scope_define(state->global_scope, "Error", state->error_type, true, false)) {
+#line 66 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 67 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             scope_find_local(state->global_scope, "Error")->is_type = true;
         }
     }
 }
 
-#line 68 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-void transformer_register_builtin_type(transformer_Transformer* state, char* name) {
-#line 69 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const data_type = type_named_type(name);
-#line 70 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (data_type != NULL && scope_define(state->global_scope, name, data_type, true, false)) {
 #line 71 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
+void transformer_register_builtin_type(transformer_Transformer* state, char* name) {
 #line 72 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const data_type = type_named_type(name);
+#line 73 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (data_type != NULL && scope_define(state->global_scope, name, data_type, true, false)) {
+#line 74 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 75 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             scope_find_local(state->global_scope, name)->is_type = true;
         }
     }
 }
 
-#line 76 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 79 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 scope_Scope* transformer_create_scope(scope_Scope* parent) {
-#line 77 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 80 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return scope_create_scope(scope_scope_local, parent);
 }
 
-#line 80 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 83 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_set_source_file(transformer_Transformer* state, sourcefile_SourceFile* file) {
-#line 81 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 84 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state != NULL) {
-#line 81 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 84 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         state->source_file = file;
     }
 }
 
-#line 84 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 87 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_add_link_library(transformer_Transformer* state, char* name) {
-#line 85 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 88 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || name == NULL) {
-#line 85 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 88 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return;
     }
-#line 86 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 89 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     transformer_LinkLibrary* library = state->link_libraries;
-#line 87 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 90 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (library != NULL) {
-#line 87 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 90 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 88 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 91 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (type_string_equal(library->name, name)) {
-#line 88 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 91 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return;
             }
-#line 89 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 92 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             library = library->next;
         }
     }
-#line 91 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 94 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     transformer_LinkLibrary* const added = transformer_LinkLibrary__new((transformer_LinkLibrary){.name = name});
-#line 92 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 95 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state->link_libraries_tail == NULL) {
-#line 92 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 95 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         state->link_libraries = added;
     } else {
-#line 93 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 96 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         state->link_libraries_tail->next = added;
     }
-#line 94 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 97 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     state->link_libraries_tail = added;
 }
 
-#line 97 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 100 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_set_error(transformer_Transformer* state, ast_Ast* node, char* message) {
-#line 98 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 101 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || state->error_message != NULL) {
-#line 98 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 101 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return;
     }
-#line 99 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    state->error_message = message;
-#line 100 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node != NULL) {
-#line 100 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 101 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            state->error_line = node->line;
 #line 102 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->error_message = message;
+#line 103 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node != NULL) {
+#line 103 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 104 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            state->error_line = node->line;
+#line 105 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->error_column = node->column;
         }
     }
 }
 
-#line 106 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 109 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 void transformer_report_error(transformer_Transformer* state) {
-#line 107 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 110 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || state->error_message == NULL) {
-#line 107 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 110 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return;
     }
-#line 108 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (state->source_file == NULL) {
-#line 108 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 109 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            c_console_write_error_string("compiler error: no source file for diagnostic\n");
-#line 110 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            c_process_exit(1);
 #line 111 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state->source_file == NULL) {
+#line 111 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 112 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            c_console_write_error_string("compiler error: no source file for diagnostic\n");
+#line 113 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            c_process_exit(1);
+#line 114 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return;
         }
     }
-#line 113 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 116 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     error_raise_compile_error(state->source_file, state->error_message, state->error_line, state->error_column);
 }
 
-#line 121 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 124 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 module_Module* transformer_find_module(transformer_Transformer* state, char* alias) {
-#line 122 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    module_Module* module = state->imports;
-#line 123 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (module != NULL) {
-#line 123 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 124 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (type_string_equal(module->alias, alias)) {
-#line 124 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return module;
-            }
 #line 125 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            module = module->next;
-        }
-    }
-#line 127 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return NULL;
-}
-
-#line 130 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-module_Module* transformer_find_module_by_path(transformer_Transformer* state, char* path) {
-#line 131 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     module_Module* module = state->imports;
-#line 132 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 126 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (module != NULL) {
-#line 132 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 126 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (type_string_equal(module->path, path)) {
-#line 133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 127 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (type_string_equal(module->alias, alias)) {
+#line 127 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return module;
             }
-#line 134 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 128 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             module = module->next;
         }
     }
-#line 136 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 130 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return NULL;
 }
 
-#line 139 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-void transformer_append_module(transformer_Transformer* state, module_Module* module) {
-#line 140 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (state->imports == NULL) {
-#line 140 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+module_Module* transformer_find_module_by_path(transformer_Transformer* state, char* path) {
+#line 134 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    module_Module* module = state->imports;
+#line 135 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (module != NULL) {
+#line 135 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 141 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            state->imports = module;
+#line 136 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (type_string_equal(module->path, path)) {
+#line 136 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return module;
+            }
+#line 137 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            module = module->next;
+        }
+    }
+#line 139 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return NULL;
+}
+
 #line 142 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+void transformer_append_module(transformer_Transformer* state, module_Module* module) {
+#line 143 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state->imports == NULL) {
+#line 143 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 144 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            state->imports = module;
+#line 145 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return;
         }
     }
-#line 144 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 147 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     module_Module* tail = state->imports;
-#line 145 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 148 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (tail->next != NULL) {
-#line 145 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 148 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         tail = tail->next;
     }
-#line 146 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 149 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     tail->next = module;
 }
 
-#line 149 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_load_imports(transformer_Transformer* state, ast_Ast* program) {
-#line 150 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* declaration = program->a;
-#line 151 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (declaration != NULL) {
-#line 151 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
 #line 152 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            ast_Ast* const import_node = transformer_unwrap_public(declaration);
+char* transformer_gpa_runtime_file_path(transformer_Transformer* state, char* filename) {
 #line 153 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (import_node->kind == ast_ast_import_declaration) {
+    if (state == NULL || state->source_file == NULL) {
 #line 153 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
+        return NULL;
+    }
 #line 154 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (state->source_file == NULL) {
-#line 154 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
-#line 155 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, import_node, "source file is required to resolve imports");
-#line 156 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return false;
-                        }
-                    }
-#line 158 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    char* const import_path = module_decode_string(import_node->a->value);
+    char* const module_path = module_resolve_module_path(state->source_file->file_path, "core:gpa/gpa.rv");
+#line 157 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (module_path == NULL) {
+#line 157 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
 #line 159 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (import_path == NULL) {
-#line 159 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
+    size_t directory_end = 0;
 #line 160 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, import_node, "invalid import path");
+    size_t index = 0;
 #line 161 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (module_path[index] != '\000') {
+#line 161 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 162 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (module_path[index] == '/' || module_path[index] == '\\') {
+#line 162 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 163 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    directory_end = index + 1;
+                }
+            }
+#line 165 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            index++;
+        }
+    }
+#line 168 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    index = 0;
+#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (index < directory_end) {
+#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(stringbuilder_StringBuilder_append_char(builder, module_path[index]))) {
+#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 173 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    stringbuilder_StringBuilder_free(builder);
+#line 174 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 176 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            index++;
+        }
+    }
+#line 178 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(stringbuilder_StringBuilder_append(builder, filename))) {
+#line 178 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 179 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            stringbuilder_StringBuilder_free(builder);
+#line 180 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 182 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const path = stringbuilder_StringBuilder_to_string(builder);
+#line 183 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder_free(builder);
+#line 184 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return path;
+}
+
+#line 187 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_load_gpa_runtime(transformer_Transformer* state, ast_Ast* node) {
+#line 188 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state == NULL) {
+#line 188 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
+    }
+#line 189 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state->gpa_runtime_required) {
+#line 189 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return true;
+    }
+#line 190 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state->source_file == NULL) {
+#line 190 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return true;
+    }
+#line 192 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const header_path = transformer_gpa_runtime_file_path(state, "gpa.h");
+#line 193 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const source_path = transformer_gpa_runtime_file_path(state, "gpa.c");
+#line 194 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (header_path == NULL || source_path == NULL) {
+#line 194 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 195 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "unable to resolve Pexe_path/core/gpa runtime files");
+#line 196 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return false;
+        }
+    }
+#line 199 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    fileio_File header_file = fileio_file(header_path);
+#line 200 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    fileio_File_read(&(header_file));
+#line 201 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (header_file.file_data == NULL) {
+#line 201 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 202 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "required GPA runtime file not found: Pexe_path/core/gpa/gpa.h");
+#line 206 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return false;
+        }
+    }
+#line 208 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    fileio_File source_file = fileio_file(source_path);
+#line 209 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    fileio_File_read(&(source_file));
+#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (source_file.file_data == NULL) {
+#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 211 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "required GPA runtime file not found: Pexe_path/core/gpa/gpa.c");
+#line 215 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return false;
+        }
+    }
+#line 218 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->gpa_runtime_header = header_file.file_data;
+#line 219 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->gpa_runtime_source = source_file.file_data;
+#line 220 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->gpa_runtime_required = true;
+#line 221 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return true;
+}
+
+#line 224 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_load_imports(transformer_Transformer* state, ast_Ast* program) {
+#line 225 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* declaration = program->a;
+#line 226 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (declaration != NULL) {
+#line 226 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 227 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            ast_Ast* const import_node = transformer_unwrap_public(declaration);
+#line 228 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (import_node->kind == ast_ast_import_declaration) {
+#line 228 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 229 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (state->source_file == NULL) {
+#line 229 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 230 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            transformer_set_error(state, import_node, "source file is required to resolve imports");
+#line 231 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 163 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 233 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    char* const import_path = module_decode_string(import_node->a->value);
+#line 234 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (import_path == NULL) {
+#line 234 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 235 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            transformer_set_error(state, import_node, "invalid import path");
+#line 236 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return false;
+                        }
+                    }
+#line 238 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     char* alias = NULL;
-#line 164 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 239 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (import_node->b != NULL) {
-#line 164 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 239 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         alias = import_node->b->value;
                     } else {
-#line 165 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 240 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         alias = module_default_alias(import_path);
                     }
-#line 166 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 241 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (alias == NULL) {
-#line 166 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 241 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 167 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 242 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, import_node, "unable to determine imported module alias");
-#line 168 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 243 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 245 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (transformer_find_module(state, alias) != NULL) {
-#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 245 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 246 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             declaration = declaration->next;
-#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 247 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             continue;
                         }
                     }
-#line 174 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 249 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     char* const path = module_resolve_module_path(state->source_file->file_path, import_path);
-#line 177 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 252 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (path == NULL) {
-#line 177 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 252 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 178 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 253 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, import_node, "unable to resolve import path");
-#line 179 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 254 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 181 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 256 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     module_Module* const existing_path = transformer_find_module_by_path(state, path);
-#line 182 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 257 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (existing_path != NULL) {
-#line 182 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 257 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 183 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 258 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             module_Module* const alias_module = module_Module__new((module_Module){.alias = alias, .path = path, .module_name = existing_path->module_name, .program = existing_path->program, .source_file = existing_path->source_file, .module_transformer = existing_path->module_transformer});
-#line 191 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 266 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_append_module(state, alias_module);
-#line 192 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             declaration = declaration->next;
-#line 193 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 268 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             continue;
                         }
                     }
-#line 195 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 270 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     fileio_File module_file = fileio_file(path);
-#line 196 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 271 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     fileio_File_read(&(module_file));
-#line 197 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (module_file.file_data == NULL) {
-#line 197 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 198 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 273 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, import_node, "unable to read imported module");
-#line 199 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 274 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 201 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 276 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ast_Ast* const module_ast = parser_parse(parser_parser(module_file.file_data));
-#line 204 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 279 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (module_ast == NULL) {
-#line 204 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 279 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 205 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, import_node, "unable to parse imported module");
-#line 206 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 281 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 208 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 283 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_Transformer* const module_state = transformer_create_transformer();
-#line 209 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 284 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     module_state->require_main = false;
-#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 285 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     sourcefile_SourceFile* const module_source = sourcefile_SourceFile__new((sourcefile_SourceFile){.file_path = path, .file_data = module_file.file_data});
-#line 214 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 289 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_source_file(module_state, module_source);
-#line 215 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 290 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     module_Module* const module = module_Module__new((module_Module){.alias = alias, .path = path, .module_name = module_module_name_from_path(path), .program = module_ast, .source_file = module_source, .module_transformer = module_state});
-#line 223 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 298 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_append_module(state, module);
-#line 224 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 299 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_load_imports(module_state, module_ast))) {
-#line 224 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 299 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 225 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 300 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, import_node, "unable to load imported module imports");
-#line 226 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 301 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 228 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 303 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_register_program_declarations(module_state, module_ast, module->module_name))) {
-#line 230 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 305 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 231 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, import_node, "unable to register imported module declarations");
-#line 232 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 306 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            if (module_state->error_message != NULL) {
+#line 306 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                {
+#line 307 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                    transformer_set_error(state, import_node, module_state->error_message);
+                                }
+                            } else {
+#line 308 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                {
+#line 309 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                    transformer_set_error(state, import_node, "unable to register imported module declarations");
+                                }
+                            }
+#line 311 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
                 }
             }
-#line 235 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 314 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 237 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 316 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 240 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 319 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_define_type(transformer_Transformer* state, scope_Scope* current_scope, char* name, int32_t kind, char* c_name, bool is_public) {
-#line 248 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 327 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || current_scope == NULL || name == NULL) {
-#line 248 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 327 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 249 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 328 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     type_TypeTag* const data_type = type_create_type(kind, name, c_name, 0);
-#line 250 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 329 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     data_type->is_public = is_public;
-#line 251 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 330 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(scope_define(current_scope, name, data_type, true, is_public))) {
-#line 251 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 330 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 252 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 331 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     scope_find_local(current_scope, name)->is_type = true;
-#line 253 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 332 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return data_type;
 }
 
-#line 256 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 335 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_resolve_type(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
-#line 261 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 340 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || current_scope == NULL || node == NULL) {
-#line 261 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 263 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_pointer_type) {
-#line 263 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 264 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* pointed_type = transformer_resolve_type(state, current_scope, node->a);
-#line 265 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (pointed_type == NULL || node->number <= 0) {
-#line 265 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 266 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            int32_t depth = 0;
-#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            while (depth < ((int32_t)(node->number))) {
-#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 268 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    pointed_type = type_pointer_type(pointed_type);
-#line 269 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    depth++;
-                }
-            }
-#line 271 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = pointed_type;
-#line 272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->data_type;
-        }
-    }
-#line 275 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_array_type) {
-#line 275 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 276 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->a == NULL || node->a->kind != ast_ast_int) {
-#line 276 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 277 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            const int64_t length = c_parse_i64(node->a->value);
-#line 278 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (length <= 0) {
-#line 278 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 279 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* const element_type = transformer_resolve_type(state, current_scope, node->b);
-#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (element_type == NULL) {
-#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 281 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_array_type(element_type, ((size_t)(length)));
-#line 282 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->data_type;
-        }
-    }
-#line 285 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_result_type) {
-#line 285 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 286 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* const wrapped_type = transformer_resolve_type(state, current_scope, node->a);
-#line 287 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (wrapped_type == NULL) {
-#line 287 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 288 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* result_type = state->result_types;
-#line 289 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            while (result_type != NULL) {
-#line 289 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 290 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (type_same_type(result_type->wrapped_type, wrapped_type)) {
-#line 290 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
-#line 291 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            node->data_type = result_type;
-#line 292 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return result_type;
-                        }
-                    }
-#line 294 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    result_type = result_type->next;
-                }
-            }
-#line 296 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_result_type(wrapped_type, state->error_type);
-#line 297 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->data_type == NULL) {
-#line 297 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 298 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type->next = state->result_types;
-#line 299 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            state->result_types = node->data_type;
-#line 300 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->a->data_type = wrapped_type;
-#line 301 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->data_type;
-        }
-    }
-#line 304 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_idn) {
-#line 304 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 305 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            scope_Variable* const variable = scope_find(current_scope, node->value);
-#line 306 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (variable == NULL) {
-#line 306 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 307 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = variable->data_type;
-#line 308 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->data_type;
-        }
-    }
-#line 311 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_member && node->a != NULL && node->a->kind == ast_ast_idn) {
-#line 311 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 312 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            module_Module* const module = transformer_find_module(state, node->a->value);
-#line 313 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (module == NULL) {
-#line 313 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 314 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
-#line 315 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            scope_Variable* const variable = scope_find_local(module_state->global_scope, node->b->value);
-#line 318 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (variable == NULL || !(variable->is_public) || !(variable->is_type)) {
-#line 318 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 319 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = variable->data_type;
-#line 320 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->data_type;
-        }
-    }
-#line 323 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_signed_int || node->kind == ast_ast_unsigned_int || node->kind == ast_ast_float || node->kind == ast_ast_double || node->kind == ast_ast_bool || node->kind == ast_ast_char || node->kind == ast_ast_str || node->kind == ast_ast_void) {
-#line 326 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 327 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_named_type(node->value);
-#line 328 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->data_type;
-        }
-    }
-#line 331 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return NULL;
-}
-
-#line 334 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_register_struct(transformer_Transformer* state, scope_Scope* current_scope, char* name, char* module_name, bool is_public) {
-#line 341 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (state == NULL || current_scope == NULL || name == NULL || module_name == NULL) {
-#line 341 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 340 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
 #line 342 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 343 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(stringbuilder_StringBuilder_append(builder, module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, name))) {
-#line 343 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_pointer_type) {
+#line 342 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
+#line 343 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeTag* pointed_type = transformer_resolve_type(state, current_scope, node->a);
 #line 344 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            stringbuilder_StringBuilder_free(builder);
+            if (pointed_type == NULL || node->number <= 0) {
+#line 344 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 345 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
+            int32_t depth = 0;
+#line 346 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            while (depth < ((int32_t)(node->number))) {
+#line 346 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 347 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    pointed_type = type_pointer_type(pointed_type);
+#line 348 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    depth++;
+                }
+            }
+#line 350 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = pointed_type;
+#line 351 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node->data_type;
         }
     }
-#line 347 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    char* const c_name = stringbuilder_StringBuilder_to_string(builder);
-#line 348 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder_free(builder);
-#line 349 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (c_name == NULL) {
-#line 349 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 350 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const data_type = type_create_type(type_type_struct, name, c_name, 0);
-#line 351 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    data_type->has_dynamic = true;
-#line 352 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    data_type->module_name = module_name;
-#line 353 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    data_type->is_public = is_public;
 #line 354 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(scope_define(current_scope, name, data_type, true, is_public))) {
+    if (node->kind == ast_ast_array_type) {
 #line 354 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
 #line 355 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            c_memory_free(c_name);
+            if (node->a == NULL || node->a->kind != ast_ast_int) {
+#line 355 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 356 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
+            const int64_t length = c_parse_i64(node->a->value);
+#line 357 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (length <= 0) {
+#line 357 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 358 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    scope_find_local(current_scope, name)->is_type = true;
+            type_TypeTag* const element_type = transformer_resolve_type(state, current_scope, node->b);
 #line 359 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return data_type;
-}
-
-#line 362 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_register_union(transformer_Transformer* state, scope_Scope* current_scope, char* name, char* module_name, bool is_public) {
-#line 369 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (state == NULL || current_scope == NULL || name == NULL || module_name == NULL) {
-#line 369 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
+            if (element_type == NULL) {
+#line 359 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 360 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = type_array_type(element_type, ((size_t)(length)));
+#line 361 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node->data_type;
+        }
     }
+#line 364 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_result_type) {
+#line 364 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 365 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeTag* const wrapped_type = transformer_resolve_type(state, current_scope, node->a);
+#line 366 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (wrapped_type == NULL) {
+#line 366 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 367 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeTag* result_type = state->result_types;
+#line 368 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            while (result_type != NULL) {
+#line 368 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 369 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (type_same_type(result_type->wrapped_type, wrapped_type)) {
+#line 369 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
 #line 370 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+                            node->data_type = result_type;
 #line 371 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(stringbuilder_StringBuilder_append(builder, module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, name))) {
-#line 371 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 372 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            stringbuilder_StringBuilder_free(builder);
+                            return result_type;
+                        }
+                    }
 #line 373 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
+                    result_type = result_type->next;
+                }
+            }
 #line 375 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    char* const c_name = stringbuilder_StringBuilder_to_string(builder);
+            node->data_type = type_result_type(wrapped_type, state->error_type);
 #line 376 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder_free(builder);
+            if (node->data_type == NULL) {
+#line 376 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 377 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (c_name == NULL) {
-#line 377 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
+            node->data_type->next = state->result_types;
 #line 378 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const data_type = type_create_type(type_type_union, name, c_name, 0);
+            state->result_types = node->data_type;
 #line 379 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    data_type->has_dynamic = true;
+            node->a->data_type = wrapped_type;
 #line 380 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    data_type->module_name = module_name;
-#line 381 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    data_type->is_public = is_public;
-#line 382 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(scope_define(current_scope, name, data_type, true, is_public))) {
-#line 382 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 383 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            c_memory_free(c_name);
-#line 384 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
+            return node->data_type;
         }
     }
+#line 383 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_idn) {
+#line 383 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 384 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            scope_Variable* const variable = scope_find(current_scope, node->value);
+#line 385 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (variable == NULL) {
+#line 385 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 386 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    scope_find_local(current_scope, name)->is_type = true;
+            if (type_string_equal(node->value, "Error") && !(transformer_load_gpa_runtime(state, node))) {
 #line 387 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return data_type;
-}
-
-#line 390 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_unwrap_public(ast_Ast* node) {
-#line 391 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node != NULL && node->kind == ast_ast_public_modifier) {
-#line 391 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return node->a;
+                return NULL;
+            }
+#line 388 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = variable->data_type;
+#line 389 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node->data_type;
+        }
     }
 #line 392 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_member && node->a != NULL && node->a->kind == ast_ast_idn) {
+#line 392 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 393 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            module_Module* const module = transformer_find_module(state, node->a->value);
+#line 394 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (module == NULL) {
+#line 394 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 395 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
+#line 396 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            scope_Variable* const variable = scope_find_local(module_state->global_scope, node->b->value);
+#line 399 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (variable == NULL || !(variable->is_public) || !(variable->is_type)) {
+#line 399 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 400 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = variable->data_type;
+#line 401 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node->data_type;
+        }
+    }
+#line 404 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_signed_int || node->kind == ast_ast_unsigned_int || node->kind == ast_ast_float || node->kind == ast_ast_double || node->kind == ast_ast_bool || node->kind == ast_ast_char || node->kind == ast_ast_str || node->kind == ast_ast_void) {
+#line 407 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 408 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = type_named_type(node->value);
+#line 409 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node->data_type;
+        }
+    }
+#line 412 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return NULL;
+}
+
+#line 415 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_register_struct(transformer_Transformer* state, scope_Scope* current_scope, char* name, char* module_name, bool is_public) {
+#line 422 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state == NULL || current_scope == NULL || name == NULL || module_name == NULL) {
+#line 422 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 423 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 424 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(stringbuilder_StringBuilder_append(builder, module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, name))) {
+#line 424 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 425 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            stringbuilder_StringBuilder_free(builder);
+#line 426 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 428 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const c_name = stringbuilder_StringBuilder_to_string(builder);
+#line 429 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder_free(builder);
+#line 430 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (c_name == NULL) {
+#line 430 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 431 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const data_type = type_create_type(type_type_struct, name, c_name, 0);
+#line 432 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    data_type->has_dynamic = true;
+#line 433 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    data_type->module_name = module_name;
+#line 434 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    data_type->is_public = is_public;
+#line 435 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(scope_define(current_scope, name, data_type, true, is_public))) {
+#line 435 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 436 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            c_memory_free(c_name);
+#line 437 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 439 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    scope_find_local(current_scope, name)->is_type = true;
+#line 440 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return data_type;
+}
+
+#line 443 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_register_union(transformer_Transformer* state, scope_Scope* current_scope, char* name, char* module_name, bool is_public) {
+#line 450 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state == NULL || current_scope == NULL || name == NULL || module_name == NULL) {
+#line 450 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 451 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(stringbuilder_StringBuilder_append(builder, module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, name))) {
+#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 453 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            stringbuilder_StringBuilder_free(builder);
+#line 454 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 456 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const c_name = stringbuilder_StringBuilder_to_string(builder);
+#line 457 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder_free(builder);
+#line 458 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (c_name == NULL) {
+#line 458 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 459 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const data_type = type_create_type(type_type_union, name, c_name, 0);
+#line 460 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    data_type->has_dynamic = true;
+#line 461 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    data_type->module_name = module_name;
+#line 462 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    data_type->is_public = is_public;
+#line 463 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(scope_define(current_scope, name, data_type, true, is_public))) {
+#line 463 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 464 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            c_memory_free(c_name);
+#line 465 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 467 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    scope_find_local(current_scope, name)->is_type = true;
+#line 468 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return data_type;
+}
+
+#line 471 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_unwrap_public(ast_Ast* node) {
+#line 472 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node != NULL && node->kind == ast_ast_public_modifier) {
+#line 472 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return node->a;
+    }
+#line 473 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return node;
 }
 
-#line 395 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 476 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_declaration_is_public(ast_Ast* node) {
-#line 396 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 477 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return node != NULL && node->kind == ast_ast_public_modifier;
 }
 
-#line 399 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 480 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_members(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, type_TypeTag* data_type) {
-#line 405 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 486 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* member = declaration->b;
-#line 406 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 487 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (member != NULL) {
-#line 406 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 487 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 407 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 488 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* const field = transformer_unwrap_public(member);
-#line 408 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 489 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (field->kind == ast_ast_fn_declaration) {
-#line 408 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 489 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 409 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 490 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (data_type->kind != type_type_struct) {
-#line 409 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 490 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 410 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 491 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     type_TypeTag* const method_return_type = transformer_resolve_type(state, current_scope, field->c);
-#line 413 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (method_return_type == NULL) {
-#line 413 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 414 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 495 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     type_TypeTag* const method = type_function_type(method_return_type);
-#line 415 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 496 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     method->method_name = field->a->value;
-#line 416 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 497 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     method->is_public = transformer_declaration_is_public(member);
-#line 417 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 498 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     type_append_parameter(method, "self", type_pointer_type(data_type));
-#line 422 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 503 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ast_Ast* parameter = field->b;
-#line 423 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 504 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     while (parameter != NULL) {
-#line 423 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 504 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 424 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 505 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             type_TypeTag* const parameter_type = transformer_resolve_type(state, current_scope, parameter->b);
-#line 427 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 508 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             if (parameter_type == NULL || parameter_type->kind == type_type_void) {
-#line 427 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 508 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 {
-#line 428 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 509 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     return false;
                                 }
                             }
-#line 430 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 511 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             type_append_parameter(method, parameter->a->value, parameter_type);
-#line 431 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 512 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             parameter->data_type = parameter_type;
-#line 432 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 513 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             parameter = parameter->next;
                         }
                     }
-#line 434 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 515 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     field->data_type = method;
-#line 435 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 516 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     type_append_field(data_type, type_create_field(field->a->value, method, transformer_declaration_is_public(member)));
-#line 439 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 520 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     member = member->next;
-#line 440 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 521 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     continue;
                 }
             }
-#line 442 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 523 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (field->kind != ast_ast_variable_initializer) {
-#line 442 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 523 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 443 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 524 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             char* const name = field->a->value;
-#line 444 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 525 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             type_TypeField* prior = ((type_TypeField*)(data_type->fields));
-#line 445 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 526 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             while (prior != NULL) {
-#line 445 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 526 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 446 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 527 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (type_string_equal(prior->name, name)) {
-#line 446 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 527 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 447 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 528 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     prior = ((type_TypeField*)(prior->next));
                 }
             }
-#line 449 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 530 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             type_TypeTag* const field_type = transformer_resolve_type(state, current_scope, field->b);
-#line 450 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 531 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (field_type == NULL) {
-#line 450 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 531 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 451 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 532 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             field->data_type = field_type;
-#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 533 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             type_append_field(data_type, type_create_field(name, field_type, transformer_declaration_is_public(member)));
-#line 456 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 537 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             member = member->next;
         }
     }
-#line 458 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 539 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 461 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 542 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_integer(type_TypeTag* data_type) {
-#line 462 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 543 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return data_type != NULL && (data_type->kind == type_type_signed_int || data_type->kind == type_type_unsigned_int);
 }
 
-#line 467 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_number(type_TypeTag* data_type) {
-#line 468 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 549 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return transformer_is_integer(data_type) || (data_type != NULL && (data_type->kind == type_type_float || data_type->kind == type_type_double));
 }
 
-#line 473 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 554 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_pointer(type_TypeTag* data_type) {
-#line 474 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 555 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return data_type != NULL && (data_type->kind == type_type_pointer || data_type->kind == type_type_str);
 }
 
-#line 478 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 559 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_scalar(type_TypeTag* data_type) {
-#line 479 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 560 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return transformer_is_number(data_type) || (data_type != NULL && (data_type->kind == type_type_bool || data_type->kind == type_type_pointer));
 }
 
-#line 484 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 565 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_comparison(int32_t kind) {
-#line 485 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 566 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return kind == ast_ast_binlt || kind == ast_ast_binlte || kind == ast_ast_bingt || kind == ast_ast_bingte || kind == ast_ast_bineq || kind == ast_ast_binneq;
 }
 
-#line 490 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 571 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_assignment(int32_t kind) {
-#line 491 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 572 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return kind >= ast_ast_assig && kind <= ast_ast_assxor;
 }
 
-#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 575 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_is_integer_operator(int32_t kind) {
-#line 495 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 576 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return kind == ast_ast_binmod || kind == ast_ast_binlshft || kind == ast_ast_binrshft || kind == ast_ast_binand || kind == ast_ast_binor || kind == ast_ast_binxor || kind == ast_ast_assmod || kind == ast_ast_asslshft || kind == ast_ast_assrshft || kind == ast_ast_assand || kind == ast_ast_assor || kind == ast_ast_assxor;
 }
 
-#line 503 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 584 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_promoted_type(type_TypeTag* data_type) {
-#line 504 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 585 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (transformer_is_integer(data_type) && data_type->byte_size < 4) {
-#line 504 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 585 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 505 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 586 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return type_named_type("i32");
         }
     }
-#line 507 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 588 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return data_type;
 }
 
-#line 510 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 591 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_common_number_type(type_TypeTag* left, type_TypeTag* right) {
-#line 514 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 595 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (left->kind == type_type_double || right->kind == type_type_double) {
-#line 514 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 595 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 515 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 596 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return type_named_type("f64");
         }
     }
-#line 517 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 598 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (left->kind == type_type_float || right->kind == type_type_float) {
-#line 517 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 598 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 518 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 599 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return type_named_type("f32");
         }
     }
-#line 520 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 601 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     left = transformer_promoted_type(left);
-#line 521 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 602 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     right = transformer_promoted_type(right);
-#line 522 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 603 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (left->is_signed == right->is_signed) {
-#line 522 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 603 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 523 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 604 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (left->byte_size >= right->byte_size) {
-#line 523 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 604 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return left;
             }
-#line 524 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 605 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return right;
         }
     }
-#line 526 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 607 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     type_TypeTag* unsigned_type = left;
-#line 527 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 608 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     type_TypeTag* signed_type = right;
-#line 528 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 609 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (left->is_signed) {
-#line 528 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 609 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 529 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 610 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             unsigned_type = right;
-#line 530 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 611 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             signed_type = left;
         }
     }
-#line 532 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 613 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (unsigned_type->byte_size >= signed_type->byte_size) {
-#line 532 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 613 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return unsigned_type;
     }
-#line 533 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 614 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return signed_type;
 }
 
-#line 536 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 617 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeTag* transformer_integer_literal_type(transformer_Transformer* state, ast_Ast* node) {
-#line 537 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 618 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     const uint64_t number = c_parse_u64_ex(node->value, NULL, 0);
-#line 538 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 619 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (number <= 2147483647) {
-#line 538 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 619 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return type_named_type("i32");
     }
-#line 539 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 620 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (number <= 9223372036854775807) {
-#line 539 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 620 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return type_named_type("i64");
     }
-#line 540 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 621 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return type_named_type("u64");
 }
 
-#line 543 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 624 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_adapt_literal(transformer_Transformer* state, type_TypeTag* destination, ast_Ast* node) {
-#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 629 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node == NULL || destination == NULL) {
-#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 629 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 549 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 630 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_int && transformer_is_integer(destination)) {
-#line 549 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 630 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 550 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 631 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const uint64_t number = c_parse_u64_ex(node->value, NULL, 0);
-#line 551 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 632 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const size_t bits = destination->byte_size * 8;
-#line 552 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 633 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (destination->is_signed) {
-#line 552 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 633 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 553 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 634 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (bits == 8 && number > 127) {
-#line 553 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 634 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 554 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 635 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (bits == 16 && number > 32767) {
-#line 554 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 635 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 555 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 636 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (bits == 32 && number > 2147483647) {
-#line 555 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 636 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 556 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 637 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (bits == 64 && number > 9223372036854775807) {
-#line 556 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 637 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
                 }
             } else {
-#line 557 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 638 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (bits < 64 && number >= (((uint64_t)(1)) << bits)) {
-#line 557 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 638 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 558 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 639 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
                 }
             }
-#line 560 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 641 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             node->data_type = destination;
-#line 561 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 642 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return true;
         }
     }
-#line 563 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 644 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_num && (destination->kind == type_type_float || destination->kind == type_type_double)) {
-#line 564 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 645 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 565 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 646 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             node->data_type = destination;
-#line 566 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 647 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return true;
         }
     }
-#line 568 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_null && destination->kind == type_type_pointer) {
-#line 568 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 569 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 650 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             node->data_type = destination;
-#line 570 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 651 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return true;
         }
     }
-#line 572 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return false;
 }
 
-#line 575 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 656 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_check_store(transformer_Transformer* state, type_TypeTag* destination, ast_Ast* value) {
-#line 580 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 661 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (value == NULL || destination == NULL) {
-#line 580 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 661 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 581 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 662 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (value->data_type != NULL && value->data_type->kind == type_type_array_literal && destination->kind == type_type_array) {
-#line 582 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 663 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 583 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 664 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* item = value->a;
-#line 584 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 665 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             size_t count = 0;
-#line 585 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 666 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             while (item != NULL) {
-#line 585 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 666 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 586 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 667 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     count++;
-#line 587 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 668 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (count > destination->array_length) {
-#line 587 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 668 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 588 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 669 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, value, "too many items for fixed-size array");
-#line 589 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 670 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 591 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 672 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_check_store(state, destination->element_type, item))) {
-#line 591 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 672 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 592 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 673 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     item = item->next;
                 }
             }
-#line 594 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 675 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             value->data_type = destination;
-#line 595 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 676 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return true;
         }
     }
-#line 597 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 678 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(transformer_adapt_literal(state, destination, value)) && !(type_can_store(destination, value->data_type))) {
-#line 598 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 679 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 599 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 680 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             transformer_set_error(state, value, "type mismatch: value cannot be stored in destination type");
-#line 600 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 681 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return false;
         }
     }
-#line 602 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 683 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 605 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 686 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_visit_expression_list(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* head) {
-#line 610 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 691 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* node = head;
-#line 611 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 692 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (node != NULL) {
-#line 611 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 692 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 612 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 693 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (transformer_transform_expression(state, current_scope, node) == NULL) {
-#line 612 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 693 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 613 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 694 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             node = node->next;
         }
     }
-#line 615 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 696 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 618 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 699 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_visit_binary_expression(transformer_Transformer* state, ast_Ast* node) {
-#line 622 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 703 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     type_TypeTag* const left = node->a->data_type;
-#line 623 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 704 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     type_TypeTag* const right = node->b->data_type;
-#line 624 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 705 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     const bool numbers = transformer_is_number(left) && transformer_is_number(right);
-#line 625 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 706 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     const bool pointers = transformer_is_pointer(left) && transformer_is_pointer(right);
-#line 626 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 707 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     const bool chars = left->kind == type_type_char && right->kind == type_type_char;
-#line 627 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 708 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     const bool bools = left->kind == type_type_bool && right->kind == type_type_bool;
-#line 629 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 710 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_logand || node->kind == ast_ast_logor) {
-#line 629 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 710 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 630 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 711 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (transformer_is_scalar(left) && transformer_is_scalar(right)) {
-#line 630 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 711 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 631 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 712 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     node->data_type = type_named_type("bool");
-#line 632 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 713 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return node;
                 }
             }
         }
     } else {
-#line 634 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 715 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         if (node->kind == ast_ast_bineq || node->kind == ast_ast_binneq) {
-#line 634 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 715 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             {
-#line 635 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 716 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (numbers || pointers || chars || bools) {
-#line 635 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 716 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 636 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 717 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         node->data_type = type_named_type("bool");
-#line 637 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 718 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return node;
                     }
                 }
             }
         } else {
-#line 639 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 720 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (transformer_is_comparison(node->kind)) {
-#line 639 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 720 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 640 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 721 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (numbers || pointers || chars) {
-#line 640 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 721 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 641 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 722 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             node->data_type = type_named_type("bool");
-#line 642 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 723 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return node;
                         }
                     }
                 }
             } else {
-#line 644 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 725 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (node->kind == ast_ast_binadd || node->kind == ast_ast_binsub) {
-#line 644 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 725 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 645 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 726 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         if (left->kind == type_type_pointer && transformer_is_integer(right)) {
-#line 645 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 726 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             {
-#line 646 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 727 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 node->data_type = left;
-#line 647 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 728 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 return node;
                             }
                         }
-#line 649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 730 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         if (node->kind == ast_ast_binadd && transformer_is_integer(left) && right->kind == type_type_pointer) {
-#line 649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 730 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             {
-#line 650 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 731 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 node->data_type = right;
-#line 651 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 732 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 return node;
                             }
                         }
-#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 734 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         if (node->kind == ast_ast_binsub && pointers && type_same_type(left, right)) {
-#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 734 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             {
-#line 654 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 735 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 node->data_type = type_named_type("i64");
-#line 655 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 736 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 return node;
                             }
                         }
@@ -9933,1111 +11057,924 @@ ast_Ast* transformer_visit_binary_expression(transformer_Transformer* state, ast
             }
         }
     }
-#line 658 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 739 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (transformer_is_integer_operator(node->kind)) {
-#line 658 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 739 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 659 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 740 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (transformer_is_integer(left) && transformer_is_integer(right)) {
-#line 659 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 740 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 660 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 741 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     node->data_type = (node->kind == ast_ast_binlshft || node->kind == ast_ast_binrshft) ? transformer_promoted_type(left) : transformer_common_number_type(left, right);
-#line 663 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 744 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return node;
                 }
             }
         }
     } else {
-#line 665 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 746 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         if (numbers) {
-#line 665 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 746 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             {
-#line 666 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 747 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 node->data_type = transformer_common_number_type(left, right);
-#line 667 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 748 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return node;
             }
         }
     }
-#line 669 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 750 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     transformer_set_error(state, node, "invalid operand types for operator");
-#line 670 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 751 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return NULL;
 }
 
-#line 673 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 754 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 type_TypeField* transformer_find_type_field(type_TypeTag* data_type, char* name) {
-#line 674 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 755 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (data_type == NULL) {
-#line 674 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 755 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 675 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 756 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 676 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 757 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (field != NULL) {
-#line 676 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 757 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 677 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 758 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (type_string_equal(field->name, name)) {
-#line 677 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 758 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return field;
             }
-#line 678 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 759 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             field = ((type_TypeField*)(field->next));
         }
     }
-#line 680 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 761 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return NULL;
 }
 
-#line 683 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 764 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 ast_Ast* transformer_imported_member(transformer_Transformer* state, ast_Ast* node) {
-#line 687 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 768 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->a == NULL || node->a->kind != ast_ast_idn) {
-#line 687 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 768 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 688 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 769 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     module_Module* const module = transformer_find_module(state, node->a->value);
-#line 689 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 770 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (module == NULL) {
-#line 689 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 770 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 690 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 771 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
-#line 691 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 772 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     scope_Variable* const variable = scope_find_local(module_state->global_scope, node->b->value);
-#line 694 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 775 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (variable == NULL || !(variable->is_public) || variable->is_type) {
-#line 694 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 775 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 695 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 776 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             transformer_set_error(state, node->b, "imported member is not public");
-#line 696 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 777 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
-#line 698 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 779 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     char* c_identifier = NULL;
-#line 699 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 780 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 700 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 781 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (variable->is_external) {
-#line 700 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 781 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 701 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 782 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (!(stringbuilder_StringBuilder_append(builder, node->b->value))) {
-#line 701 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 782 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 702 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 783 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     stringbuilder_StringBuilder_free(builder);
-#line 703 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 784 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, node, "unable to lower C function name");
-#line 704 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 785 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return NULL;
                 }
             }
         }
     } else {
-#line 706 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 787 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         if (variable->data_type->kind == type_type_function) {
-#line 706 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 787 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             {
-#line 707 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 788 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (!(stringbuilder_StringBuilder_append(builder, module->module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, node->b->value))) {
-#line 708 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 789 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 709 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 790 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         stringbuilder_StringBuilder_free(builder);
-#line 710 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 791 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         transformer_set_error(state, node, "unable to lower imported function name");
-#line 711 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 792 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return NULL;
                     }
                 }
             }
         } else {
-#line 713 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 794 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             {
-#line 714 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 795 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (!(stringbuilder_StringBuilder_append(builder, module->module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, node->b->value))) {
-#line 715 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 796 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 716 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 797 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         stringbuilder_StringBuilder_free(builder);
-#line 717 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 798 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         transformer_set_error(state, node, "unable to lower imported variable name");
-#line 718 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 799 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return NULL;
                     }
                 }
             }
         }
     }
-#line 721 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    c_identifier = stringbuilder_StringBuilder_to_string(builder);
-#line 722 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder_free(builder);
-#line 723 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (c_identifier == NULL) {
-#line 723 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 724 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node, "unable to lower imported member");
-#line 725 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 727 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->kind = ast_ast_idn;
-#line 728 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->value = c_identifier;
-#line 729 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->a = NULL;
-#line 730 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->b = NULL;
-#line 731 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->data_type = variable->data_type;
-#line 732 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->is_const = variable->is_const;
-#line 733 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return node;
-}
-
-#line 736 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_imported_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call) {
-#line 741 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* const member = call->a;
-#line 742 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (member->a == NULL || member->a->kind != ast_ast_idn) {
-#line 742 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 743 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    module_Module* const module = transformer_find_module(state, member->a->value);
-#line 744 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (module == NULL) {
-#line 744 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 745 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
-#line 746 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    scope_Variable* const variable = scope_find_local(module_state->global_scope, member->b->value);
-#line 749 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (variable == NULL || !(variable->is_public) || variable->data_type->kind != type_type_function) {
-#line 750 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 751 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, member->b, "imported member is not a public function");
-#line 752 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 754 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(transformer_visit_expression_list(state, current_scope, call->b))) {
-#line 754 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 755 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_FunctionParameter* parameter = ((type_FunctionParameter*)(variable->data_type->parameters));
-#line 757 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* argument = call->b;
-#line 758 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (parameter != NULL && argument != NULL) {
-#line 758 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 759 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(transformer_check_store(state, parameter->data_type, argument))) {
-#line 759 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 760 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter = ((type_FunctionParameter*)(parameter->next));
-#line 761 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            argument = argument->next;
-        }
-    }
-#line 763 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (parameter != NULL || (argument != NULL && !(variable->data_type->variadic))) {
-#line 763 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 764 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, call, "wrong number of imported function arguments");
-#line 765 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 767 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 768 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if ((!(variable->is_external) && (!(stringbuilder_StringBuilder_append(builder, module->module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')))) || !(stringbuilder_StringBuilder_append(builder, member->b->value))) {
-#line 770 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 771 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            stringbuilder_StringBuilder_free(builder);
-#line 772 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, call, "unable to lower imported function call");
-#line 773 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 775 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    char* const name = stringbuilder_StringBuilder_to_string(builder);
-#line 776 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder_free(builder);
-#line 777 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    call->a = ast_Ast__new((ast_Ast){.kind = ast_ast_idn, .line = member->b->line, .column = member->b->column, .value = name, .data_type = variable->data_type, .is_const = true});
-#line 785 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    call->data_type = variable->data_type->return_type;
-#line 786 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return call;
-}
-
-#line 789 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_member(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
-#line 794 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 794 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 795 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* owner = node->a->data_type;
-#line 796 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (owner->kind == type_type_pointer) {
-#line 796 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        owner = owner->element_type;
-    }
-#line 797 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (owner->kind != type_type_struct && owner->kind != type_type_union && owner->kind != type_type_result) {
-#line 798 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 799 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node, "member access requires a struct or union");
-#line 800 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
 #line 802 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeField* const field = transformer_find_type_field(owner, node->b->value);
+    c_identifier = stringbuilder_StringBuilder_to_string(builder);
 #line 803 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (field == NULL || (!(field->is_public) && state->current_method_owner != owner)) {
-#line 803 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
+    stringbuilder_StringBuilder_free(builder);
 #line 804 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node->b, "member does not exist or is private");
-#line 805 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 807 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (field->data_type->kind == type_type_function) {
-#line 807 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (c_identifier == NULL) {
+#line 804 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 808 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node->b, "method must be called");
-#line 809 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 805 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "unable to lower imported member");
+#line 806 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
+#line 808 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->kind = ast_ast_idn;
+#line 809 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->value = c_identifier;
+#line 810 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->a = NULL;
 #line 811 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->b->data_type = field->data_type;
+    node->b = NULL;
 #line 812 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->data_type = field->data_type;
+    node->data_type = variable->data_type;
 #line 813 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->is_const = node->a->is_const && node->a->data_type->kind != type_type_pointer;
+    node->is_const = variable->is_const;
 #line 814 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return node;
 }
 
 #line 817 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-type_TypeTag* transformer_get_result_type(transformer_Transformer* state, type_TypeTag* wrapped_type) {
-#line 821 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* result_type = state->result_types;
+ast_Ast* transformer_transform_imported_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call) {
 #line 822 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (result_type != NULL) {
-#line 822 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
+    ast_Ast* const member = call->a;
 #line 823 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (type_same_type(result_type->wrapped_type, wrapped_type)) {
+    if (member->a == NULL || member->a->kind != ast_ast_idn) {
 #line 823 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
+        return NULL;
+    }
 #line 824 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return result_type;
-                }
-            }
+    module_Module* const module = transformer_find_module(state, member->a->value);
+#line 825 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (module == NULL) {
+#line 825 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
 #line 826 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            result_type = result_type->next;
-        }
-    }
-#line 828 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const result = type_result_type(wrapped_type, state->error_type);
-#line 829 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (result == NULL) {
-#line 829 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
+    transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
+#line 827 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    scope_Variable* const variable = scope_find_local(module_state->global_scope, member->b->value);
 #line 830 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    result->next = state->result_types;
+    if (variable == NULL || !(variable->is_public) || variable->data_type->kind != type_type_function) {
 #line 831 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    state->result_types = result;
-#line 832 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return result;
-}
-
-#line 835 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_intrinsic_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call) {
-#line 840 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (call->a == NULL || call->a->kind != ast_ast_idn || scope_find(current_scope, call->a->value) != NULL) {
-#line 841 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 842 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    const bool is_error = type_string_equal(call->a->value, "error");
-#line 843 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    const bool is_panic = type_string_equal(call->a->value, "panic");
-#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(is_error) && !(is_panic)) {
-#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 845 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(transformer_visit_expression_list(state, current_scope, call->b))) {
-#line 845 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return NULL;
-    }
-#line 846 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (call->b == NULL || call->b->next != NULL) {
-#line 846 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 847 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (is_error) {
-#line 847 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                transformer_set_error(state, call, "error() takes exactly one argument");
-            } else {
-#line 848 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                transformer_set_error(state, call, "panic() takes exactly one argument");
-            }
-#line 849 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 832 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, member->b, "imported member is not a public function");
+#line 833 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
-#line 851 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (is_error) {
-#line 851 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 835 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(transformer_visit_expression_list(state, current_scope, call->b))) {
+#line 835 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 836 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_FunctionParameter* parameter = ((type_FunctionParameter*)(variable->data_type->parameters));
+#line 838 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* argument = call->b;
+#line 839 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (parameter != NULL && argument != NULL) {
+#line 839 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 852 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(type_can_store(type_named_type("str"), call->b->data_type))) {
-#line 852 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 853 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, call->b, "error message must be a string");
-#line 854 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
+#line 840 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(transformer_check_store(state, parameter->data_type, argument))) {
+#line 840 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
             }
-#line 856 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->error_call = true;
-#line 857 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->data_type = state->error_type;
-        }
-    } else {
-#line 858 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 859 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(type_same_type(call->b->data_type, state->error_type))) {
-#line 859 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 860 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, call->b, "panic expects an Error value");
-#line 861 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 863 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->panic_call = true;
-#line 864 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->data_type = type_named_type("void");
-#line 865 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            state->panic_used = true;
+#line 841 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter = ((type_FunctionParameter*)(parameter->next));
+#line 842 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            argument = argument->next;
         }
     }
+#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (parameter != NULL || (argument != NULL && !(variable->data_type->variadic))) {
+#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 845 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, call, "wrong number of imported function arguments");
+#line 846 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 848 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 849 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if ((!(variable->is_external) && (!(stringbuilder_StringBuilder_append(builder, module->module_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')))) || !(stringbuilder_StringBuilder_append(builder, member->b->value))) {
+#line 851 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 852 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            stringbuilder_StringBuilder_free(builder);
+#line 853 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, call, "unable to lower imported function call");
+#line 854 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 856 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const name = stringbuilder_StringBuilder_to_string(builder);
+#line 857 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder_free(builder);
+#line 858 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    call->a = ast_Ast__new((ast_Ast){.kind = ast_ast_idn, .line = member->b->line, .column = member->b->column, .value = name, .data_type = variable->data_type, .is_const = true});
+#line 866 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    call->data_type = variable->data_type->return_type;
 #line 867 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return call;
 }
 
 #line 870 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_method_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call) {
+ast_Ast* transformer_transform_member(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
 #line 875 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* const member = call->a;
-#line 876 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (transformer_transform_expression(state, current_scope, member->a) == NULL || !(transformer_visit_expression_list(state, current_scope, call->b))) {
-#line 877 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
+#line 875 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 878 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* const receiver = member->a;
-#line 879 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* owner = receiver->data_type;
-#line 880 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (owner->kind == type_type_array && type_string_equal(member->b->value, "length")) {
-#line 881 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 882 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (call->b != NULL) {
-#line 882 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 883 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, call, "array.length takes no arguments");
-#line 884 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 886 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->data_type = type_named_type("usize");
-#line 887 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return call;
-        }
-    }
-#line 889 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (owner->kind == type_type_array && (type_string_equal(member->b->value, "get") || type_string_equal(member->b->value, "set"))) {
-#line 891 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 892 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            const bool is_get = type_string_equal(member->b->value, "get");
-#line 893 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (is_get) {
-#line 893 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 894 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (call->b == NULL || call->b->next != NULL || !(transformer_is_integer(call->b->data_type))) {
-#line 895 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
-#line 896 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, call, "array.get expects one integer index");
-#line 897 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return NULL;
-                        }
-                    }
-#line 899 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    type_TypeTag* const result = transformer_get_result_type(state, owner->element_type);
-#line 901 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (result == NULL) {
-#line 901 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
-#line 902 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, call, "unable to create array result type");
-#line 903 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return NULL;
-                        }
-                    }
-#line 905 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    member->a = receiver;
-#line 906 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    call->array_helper = "get";
-#line 907 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    call->data_type = result;
-#line 908 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return call;
-                }
-            }
-#line 910 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (call->b == NULL || call->b->next == NULL || call->b->next->next != NULL || !(transformer_is_integer(call->b->data_type)) || !(type_can_store(owner->element_type, call->b->next->data_type))) {
-#line 912 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 913 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, call, "array.set expects an integer index and an element value");
-#line 914 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 916 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (receiver->is_const) {
-#line 916 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 917 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, receiver, "cannot call 'set': the array is not assignable");
-#line 918 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 920 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            member->a = receiver;
-#line 921 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->array_helper = "set";
-#line 922 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            call->data_type = type_named_type("bool");
-#line 923 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return call;
-        }
-    }
-#line 925 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    const bool receiver_is_pointer = owner->kind == type_type_pointer;
-#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (receiver_is_pointer) {
-#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 876 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* owner = node->a->data_type;
+#line 877 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (owner->kind == type_type_pointer) {
+#line 877 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         owner = owner->element_type;
     }
-#line 927 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (owner->kind != type_type_struct && owner->kind != type_type_union) {
-#line 927 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 878 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (owner->kind != type_type_struct && owner->kind != type_type_union && owner->kind != type_type_result) {
+#line 879 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 928 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, member, "method receiver must be a struct or union");
-#line 929 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 880 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "member access requires a struct or union");
+#line 881 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
-#line 931 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeField* method_field = transformer_find_type_field(owner, member->b->value);
-#line 932 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* method = NULL;
-#line 933 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    const bool intrinsic_free = method_field == NULL && type_string_equal(member->b->value, "free");
-#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (intrinsic_free) {
-#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 883 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeField* const field = transformer_find_type_field(owner, node->b->value);
+#line 884 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (field == NULL || (!(field->is_public) && state->current_method_owner != owner)) {
+#line 884 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 936 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            method = type_function_type(type_named_type("void"));
-#line 937 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            method->method_name = "free";
-#line 938 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_append_parameter(method, "self", type_pointer_type(owner));
-        }
-    } else {
-#line 939 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        if (method_field != NULL) {
-#line 939 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            method = method_field->data_type;
-        }
-    }
-#line 940 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (method == NULL || method->kind != type_type_function || (!(intrinsic_free) && !(method_field->is_public) && state->current_method_owner != owner)) {
-#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 943 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, member->b, "method does not exist or is private");
-#line 944 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 885 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node->b, "member does not exist or is private");
+#line 886 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
-#line 946 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_FunctionParameter* parameter = ((type_FunctionParameter*)(method->parameters));
-#line 948 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (parameter != NULL) {
-#line 948 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        parameter = ((type_FunctionParameter*)(parameter->next));
-    }
-#line 949 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* argument = call->b;
-#line 950 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (parameter != NULL && argument != NULL) {
-#line 950 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 888 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (field->data_type->kind == type_type_function) {
+#line 888 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 951 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(transformer_check_store(state, parameter->data_type, argument))) {
-#line 951 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 952 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter = ((type_FunctionParameter*)(parameter->next));
-#line 953 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            argument = argument->next;
-        }
-    }
-#line 955 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (parameter != NULL || argument != NULL) {
-#line 955 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 956 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, call, "wrong number of method arguments");
-#line 957 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 889 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node->b, "method must be called");
+#line 890 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
-#line 960 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(receiver_is_pointer)) {
-#line 960 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 961 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (receiver->is_const) {
-#line 961 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 962 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, receiver, "cannot call a method on a constant value");
-#line 963 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 965 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            receiver->address_of = true;
-#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            receiver->data_type = type_pointer_type(owner);
-        }
-    }
-#line 968 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 969 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(stringbuilder_StringBuilder_append(builder, owner->c_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, member->b->value))) {
-#line 970 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 971 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            stringbuilder_StringBuilder_free(builder);
-#line 972 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, call, "unable to lower method name");
-#line 973 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 975 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    char* const callee_name = stringbuilder_StringBuilder_to_string(builder);
-#line 976 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    stringbuilder_StringBuilder_free(builder);
-#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (callee_name == NULL) {
-#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 978 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, call, "unable to lower method name");
-#line 979 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 981 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* const callee = ast_Ast__new((ast_Ast){.kind = ast_ast_idn, .line = member->b->line, .column = member->b->column, .value = callee_name, .data_type = method});
-#line 988 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    receiver->next = call->b;
-#line 989 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    call->a = callee;
-#line 990 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    call->b = receiver;
-#line 991 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    call->data_type = method->return_type;
-#line 992 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return call;
-}
-
-#line 995 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_struct_literal(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
-#line 1000 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const data_type = transformer_resolve_type(state, current_scope, node->a);
-#line 1001 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (data_type == NULL || (data_type->kind != type_type_struct && data_type->kind != type_type_union)) {
-#line 1002 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1003 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node, "struct literal requires a struct or union type");
-#line 1004 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 1006 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (data_type->kind == type_type_union && node->b != NULL && node->b->next != NULL) {
-#line 1006 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1007 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node->b->next, "union literal can initialize only one field");
-#line 1008 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return NULL;
-        }
-    }
-#line 1010 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* item = node->b;
-#line 1011 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (item != NULL) {
-#line 1011 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1012 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeField* const field = transformer_find_type_field(data_type, item->a->value);
-#line 1013 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (field == NULL || field->data_type->kind == type_type_function) {
-#line 1013 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1014 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, item->a, "unknown field in struct literal");
-#line 1015 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1017 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, item->b) == NULL || !(transformer_check_store(state, field->data_type, item->b))) {
-#line 1018 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1019 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            item->a->data_type = field->data_type;
-#line 1020 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            item->data_type = field->data_type;
-#line 1021 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            item = item->next;
-        }
-    }
-#line 1023 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->a->data_type = data_type;
-#line 1024 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    node->data_type = data_type;
-#line 1025 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 892 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->b->data_type = field->data_type;
+#line 893 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->data_type = field->data_type;
+#line 894 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->is_const = node->a->is_const && node->a->data_type->kind != type_type_pointer;
+#line 895 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return node;
 }
 
-#line 1028 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-ast_Ast* transformer_transform_expression(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
-#line 1033 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (state == NULL || current_scope == NULL || node == NULL) {
-#line 1033 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 898 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+type_TypeTag* transformer_get_result_type(transformer_Transformer* state, type_TypeTag* wrapped_type) {
+#line 902 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* result_type = state->result_types;
+#line 903 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (result_type != NULL) {
+#line 903 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 904 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (type_same_type(result_type->wrapped_type, wrapped_type)) {
+#line 904 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 905 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return result_type;
+                }
+            }
+#line 907 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            result_type = result_type->next;
+        }
+    }
+#line 909 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const result = type_result_type(wrapped_type, state->error_type);
+#line 910 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (result == NULL) {
+#line 910 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return NULL;
     }
-#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_int) {
-#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1036 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = transformer_integer_literal_type(state, node);
-#line 1037 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
+#line 911 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(transformer_load_gpa_runtime(state, NULL))) {
+#line 911 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
     }
-#line 1039 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_num) {
-#line 1039 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1040 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_named_type("f64");
-#line 1041 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
+#line 912 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    result->next = state->result_types;
+#line 913 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->result_types = result;
+#line 914 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return result;
+}
+
+#line 917 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_transform_intrinsic_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call) {
+#line 922 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (call->a == NULL || call->a->kind != ast_ast_idn || scope_find(current_scope, call->a->value) != NULL) {
+#line 923 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
     }
-#line 1043 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_str) {
-#line 1043 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 924 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    const bool is_error = type_string_equal(call->a->value, "error");
+#line 925 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    const bool is_panic = type_string_equal(call->a->value, "panic");
+#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(is_error) && !(is_panic)) {
+#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 927 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(transformer_visit_expression_list(state, current_scope, call->b))) {
+#line 927 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 928 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (call->b == NULL || call->b->next != NULL) {
+#line 928 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->value != NULL && node->value[0] == '\'') {
-#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1045 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->data_type = type_named_type("char");
-                }
+#line 929 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (is_error) {
+#line 929 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                transformer_set_error(state, call, "error() takes exactly one argument");
             } else {
-#line 1046 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                node->data_type = type_named_type("str");
+#line 930 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                transformer_set_error(state, call, "panic() takes exactly one argument");
             }
-#line 1047 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1049 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_bool) {
-#line 1049 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1050 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_named_type("bool");
-#line 1051 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1053 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_char) {
-#line 1053 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1054 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_named_type("char");
-#line 1055 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1057 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_null) {
-#line 1057 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1058 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_pointer_type(type_named_type("void"));
-#line 1059 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_array) {
-#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1062 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(transformer_visit_expression_list(state, current_scope, node->a))) {
-#line 1062 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1063 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_create_type(type_type_array_literal, "array literal", "array literal", 0);
-#line 1066 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1068 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_sizeof) {
-#line 1068 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1069 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_resolve_type(state, current_scope, node->a) == NULL) {
-#line 1069 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1070 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node->a, "sizeof requires a valid type");
-#line 1071 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1073 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_named_type("usize");
-#line 1074 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1076 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_struct_literal) {
-#line 1076 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1077 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return transformer_transform_struct_literal(state, current_scope, node);
-        }
-    }
-#line 1079 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_new) {
-#line 1079 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1080 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 1080 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1081 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = type_pointer_type(node->a->data_type);
-#line 1082 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1084 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_member) {
-#line 1084 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1085 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->a != NULL && node->a->kind == ast_ast_idn && transformer_find_module(state, node->a->value) != NULL) {
-#line 1086 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1087 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return transformer_imported_member(state, node);
-                }
-            }
-#line 1089 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return transformer_transform_member(state, current_scope, node);
-        }
-    }
-#line 1091 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_index) {
-#line 1091 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1092 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL || transformer_transform_expression(state, current_scope, node->b) == NULL) {
-#line 1093 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1094 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* const container = node->a->data_type;
-#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(transformer_is_integer(node->b->data_type))) {
-#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1096 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node->b, "array or pointer index must be an integer");
-#line 1097 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (container->kind == type_type_array || container->kind == type_type_pointer) {
-#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1100 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->data_type = container->element_type;
-#line 1101 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->is_const = node->a->is_const && container->kind == type_type_array;
-#line 1102 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return node;
-                }
-            }
-#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (container->kind == type_type_str) {
-#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1105 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->data_type = type_named_type("char");
-#line 1106 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->is_const = true;
-#line 1107 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return node;
-                }
-            }
-#line 1109 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, node, "expression cannot be indexed");
-#line 1110 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 931 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return NULL;
         }
     }
-#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_idn) {
-#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 933 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (is_error) {
+#line 933 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1113 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            scope_Variable* const variable = scope_find(current_scope, node->value);
-#line 1114 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (variable == NULL) {
-#line 1114 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 934 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(transformer_load_gpa_runtime(state, call))) {
+#line 934 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(type_can_store(type_named_type("str"), call->b->data_type))) {
+#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1115 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "identifier not found in scope");
-#line 1116 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 936 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, call->b, "error message must be a string");
+#line 937 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return NULL;
                 }
             }
-#line 1118 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (variable->is_type) {
-#line 1118 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 939 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->error_call = true;
+#line 940 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->data_type = state->error_type;
+        }
+    } else {
+#line 941 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(transformer_load_gpa_runtime(state, call))) {
+#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 943 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(type_same_type(call->b->data_type, state->error_type))) {
+#line 943 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
+#line 944 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, call->b, "panic expects an Error value");
+#line 945 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 947 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->panic_call = true;
+#line 948 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->data_type = type_named_type("void");
+#line 949 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            state->panic_used = true;
+        }
+    }
+#line 951 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return call;
+}
+
+#line 954 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_transform_method_call(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* call) {
+#line 959 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* const member = call->a;
+#line 960 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (transformer_transform_expression(state, current_scope, member->a) == NULL || !(transformer_visit_expression_list(state, current_scope, call->b))) {
+#line 961 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
+#line 962 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* const receiver = member->a;
+#line 963 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* owner = receiver->data_type;
+#line 964 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (owner->kind == type_type_array && type_string_equal(member->b->value, "length")) {
+#line 965 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (call->b != NULL) {
+#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 967 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, call, "array.length takes no arguments");
+#line 968 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 970 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->data_type = type_named_type("usize");
+#line 971 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return call;
+        }
+    }
+#line 973 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (owner->kind == type_type_array && (type_string_equal(member->b->value, "get") || type_string_equal(member->b->value, "set"))) {
+#line 975 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 976 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            const bool is_get = type_string_equal(member->b->value, "get");
+#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (is_get) {
+#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 978 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (call->b == NULL || call->b->next != NULL || !(transformer_is_integer(call->b->data_type))) {
+#line 979 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 980 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            transformer_set_error(state, call, "array.get expects one integer index");
+#line 981 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return NULL;
+                        }
+                    }
+#line 983 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    type_TypeTag* const result = transformer_get_result_type(state, owner->element_type);
+#line 985 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (result == NULL) {
+#line 985 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 986 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            transformer_set_error(state, call, "unable to create array result type");
+#line 987 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return NULL;
+                        }
+                    }
+#line 989 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    member->a = receiver;
+#line 990 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    call->array_helper = "get";
+#line 991 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    call->data_type = result;
+#line 992 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return call;
+                }
+            }
+#line 994 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (call->b == NULL || call->b->next == NULL || call->b->next->next != NULL || !(transformer_is_integer(call->b->data_type)) || !(type_can_store(owner->element_type, call->b->next->data_type))) {
+#line 996 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 997 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, call, "array.set expects an integer index and an element value");
+#line 998 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1000 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (receiver->is_const) {
+#line 1000 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1001 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, receiver, "cannot call 'set': the array is not assignable");
+#line 1002 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1004 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            member->a = receiver;
+#line 1005 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->array_helper = "set";
+#line 1006 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            call->data_type = type_named_type("bool");
+#line 1007 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return call;
+        }
+    }
+#line 1009 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    const bool receiver_is_pointer = owner->kind == type_type_pointer;
+#line 1010 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (receiver_is_pointer) {
+#line 1010 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        owner = owner->element_type;
+    }
+#line 1011 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (owner->kind != type_type_struct && owner->kind != type_type_union) {
+#line 1011 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1012 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, member, "method receiver must be a struct or union");
+#line 1013 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1015 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeField* method_field = transformer_find_type_field(owner, member->b->value);
+#line 1016 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* method = NULL;
+#line 1017 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    const bool intrinsic_free = method_field == NULL && type_string_equal(member->b->value, "free");
+#line 1019 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (intrinsic_free) {
+#line 1019 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1020 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            method = type_function_type(type_named_type("void"));
+#line 1021 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            method->method_name = "free";
+#line 1022 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_append_parameter(method, "self", type_pointer_type(owner));
+        }
+    } else {
+#line 1023 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        if (method_field != NULL) {
+#line 1023 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            method = method_field->data_type;
+        }
+    }
+#line 1024 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (method == NULL || method->kind != type_type_function || (!(intrinsic_free) && !(method_field->is_public) && state->current_method_owner != owner)) {
+#line 1026 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1027 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, member->b, "method does not exist or is private");
+#line 1028 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1030 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_FunctionParameter* parameter = ((type_FunctionParameter*)(method->parameters));
+#line 1032 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (parameter != NULL) {
+#line 1032 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        parameter = ((type_FunctionParameter*)(parameter->next));
+    }
+#line 1033 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* argument = call->b;
+#line 1034 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (parameter != NULL && argument != NULL) {
+#line 1034 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(transformer_check_store(state, parameter->data_type, argument))) {
+#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1036 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter = ((type_FunctionParameter*)(parameter->next));
+#line 1037 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            argument = argument->next;
+        }
+    }
+#line 1039 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (parameter != NULL || argument != NULL) {
+#line 1039 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1040 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, call, "wrong number of method arguments");
+#line 1041 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(receiver_is_pointer)) {
+#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1045 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (receiver->is_const) {
+#line 1045 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1046 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, receiver, "cannot call a method on a constant value");
+#line 1047 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1049 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            receiver->address_of = true;
+#line 1050 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            receiver->data_type = type_pointer_type(owner);
+        }
+    }
+#line 1052 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 1053 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(stringbuilder_StringBuilder_append(builder, owner->c_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, member->b->value))) {
+#line 1054 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1055 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            stringbuilder_StringBuilder_free(builder);
+#line 1056 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, call, "unable to lower method name");
+#line 1057 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1059 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const callee_name = stringbuilder_StringBuilder_to_string(builder);
+#line 1060 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    stringbuilder_StringBuilder_free(builder);
+#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (callee_name == NULL) {
+#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1062 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, call, "unable to lower method name");
+#line 1063 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1065 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* const callee = ast_Ast__new((ast_Ast){.kind = ast_ast_idn, .line = member->b->line, .column = member->b->column, .value = callee_name, .data_type = method});
+#line 1072 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    receiver->next = call->b;
+#line 1073 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    call->a = callee;
+#line 1074 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    call->b = receiver;
+#line 1075 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    call->data_type = method->return_type;
+#line 1076 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return call;
+}
+
+#line 1079 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_transform_struct_literal(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
+#line 1084 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const data_type = transformer_resolve_type(state, current_scope, node->a);
+#line 1085 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (data_type == NULL || (data_type->kind != type_type_struct && data_type->kind != type_type_union)) {
+#line 1086 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1087 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "struct literal requires a struct or union type");
+#line 1088 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1090 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (data_type->kind == type_type_union && node->b != NULL && node->b->next != NULL) {
+#line 1090 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1091 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node->b->next, "union literal can initialize only one field");
+#line 1092 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1094 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* item = node->b;
+#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (item != NULL) {
+#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1096 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeField* const field = transformer_find_type_field(data_type, item->a->value);
+#line 1097 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (field == NULL || field->data_type->kind == type_type_function) {
+#line 1097 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1098 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, item->a, "unknown field in struct literal");
+#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1101 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_transform_expression(state, current_scope, item->b) == NULL || !(transformer_check_store(state, field->data_type, item->b))) {
+#line 1102 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1103 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            item->a->data_type = field->data_type;
+#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            item->data_type = field->data_type;
+#line 1105 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            item = item->next;
+        }
+    }
+#line 1107 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->a->data_type = data_type;
+#line 1108 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    node->data_type = data_type;
+#line 1109 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return node;
+}
+
+#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+ast_Ast* transformer_transform_expression(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
+#line 1117 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (state == NULL || current_scope == NULL || node == NULL) {
+#line 1117 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return NULL;
+    }
 #line 1119 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "type name used as a value");
+    if (node->kind == ast_ast_int) {
+#line 1119 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1120 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1122 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = variable->data_type;
+            node->data_type = transformer_integer_literal_type(state, node);
+#line 1121 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
 #line 1123 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->is_const = variable->is_const;
+    if (node->kind == ast_ast_num) {
+#line 1123 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1124 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (variable->file_name != NULL) {
-#line 1124 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
+            node->data_type = type_named_type("f64");
 #line 1125 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1126 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (!(stringbuilder_StringBuilder_append(builder, variable->file_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, node->value))) {
+            return node;
+        }
+    }
 #line 1127 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
+    if (node->kind == ast_ast_str) {
+#line 1127 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1128 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            stringbuilder_StringBuilder_free(builder);
-#line 1129 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, node, "unable to qualify global identifier");
-#line 1130 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return NULL;
-                        }
-                    }
-#line 1132 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->value = stringbuilder_StringBuilder_to_string(builder);
-#line 1133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    stringbuilder_StringBuilder_free(builder);
-                }
-            }
-#line 1135 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            variable->is_used = true;
-#line 1136 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1138 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_parenthesized) {
-#line 1138 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1139 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 1139 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1140 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = node->a->data_type;
-#line 1141 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1143 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_unarynot || node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus || node->kind == ast_ast_unaryplus2 || node->kind == ast_ast_unaryminus2 || node->kind == ast_ast_postinc || node->kind == ast_ast_postdec) {
-#line 1146 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1147 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 1147 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1148 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->kind == ast_ast_unarynot) {
-#line 1148 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->value != NULL && node->value[0] == '\'') {
+#line 1128 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1149 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (!(transformer_is_scalar(node->a->data_type))) {
-#line 1149 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
-#line 1150 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            transformer_set_error(state, node, "logical negation requires a scalar operand");
-#line 1151 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return NULL;
-                        }
-                    }
-#line 1153 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    node->data_type = type_named_type("bool");
+#line 1129 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->data_type = type_named_type("char");
                 }
             } else {
+#line 1130 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                node->data_type = type_named_type("str");
+            }
+#line 1131 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_bool) {
+#line 1133 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1134 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = type_named_type("bool");
+#line 1135 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1137 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_char) {
+#line 1137 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1138 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = type_named_type("char");
+#line 1139 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1141 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_null) {
+#line 1141 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1142 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = type_pointer_type(type_named_type("void"));
+#line 1143 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1145 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_array) {
+#line 1145 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1146 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(transformer_visit_expression_list(state, current_scope, node->a))) {
+#line 1146 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1147 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = type_create_type(type_type_array_literal, "array literal", "array literal", 0);
+#line 1150 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1152 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_sizeof) {
+#line 1152 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1153 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_resolve_type(state, current_scope, node->a) == NULL) {
+#line 1153 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
 #line 1154 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                if (node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus) {
-#line 1154 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    {
+                    transformer_set_error(state, node->a, "sizeof requires a valid type");
 #line 1155 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        if (!(transformer_is_number(node->a->data_type))) {
-#line 1155 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            {
-#line 1156 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                                transformer_set_error(state, node, "numeric unary operator requires a number");
+                    return NULL;
+                }
+            }
 #line 1157 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                                return NULL;
-                            }
-                        }
-#line 1159 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        node->data_type = transformer_promoted_type(node->a->data_type);
-                    }
-                } else {
+            node->data_type = type_named_type("usize");
+#line 1158 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
 #line 1160 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    {
+    if (node->kind == ast_ast_struct_literal) {
+#line 1160 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1161 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        if (!(transformer_is_number(node->a->data_type)) && !((node->a->data_type->kind == type_type_pointer && node->a->data_type->element_type->kind != type_type_void))) {
+            return transformer_transform_struct_literal(state, current_scope, node);
+        }
+    }
 #line 1163 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            {
+    if (node->kind == ast_ast_new) {
+#line 1163 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1164 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                                transformer_set_error(state, node, "increment requires a number or object pointer");
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
+#line 1164 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 1165 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                                return NULL;
-                            }
-                        }
-#line 1167 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        if (node->a->is_const) {
-#line 1167 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            {
+            node->data_type = type_pointer_type(node->a->data_type);
+#line 1166 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
 #line 1168 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                                transformer_set_error(state, node, "cannot modify a constant");
+    if (node->kind == ast_ast_member) {
+#line 1168 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1169 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                                return NULL;
-                            }
-                        }
+            if (node->a != NULL && node->a->kind == ast_ast_idn && transformer_find_module(state, node->a->value) != NULL) {
+#line 1170 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
 #line 1171 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        node->data_type = node->a->data_type;
-                    }
+                    return transformer_imported_member(state, node);
                 }
             }
 #line 1173 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
+            return transformer_transform_member(state, current_scope, node);
         }
     }
 #line 1175 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind >= ast_ast_binmul && node->kind <= ast_ast_logor) {
+    if (node->kind == ast_ast_index) {
 #line 1175 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
 #line 1176 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
@@ -11046,1092 +11983,1123 @@ ast_Ast* transformer_transform_expression(transformer_Transformer* state, scope_
                 return NULL;
             }
 #line 1178 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return transformer_visit_binary_expression(state, node);
-        }
-    }
-#line 1180 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (transformer_is_assignment(node->kind)) {
-#line 1180 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1181 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL || transformer_transform_expression(state, current_scope, node->b) == NULL) {
-#line 1182 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->a->is_const) {
-#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeTag* const container = node->a->data_type;
+#line 1179 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(transformer_is_integer(node->b->data_type))) {
+#line 1179 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1184 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node->a, "cannot assign to a constant");
-#line 1185 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1180 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node->b, "array or pointer index must be an integer");
+#line 1181 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return NULL;
                 }
             }
-#line 1187 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->kind == ast_ast_assig) {
-#line 1187 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (container->kind == type_type_array || container->kind == type_type_pointer) {
+#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
+#line 1184 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->data_type = container->element_type;
+#line 1185 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->is_const = node->a->is_const && container->kind == type_type_array;
+#line 1186 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return node;
+                }
+            }
 #line 1188 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (container->kind == type_type_str) {
+#line 1188 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1189 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->data_type = type_named_type("char");
+#line 1190 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->is_const = true;
+#line 1191 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return node;
+                }
+            }
+#line 1193 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, node, "expression cannot be indexed");
+#line 1194 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return NULL;
+        }
+    }
+#line 1196 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_idn) {
+#line 1196 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1197 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            scope_Variable* const variable = scope_find(current_scope, node->value);
+#line 1198 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (variable == NULL) {
+#line 1198 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1199 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "identifier not found in scope");
+#line 1200 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (variable->is_type) {
+#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1203 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "type name used as a value");
+#line 1204 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1206 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = variable->data_type;
+#line 1207 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->is_const = variable->is_const;
+#line 1208 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (variable->file_name != NULL) {
+#line 1208 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1209 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 1210 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (!(stringbuilder_StringBuilder_append(builder, variable->file_name)) || !(stringbuilder_StringBuilder_append_char(builder, '_')) || !(stringbuilder_StringBuilder_append(builder, node->value))) {
+#line 1211 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 1212 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            stringbuilder_StringBuilder_free(builder);
+#line 1213 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            transformer_set_error(state, node, "unable to qualify global identifier");
+#line 1214 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return NULL;
+                        }
+                    }
+#line 1216 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->value = stringbuilder_StringBuilder_to_string(builder);
+#line 1217 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    stringbuilder_StringBuilder_free(builder);
+                }
+            }
+#line 1219 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            variable->is_used = true;
+#line 1220 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1222 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_parenthesized) {
+#line 1222 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1223 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
+#line 1223 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1224 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = node->a->data_type;
+#line 1225 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1227 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_unarynot || node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus || node->kind == ast_ast_unaryplus2 || node->kind == ast_ast_unaryminus2 || node->kind == ast_ast_postinc || node->kind == ast_ast_postdec) {
+#line 1230 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1231 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
+#line 1231 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1232 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->kind == ast_ast_unarynot) {
+#line 1232 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1233 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (!(transformer_is_scalar(node->a->data_type))) {
+#line 1233 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 1234 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            transformer_set_error(state, node, "logical negation requires a scalar operand");
+#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return NULL;
+                        }
+                    }
+#line 1237 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    node->data_type = type_named_type("bool");
+                }
+            } else {
+#line 1238 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                if (node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus) {
+#line 1238 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    {
+#line 1239 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        if (!(transformer_is_number(node->a->data_type))) {
+#line 1239 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            {
+#line 1240 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                transformer_set_error(state, node, "numeric unary operator requires a number");
+#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                return NULL;
+                            }
+                        }
+#line 1243 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        node->data_type = transformer_promoted_type(node->a->data_type);
+                    }
+                } else {
+#line 1244 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    {
+#line 1245 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        if (!(transformer_is_number(node->a->data_type)) && !((node->a->data_type->kind == type_type_pointer && node->a->data_type->element_type->kind != type_type_void))) {
+#line 1247 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            {
+#line 1248 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                transformer_set_error(state, node, "increment requires a number or object pointer");
+#line 1249 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                return NULL;
+                            }
+                        }
+#line 1251 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        if (node->a->is_const) {
+#line 1251 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            {
+#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                transformer_set_error(state, node, "cannot modify a constant");
+#line 1253 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                                return NULL;
+                            }
+                        }
+#line 1255 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        node->data_type = node->a->data_type;
+                    }
+                }
+            }
+#line 1257 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
+    }
+#line 1259 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind >= ast_ast_binmul && node->kind <= ast_ast_logor) {
+#line 1259 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1260 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL || transformer_transform_expression(state, current_scope, node->b) == NULL) {
+#line 1261 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1262 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return transformer_visit_binary_expression(state, node);
+        }
+    }
+#line 1264 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (transformer_is_assignment(node->kind)) {
+#line 1264 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1265 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL || transformer_transform_expression(state, current_scope, node->b) == NULL) {
+#line 1266 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->a->is_const) {
+#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1268 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node->a, "cannot assign to a constant");
+#line 1269 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1271 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->kind == ast_ast_assig) {
+#line 1271 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_check_store(state, node->a->data_type, node->b))) {
-#line 1188 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return NULL;
                     }
                 }
             } else {
-#line 1189 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (transformer_is_integer_operator(node->kind)) {
-#line 1189 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 1190 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1274 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         if (!(transformer_is_integer(node->a->data_type)) || !(transformer_is_integer(node->b->data_type))) {
-#line 1190 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1274 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             {
-#line 1191 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1275 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 transformer_set_error(state, node, "compound bitwise assignment requires integers");
-#line 1192 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1276 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 return NULL;
                             }
                         }
                     }
                 } else {
-#line 1194 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1278 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_is_number(node->a->data_type)) || !(transformer_is_number(node->b->data_type))) {
-#line 1194 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1278 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1195 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1279 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, node, "compound arithmetic assignment requires numbers");
-#line 1196 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1280 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return NULL;
                         }
                     }
                 }
             }
-#line 1198 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = node->a->data_type;
-#line 1199 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1201 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_cast) {
-#line 1201 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1203 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = transformer_resolve_type(state, current_scope, node->b);
-#line 1204 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->data_type == NULL || !(type_can_cast(node->a->data_type, node->data_type))) {
-#line 1204 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1205 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "invalid type cast");
-#line 1206 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1208 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->b->data_type = node->data_type;
-#line 1209 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1211 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_ternary) {
-#line 1211 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1212 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL || transformer_transform_expression(state, current_scope, node->b) == NULL || transformer_transform_expression(state, current_scope, node->c) == NULL) {
-#line 1214 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1215 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(transformer_is_scalar(node->a->data_type)) || !(type_same_type(node->b->data_type, node->c->data_type))) {
-#line 1216 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1217 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "invalid ternary condition or branch types");
-#line 1218 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1220 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = node->b->data_type;
-#line 1221 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1223 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_call) {
-#line 1223 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1224 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->a != NULL && node->a->kind == ast_ast_idn && (type_string_equal(node->a->value, "error") || type_string_equal(node->a->value, "panic")) && scope_find(current_scope, node->a->value) == NULL) {
-#line 1227 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1228 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return transformer_transform_intrinsic_call(state, current_scope, node);
-                }
-            }
-#line 1230 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->a->kind == ast_ast_member) {
-#line 1230 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1231 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (node->a->a != NULL && node->a->a->kind == ast_ast_idn && transformer_find_module(state, node->a->a->value) != NULL) {
-#line 1232 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        {
-#line 1233 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                            return transformer_transform_imported_call(state, current_scope, node);
-                        }
-                    }
-#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return transformer_transform_method_call(state, current_scope, node);
-                }
-            }
-#line 1237 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_transform_expression(state, current_scope, node->a) == NULL || !(transformer_visit_expression_list(state, current_scope, node->b))) {
-#line 1238 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return NULL;
-            }
-#line 1239 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->a->data_type->kind != type_type_function) {
-#line 1239 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1240 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "expression is not callable");
-#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1243 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_FunctionParameter* parameter = ((type_FunctionParameter*)(node->a->data_type->parameters));
-#line 1244 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            ast_Ast* argument = node->b;
-#line 1245 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            while (parameter != NULL && argument != NULL) {
-#line 1245 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1246 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (!(transformer_check_store(state, parameter->data_type, argument))) {
-#line 1246 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        return NULL;
-                    }
-#line 1247 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    parameter = ((type_FunctionParameter*)(parameter->next));
-#line 1248 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    argument = argument->next;
-                }
-            }
-#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (parameter != NULL || (argument != NULL && !(node->a->data_type->variadic))) {
-#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1251 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "wrong number of call arguments");
-#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return NULL;
-                }
-            }
-#line 1254 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node->data_type = node->a->data_type->return_type;
-#line 1255 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node;
-        }
-    }
-#line 1257 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_set_error(state, node, "unsupported expression");
-#line 1258 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return NULL;
-}
-
-#line 1261 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_register_function_signature(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, bool is_public) {
-#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const result_type = transformer_resolve_type(state, current_scope, declaration->c);
-#line 1270 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (result_type == NULL) {
-#line 1270 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return false;
-    }
-#line 1271 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const function = type_function_type(result_type);
-#line 1272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (function == NULL) {
-#line 1272 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return false;
-    }
-#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    function->is_public = is_public;
-#line 1274 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    function->variadic = declaration->variadic;
-#line 1276 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* parameter = declaration->b;
-#line 1277 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (parameter != NULL) {
-#line 1277 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1278 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* const parameter_type = transformer_resolve_type(state, current_scope, parameter->b);
-#line 1281 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (parameter_type == NULL || parameter_type->kind == type_type_void) {
-#line 1281 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return false;
-            }
 #line 1282 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_append_parameter(function, parameter->a->value, parameter_type);
+            node->data_type = node->a->data_type;
 #line 1283 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter->data_type = parameter_type;
-#line 1284 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter = parameter->next;
+            return node;
         }
     }
+#line 1285 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_cast) {
+#line 1285 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1286 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
+#line 1286 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 1287 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    declaration->data_type = function;
+            node->data_type = transformer_resolve_type(state, current_scope, node->b);
 #line 1288 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(scope_define(current_scope, declaration->a->value, function, true, is_public))) {
-#line 1294 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return false;
+            if (node->data_type == NULL || !(type_can_cast(node->a->data_type, node->data_type))) {
+#line 1288 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1289 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "invalid type cast");
+#line 1290 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1292 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->b->data_type = node->data_type;
+#line 1293 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
+        }
     }
 #line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    scope_find_local(current_scope, declaration->a->value)->file_name = state->module_name;
+    if (node->kind == ast_ast_ternary) {
+#line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1296 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return true;
-}
-
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL || transformer_transform_expression(state, current_scope, node->b) == NULL || transformer_transform_expression(state, current_scope, node->c) == NULL) {
+#line 1298 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
 #line 1299 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_register_global_variables(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, bool is_public) {
+            if (!(transformer_is_scalar(node->a->data_type)) || !(type_same_type(node->b->data_type, node->c->data_type))) {
+#line 1300 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1301 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "invalid ternary condition or branch types");
+#line 1302 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1304 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = node->b->data_type;
 #line 1305 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    const bool is_const = declaration->kind == ast_ast_const_declaration;
-#line 1306 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* item = declaration->a;
+            return node;
+        }
+    }
 #line 1307 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (item != NULL) {
+    if (node->kind == ast_ast_call) {
 #line 1307 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
 #line 1308 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            type_TypeTag* const data_type = transformer_resolve_type(state, current_scope, item->b);
+            if (node->a != NULL && node->a->kind == ast_ast_idn && (type_string_equal(node->a->value, "error") || type_string_equal(node->a->value, "panic")) && scope_find(current_scope, node->a->value) == NULL) {
 #line 1311 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (data_type == NULL) {
-#line 1311 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return false;
-            }
+                {
 #line 1312 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            item->data_type = data_type;
-#line 1313 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(scope_define(current_scope, item->a->value, data_type, is_const, is_public))) {
-#line 1319 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return false;
+                    return transformer_transform_intrinsic_call(state, current_scope, node);
+                }
             }
-#line 1320 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            scope_find_local(current_scope, item->a->value)->file_name = state->module_name;
+#line 1314 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->a->kind == ast_ast_member) {
+#line 1314 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1315 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (node->a->a != NULL && node->a->a->kind == ast_ast_idn && transformer_find_module(state, node->a->a->value) != NULL) {
+#line 1316 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        {
+#line 1317 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return transformer_transform_imported_call(state, current_scope, node);
+                        }
+                    }
+#line 1319 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return transformer_transform_method_call(state, current_scope, node);
+                }
+            }
 #line 1321 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            item = item->next;
+            if (transformer_transform_expression(state, current_scope, node->a) == NULL || !(transformer_visit_expression_list(state, current_scope, node->b))) {
+#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return NULL;
+            }
+#line 1323 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->a->data_type->kind != type_type_function) {
+#line 1323 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1324 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "expression is not callable");
+#line 1325 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1327 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_FunctionParameter* parameter = ((type_FunctionParameter*)(node->a->data_type->parameters));
+#line 1328 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            ast_Ast* argument = node->b;
+#line 1329 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            while (parameter != NULL && argument != NULL) {
+#line 1329 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1330 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (!(transformer_check_store(state, parameter->data_type, argument))) {
+#line 1330 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        return NULL;
+                    }
+#line 1331 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    parameter = ((type_FunctionParameter*)(parameter->next));
+#line 1332 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    argument = argument->next;
+                }
+            }
+#line 1334 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (parameter != NULL || (argument != NULL && !(node->a->data_type->variadic))) {
+#line 1334 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1335 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "wrong number of call arguments");
+#line 1336 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return NULL;
+                }
+            }
+#line 1338 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node->data_type = node->a->data_type->return_type;
+#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node;
         }
     }
-#line 1323 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1341 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    transformer_set_error(state, node, "unsupported expression");
+#line 1342 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return NULL;
+}
+
+#line 1345 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_register_function_signature(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, bool is_public) {
+#line 1351 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const result_type = transformer_resolve_type(state, current_scope, declaration->c);
+#line 1354 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (result_type == NULL) {
+#line 1354 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
+    }
+#line 1355 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const function = type_function_type(result_type);
+#line 1356 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (function == NULL) {
+#line 1356 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
+    }
+#line 1357 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    function->is_public = is_public;
+#line 1358 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    function->variadic = declaration->variadic;
+#line 1360 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* parameter = declaration->b;
+#line 1361 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (parameter != NULL) {
+#line 1361 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1362 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeTag* const parameter_type = transformer_resolve_type(state, current_scope, parameter->b);
+#line 1365 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (parameter_type == NULL || parameter_type->kind == type_type_void) {
+#line 1365 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return false;
+            }
+#line 1366 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_append_parameter(function, parameter->a->value, parameter_type);
+#line 1367 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter->data_type = parameter_type;
+#line 1368 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter = parameter->next;
+        }
+    }
+#line 1371 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    declaration->data_type = function;
+#line 1372 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(scope_define(current_scope, declaration->a->value, function, true, is_public))) {
+#line 1378 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
+    }
+#line 1379 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    scope_find_local(current_scope, declaration->a->value)->file_name = state->module_name;
+#line 1380 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1326 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_register_c_include(transformer_Transformer* state, ast_Ast* include_node) {
-#line 1330 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* declaration = include_node->b;
-#line 1331 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (declaration != NULL) {
-#line 1331 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_register_global_variables(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration, bool is_public) {
+#line 1389 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    const bool is_const = declaration->kind == ast_ast_const_declaration;
+#line 1390 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* item = declaration->a;
+#line 1391 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (item != NULL) {
+#line 1391 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1332 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1392 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            type_TypeTag* const data_type = transformer_resolve_type(state, current_scope, item->b);
+#line 1395 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (data_type == NULL) {
+#line 1395 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return false;
+            }
+#line 1396 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            item->data_type = data_type;
+#line 1397 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(scope_define(current_scope, item->a->value, data_type, is_const, is_public))) {
+#line 1403 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return false;
+            }
+#line 1404 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            scope_find_local(current_scope, item->a->value)->file_name = state->module_name;
+#line 1405 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            item = item->next;
+        }
+    }
+#line 1407 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return true;
+}
+
+#line 1410 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_register_c_include(transformer_Transformer* state, ast_Ast* include_node) {
+#line 1414 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    char* const header = module_decode_string(include_node->a->value);
+#line 1415 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (type_string_equal(header, "gpa.h") && !(transformer_load_gpa_runtime(state, include_node))) {
+#line 1416 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
+    }
+#line 1417 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* declaration = include_node->b;
+#line 1418 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (declaration != NULL) {
+#line 1418 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1419 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (declaration->kind == ast_ast_c_function_prototype) {
-#line 1332 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1419 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1333 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1420 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     type_TypeTag* const function = type_function_type(transformer_resolve_type(state, state->global_scope, declaration->c));
-#line 1336 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1423 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (function == NULL || function->return_type == NULL) {
-#line 1336 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1423 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 1337 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1424 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     function->variadic = declaration->variadic;
-#line 1338 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1425 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ast_Ast* parameter = declaration->b;
-#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1426 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     while (parameter != NULL) {
-#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1426 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1340 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1427 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             type_TypeTag* const parameter_type = transformer_resolve_type(state, state->global_scope, parameter->b);
-#line 1343 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1430 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             if (parameter_type == NULL || parameter_type->kind == type_type_void) {
-#line 1343 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1430 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 {
-#line 1344 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1431 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     return false;
                                 }
                             }
-#line 1346 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             type_append_parameter(function, parameter->a->value, parameter_type);
-#line 1347 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1434 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             parameter->data_type = parameter_type;
-#line 1348 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1435 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             parameter = parameter->next;
                         }
                     }
-#line 1350 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1437 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(scope_define(state->global_scope, declaration->a->value, function, true, true))) {
-#line 1356 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1443 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 1357 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1444 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     scope_find_local(state->global_scope, declaration->a->value)->is_external = true;
                 }
             } else {
-#line 1358 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1445 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (declaration->kind == ast_ast_var_declaration || declaration->kind == ast_ast_const_declaration) {
-#line 1359 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1446 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 1360 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1447 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         const bool is_const = declaration->kind == ast_ast_const_declaration;
-#line 1361 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1448 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         ast_Ast* item = declaration->a;
-#line 1362 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1449 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         while (item != NULL) {
-#line 1362 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1449 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             {
-#line 1363 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1450 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 type_TypeTag* const data_type = transformer_resolve_type(state, state->global_scope, item->b);
-#line 1366 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1453 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 if (data_type == NULL || !(scope_define(state->global_scope, item->a->value, data_type, is_const, true))) {
-#line 1372 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1459 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     return false;
                                 }
-#line 1373 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1460 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 scope_find_local(state->global_scope, item->a->value)->is_external = true;
-#line 1374 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1461 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 item->data_type = data_type;
-#line 1375 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1462 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 item = item->next;
                             }
                         }
                     }
                 } else {
-#line 1377 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1464 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 1378 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1465 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         transformer_set_error(state, declaration, "include expects a C function or variable");
-#line 1379 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1466 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
                 }
             }
-#line 1381 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1468 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1470 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1386 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1473 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_program_declarations(transformer_Transformer* state, ast_Ast* program, char* module_name) {
-#line 1391 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1478 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || program == NULL || module_name == NULL) {
-#line 1391 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1478 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 1392 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1479 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     state->module_name = module_name;
-#line 1393 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1480 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* declaration = program->a;
-#line 1394 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1481 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (declaration != NULL) {
-#line 1394 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1481 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1395 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1482 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* const actual = transformer_unwrap_public(declaration);
-#line 1396 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1483 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_include_declaration && !(transformer_register_c_include(state, actual))) {
-#line 1397 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1484 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 1398 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1485 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 1400 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1487 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(transformer_register_program_types(state, program, module_name))) {
-#line 1400 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1487 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 1401 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1488 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     declaration = program->a;
-#line 1402 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1489 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (declaration != NULL) {
-#line 1402 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1489 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1403 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1490 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* const actual = transformer_unwrap_public(declaration);
-#line 1404 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1491 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const bool is_public = transformer_declaration_is_public(declaration);
-#line 1405 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1492 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_fn_declaration && !(transformer_register_function_signature(state, state->global_scope, actual, is_public))) {
-#line 1408 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1495 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 1409 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1496 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if ((actual->kind == ast_ast_var_declaration || actual->kind == ast_ast_let_declaration || actual->kind == ast_ast_const_declaration) && !(transformer_register_global_variables(state, state->global_scope, actual, is_public))) {
-#line 1414 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1501 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 1415 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1502 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 1417 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1504 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1420 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1507 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_local_declaration(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* declaration) {
-#line 1425 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1512 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     const bool is_const = declaration->kind == ast_ast_const_declaration;
-#line 1426 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1513 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* item = declaration->a;
-#line 1427 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1514 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (item != NULL) {
-#line 1427 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1514 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1428 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1515 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             type_TypeTag* const data_type = transformer_resolve_type(state, current_scope, item->b);
-#line 1429 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1516 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (data_type == NULL) {
-#line 1429 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1516 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1430 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, item->b, "unsupported or unknown declared type");
-#line 1431 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1518 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1520 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (is_const && item->c == NULL) {
-#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1520 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1434 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1521 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, item->a, "constant declaration requires an initializer");
-#line 1435 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1522 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1437 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1524 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (item->c != NULL) {
-#line 1437 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1524 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1438 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1525 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (transformer_transform_expression(state, current_scope, item->c) == NULL || !(transformer_check_store(state, data_type, item->c))) {
-#line 1439 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1526 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
                 }
             }
-#line 1441 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1528 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             item->b->data_type = data_type;
-#line 1442 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1529 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             item->data_type = data_type;
-#line 1443 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1530 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (!(scope_define(current_scope, item->a->value, data_type, is_const, false))) {
-#line 1443 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1530 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1444 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1531 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, item->a, "duplicate declaration in scope");
-#line 1445 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1532 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1447 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1534 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             item = item->next;
         }
     }
-#line 1449 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1536 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1452 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1539 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_statement_list(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
-#line 1457 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1544 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* statement = node;
-#line 1458 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (statement != NULL) {
-#line 1458 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1459 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1546 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (!(transformer_transform_statement(state, current_scope, statement))) {
-#line 1459 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1546 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 1460 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1547 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             statement = statement->next;
         }
     }
-#line 1462 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1549 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1465 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1552 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_branch(transformer_Transformer* state, scope_Scope* parent_scope, ast_Ast* branch) {
-#line 1470 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1557 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (branch == NULL) {
-#line 1470 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1557 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return true;
     }
-#line 1471 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1558 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (branch->kind == ast_ast_block_statement || branch->kind == ast_ast_if_statement || branch->kind == ast_ast_switch_statement || branch->kind == ast_ast_for_statement || branch->kind == ast_ast_while_statement || branch->kind == ast_ast_do_while_statement || branch->kind == ast_ast_return_statement || branch->kind == ast_ast_break_statement || branch->kind == ast_ast_continue_statement || branch->kind == ast_ast_var_declaration || branch->kind == ast_ast_let_declaration || branch->kind == ast_ast_const_declaration || branch->kind == ast_ast_expression_statement || branch->kind == ast_ast_empty_statement) {
-#line 1484 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1571 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1485 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1572 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             scope_Scope* const branch_scope = transformer_create_scope(parent_scope);
-#line 1486 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1573 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return transformer_transform_statement(state, branch_scope, branch);
         }
     }
-#line 1488 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1575 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     scope_Scope* const branch_scope = transformer_create_scope(parent_scope);
-#line 1489 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1576 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return transformer_visit_expression_list(state, branch_scope, branch);
 }
 
-#line 1492 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1579 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_statement(transformer_Transformer* state, scope_Scope* current_scope, ast_Ast* node) {
-#line 1497 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1584 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node == NULL) {
-#line 1497 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1584 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return true;
     }
-#line 1498 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1585 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_var_declaration || node->kind == ast_ast_let_declaration || node->kind == ast_ast_const_declaration) {
-#line 1499 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1586 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1500 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1587 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return transformer_transform_local_declaration(state, current_scope, node);
         }
     }
-#line 1502 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1589 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_expression_statement) {
-#line 1502 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1589 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1503 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1590 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return transformer_transform_expression(state, current_scope, node->a) != NULL;
         }
     }
-#line 1505 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1592 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_return_statement) {
-#line 1505 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1592 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1506 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1593 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (state->return_type == NULL) {
-#line 1506 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1593 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1507 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1594 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, node, "return is only valid inside a function");
-#line 1508 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1595 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1510 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1597 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (state->return_type->kind == type_type_void) {
-#line 1510 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1597 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1511 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1598 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (node->a != NULL) {
-#line 1511 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1598 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1512 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1599 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, node, "void function cannot return a value");
-#line 1513 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1600 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 1515 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1602 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return true;
                 }
             }
-#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1604 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (node->a == NULL) {
-#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1604 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1518 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1605 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, node, "missing return value");
-#line 1519 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1606 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1521 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1608 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (state->return_type->kind == type_type_result) {
-#line 1521 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1608 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1522 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1609 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 1522 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1609 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1523 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 1525 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1612 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (type_same_type(node->a->data_type, state->error_type)) {
-#line 1525 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1612 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1526 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1613 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             node->result_wrap = true;
-#line 1527 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1614 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             node->result_is_error = true;
                         }
                     } else {
-#line 1528 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1615 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         if (node->a->data_type->kind == type_type_result) {
-#line 1528 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1615 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             {
-#line 1529 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1616 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 if (!(type_same_type(state->return_type, node->a->data_type))) {
-#line 1529 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1616 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     {
-#line 1530 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1617 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                         transformer_set_error(state, node->a, "returned result type does not match function return type");
-#line 1531 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1618 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                         return false;
                                     }
                                 }
                             }
                         } else {
-#line 1533 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1620 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             if (!(transformer_check_store(state, state->return_type->wrapped_type, node->a))) {
-#line 1533 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1620 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 {
-#line 1534 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1621 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     return false;
                                 }
                             } else {
-#line 1535 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1622 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 {
-#line 1536 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1623 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     node->result_wrap = true;
-#line 1537 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1624 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     node->result_is_error = false;
                                 }
                             }
                         }
                     }
-#line 1539 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1626 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     node->data_type = state->return_type;
-#line 1540 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1627 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return true;
                 }
             }
-#line 1542 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1629 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return transformer_transform_expression(state, current_scope, node->a) != NULL && transformer_check_store(state, state->return_type, node->a);
         }
     }
-#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1632 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_block_statement) {
-#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1632 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1546 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1633 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return transformer_transform_statement_list(state, transformer_create_scope(current_scope), node->a);
         }
     }
-#line 1550 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1637 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_if_statement) {
-#line 1550 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1637 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1551 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1638 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (transformer_transform_expression(state, current_scope, node->a) == NULL) {
-#line 1551 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1638 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 1552 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1639 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (!(transformer_is_scalar(node->a->data_type))) {
-#line 1552 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1639 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1553 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1640 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, node->a, "if condition must be a scalar");
-#line 1554 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1641 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1556 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1643 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->branch_depth++;
-#line 1557 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1644 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const bool then_ok = transformer_transform_branch(state, current_scope, node->b);
-#line 1558 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1645 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const bool else_ok = transformer_transform_branch(state, current_scope, node->c);
-#line 1559 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1646 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->branch_depth--;
-#line 1560 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1647 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return then_ok && else_ok;
         }
     }
-#line 1562 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_while_statement || node->kind == ast_ast_do_while_statement) {
-#line 1562 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1563 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1650 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->loop_depth++;
-#line 1564 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1651 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->branch_depth++;
-#line 1565 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1652 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             bool ok = true;
-#line 1566 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (node->kind == ast_ast_do_while_statement) {
-#line 1566 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1567 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1654 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ok = transformer_transform_branch(state, current_scope, node->a);
-#line 1568 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1655 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (ok) {
-#line 1568 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1655 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         ok = transformer_transform_expression(state, current_scope, node->b) != NULL;
                     }
                 }
             } else {
-#line 1569 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1656 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1570 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1657 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ok = transformer_transform_expression(state, current_scope, node->a) != NULL;
-#line 1571 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1658 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (ok && !(transformer_is_scalar(node->a->data_type))) {
-#line 1571 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1658 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1572 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1659 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, node->a, "loop condition must be a scalar");
-#line 1573 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1660 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             ok = false;
                         }
                     }
-#line 1575 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1662 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (ok) {
-#line 1575 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1662 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         ok = transformer_transform_branch(state, current_scope, node->b);
                     }
                 }
             }
-#line 1577 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1664 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->branch_depth--;
-#line 1578 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1665 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->loop_depth--;
-#line 1579 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1666 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return ok;
         }
     }
-#line 1581 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1668 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_for_statement) {
-#line 1581 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1668 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1582 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1669 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             scope_Scope* const loop_scope = transformer_create_scope(current_scope);
-#line 1583 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1670 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->loop_depth++;
-#line 1584 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1671 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->branch_depth++;
-#line 1585 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1672 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             bool ok = true;
-#line 1586 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1673 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (node->a != NULL) {
-#line 1586 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1673 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1587 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1674 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (node->a->kind == ast_ast_var_declaration || node->a->kind == ast_ast_let_declaration || node->a->kind == ast_ast_const_declaration) {
-#line 1589 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1676 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1590 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1677 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             ok = transformer_transform_local_declaration(state, loop_scope, node->a);
                         }
                     } else {
-#line 1591 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1678 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1592 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1679 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             ok = transformer_transform_expression(state, loop_scope, node->a) != NULL;
                         }
                     }
                 }
             }
-#line 1595 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1682 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (ok && node->b != NULL) {
-#line 1595 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1682 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1596 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1683 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ok = transformer_transform_expression(state, loop_scope, node->b) != NULL;
-#line 1597 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1684 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (ok && !(transformer_is_scalar(node->b->data_type))) {
-#line 1597 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1684 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1598 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1685 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             transformer_set_error(state, node->b, "for condition must be a scalar");
-#line 1599 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1686 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             ok = false;
                         }
                     }
                 }
             }
-#line 1602 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1689 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (ok && node->c != NULL) {
-#line 1602 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1689 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1603 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1690 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ok = transformer_transform_expression(state, loop_scope, node->c) != NULL;
                 }
             }
-#line 1605 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1692 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (ok) {
-#line 1605 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1692 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 ok = transformer_transform_branch(state, loop_scope, node->d);
             }
-#line 1606 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1693 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->branch_depth--;
-#line 1607 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1694 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->loop_depth--;
-#line 1608 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1695 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return ok;
         }
     }
-#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1697 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (node->kind == ast_ast_switch_statement) {
-#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1697 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1611 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1698 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (transformer_transform_expression(state, current_scope, node->a) == NULL || (!(transformer_is_integer(node->a->data_type)) && node->a->data_type->kind != type_type_char)) {
-#line 1612 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1699 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1613 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1700 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, node, "switch requires an integer or char expression");
-#line 1614 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1701 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     return false;
                 }
             }
-#line 1616 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1703 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->switch_depth++;
-#line 1617 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1704 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* switch_case = node->b;
-#line 1618 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1705 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             while (switch_case != NULL) {
-#line 1618 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1705 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1619 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1706 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_visit_expression_list(state, current_scope, switch_case->a)) || !(transformer_transform_statement_list(state, transformer_create_scope(current_scope), switch_case->b))) {
-#line 1622 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1709 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1623 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1710 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             state->switch_depth--;
-#line 1624 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1711 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
-#line 1626 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1713 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     switch_case = switch_case->next;
                 }
             }
-#line 1628 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1715 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const bool default_ok = transformer_transform_statement_list(state, transformer_create_scope(current_scope), node->c);
-#line 1631 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1718 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             state->switch_depth--;
-#line 1632 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1719 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return default_ok;
         }
     }
-#line 1634 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_break_statement) {
-#line 1634 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1635 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (state->loop_depth == 0 && state->switch_depth == 0) {
-#line 1635 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1636 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "break requires a loop or switch");
-#line 1637 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return false;
-                }
-            }
-#line 1639 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return true;
-        }
-    }
-#line 1641 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_continue_statement) {
-#line 1641 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1642 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (state->loop_depth == 0) {
-#line 1642 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1643 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, node, "continue requires a loop");
-#line 1644 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return false;
-                }
-            }
-#line 1646 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return true;
-        }
-    }
-#line 1648 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_empty_statement) {
-#line 1648 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return true;
-    }
-#line 1649 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    transformer_set_error(state, node, "unsupported statement");
-#line 1650 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return false;
-}
-
-#line 1653 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_transform_function_body(transformer_Transformer* state, ast_Ast* declaration, type_TypeTag* method_owner) {
-#line 1658 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const function_type = declaration->data_type;
-#line 1659 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (function_type == NULL || function_type->kind != type_type_function) {
-#line 1659 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return false;
-    }
-#line 1660 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    scope_Scope* const function_scope = transformer_create_scope(state->global_scope);
-#line 1661 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* parameter = declaration->b;
-#line 1662 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_FunctionParameter* parameter_type = ((type_FunctionParameter*)(function_type->parameters));
-#line 1664 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (method_owner != NULL) {
-#line 1664 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1665 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (parameter_type == NULL || !(scope_define(function_scope, "self", parameter_type->data_type, false, false))) {
-#line 1671 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1672 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, declaration, "unable to register method receiver");
-#line 1673 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return false;
-                }
-            }
-#line 1675 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter_type = ((type_FunctionParameter*)(parameter_type->next));
-        }
-    }
-#line 1677 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (parameter != NULL && parameter_type != NULL) {
-#line 1677 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1678 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (!(scope_define(function_scope, parameter->a->value, parameter_type->data_type, false, false))) {
-#line 1684 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                {
-#line 1685 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    transformer_set_error(state, parameter->a, "duplicate function parameter");
-#line 1686 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    return false;
-                }
-            }
-#line 1688 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter->data_type = parameter_type->data_type;
-#line 1689 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter = parameter->next;
-#line 1690 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            parameter_type = ((type_FunctionParameter*)(parameter_type->next));
-        }
-    }
-#line 1692 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    state->return_type = function_type->return_type;
-#line 1693 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    const bool ok = transformer_transform_statement_list(state, function_scope, declaration->d);
-#line 1694 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    state->return_type = NULL;
-#line 1695 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (ok && function_type->return_type->kind != type_type_void && !(transformer_statement_list_returns(declaration->d))) {
-#line 1696 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1697 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, declaration->a, "function does not return on every path");
-#line 1698 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return false;
-        }
-    }
-#line 1700 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return ok;
-}
-
-#line 1703 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_statement_list_returns(ast_Ast* statement) {
-#line 1704 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    ast_Ast* node = statement;
-#line 1705 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    while (node != NULL) {
-#line 1705 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1706 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (transformer_statement_returns(node)) {
-#line 1706 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return true;
-            }
-#line 1707 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            node = node->next;
-        }
-    }
-#line 1709 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    return false;
-}
-
-#line 1712 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_statement_returns(ast_Ast* node) {
-#line 1713 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node == NULL) {
-#line 1713 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return false;
-    }
-#line 1714 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_return_statement) {
-#line 1714 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return true;
-    }
-#line 1715 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_block_statement) {
-#line 1715 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return transformer_statement_list_returns(node->a);
-    }
-#line 1716 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_if_statement) {
-#line 1716 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1717 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            return node->c != NULL && transformer_statement_returns(node->b) && transformer_statement_returns(node->c);
-        }
-    }
-#line 1719 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (node->kind == ast_ast_switch_statement) {
-#line 1719 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        {
-#line 1720 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            if (node->c == NULL || !(transformer_statement_list_returns(node->c))) {
-#line 1720 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                return false;
-            }
 #line 1721 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            ast_Ast* switch_case = node->b;
+    if (node->kind == ast_ast_break_statement) {
+#line 1721 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
 #line 1722 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            while (switch_case != NULL) {
+            if (state->loop_depth == 0 && state->switch_depth == 0) {
 #line 1722 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
 #line 1723 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (!(transformer_statement_list_returns(switch_case->b))) {
-#line 1723 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        return false;
-                    }
+                    transformer_set_error(state, node, "break requires a loop or switch");
 #line 1724 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    switch_case = switch_case->next;
+                    return false;
                 }
             }
 #line 1726 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
@@ -12139,269 +13107,457 @@ bool transformer_statement_returns(ast_Ast* node) {
         }
     }
 #line 1728 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_continue_statement) {
+#line 1728 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1729 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (state->loop_depth == 0) {
+#line 1729 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1730 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, node, "continue requires a loop");
+#line 1731 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return false;
+                }
+            }
+#line 1733 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return true;
+        }
+    }
+#line 1735 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_empty_statement) {
+#line 1735 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return true;
+    }
+#line 1736 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    transformer_set_error(state, node, "unsupported statement");
+#line 1737 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return false;
 }
 
-#line 1731 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-bool transformer_validate_main(transformer_Transformer* state) {
-#line 1732 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (!(state->require_main)) {
-#line 1732 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-        return true;
+#line 1740 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_transform_function_body(transformer_Transformer* state, ast_Ast* declaration, type_TypeTag* method_owner) {
+#line 1745 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const function_type = declaration->data_type;
+#line 1746 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (function_type == NULL || function_type->kind != type_type_function) {
+#line 1746 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
     }
-#line 1733 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    scope_Variable* const main_variable = scope_find_local(state->global_scope, "main");
-#line 1736 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (main_variable == NULL || main_variable->data_type->kind != type_type_function) {
-#line 1736 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1747 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    scope_Scope* const function_scope = transformer_create_scope(state->global_scope);
+#line 1748 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* parameter = declaration->b;
+#line 1749 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_FunctionParameter* parameter_type = ((type_FunctionParameter*)(function_type->parameters));
+#line 1751 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (method_owner != NULL) {
+#line 1751 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1737 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-            transformer_set_error(state, NULL, "missing required function 'main'");
-#line 1738 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1752 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (parameter_type == NULL || !(scope_define(function_scope, "self", parameter_type->data_type, false, false))) {
+#line 1758 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1759 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, declaration, "unable to register method receiver");
+#line 1760 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return false;
+                }
+            }
+#line 1762 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter_type = ((type_FunctionParameter*)(parameter_type->next));
+        }
+    }
+#line 1764 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (parameter != NULL && parameter_type != NULL) {
+#line 1764 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1765 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (!(scope_define(function_scope, parameter->a->value, parameter_type->data_type, false, false))) {
+#line 1771 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1772 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    transformer_set_error(state, parameter->a, "duplicate function parameter");
+#line 1773 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    return false;
+                }
+            }
+#line 1775 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter->data_type = parameter_type->data_type;
+#line 1776 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter = parameter->next;
+#line 1777 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            parameter_type = ((type_FunctionParameter*)(parameter_type->next));
+        }
+    }
+#line 1779 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->return_type = function_type->return_type;
+#line 1780 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    const bool ok = transformer_transform_statement_list(state, function_scope, declaration->d);
+#line 1781 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    state->return_type = NULL;
+#line 1782 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (ok && function_type->return_type->kind != type_type_void && !(transformer_statement_list_returns(declaration->d))) {
+#line 1783 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1784 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, declaration->a, "function does not return on every path");
+#line 1785 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return false;
         }
     }
-#line 1740 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    type_TypeTag* const main_type = main_variable->data_type;
-#line 1741 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    bool valid_parameters = main_type->parameter_count == 0;
-#line 1742 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-    if (main_type->parameter_count == 2) {
-#line 1742 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1787 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return ok;
+}
+
+#line 1790 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_statement_list_returns(ast_Ast* statement) {
+#line 1791 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    ast_Ast* node = statement;
+#line 1792 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    while (node != NULL) {
+#line 1792 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1743 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1793 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (transformer_statement_returns(node)) {
+#line 1793 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return true;
+            }
+#line 1794 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            node = node->next;
+        }
+    }
+#line 1796 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return false;
+}
+
+#line 1799 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_statement_returns(ast_Ast* node) {
+#line 1800 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node == NULL) {
+#line 1800 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return false;
+    }
+#line 1801 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_return_statement) {
+#line 1801 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return true;
+    }
+#line 1802 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_block_statement) {
+#line 1802 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return transformer_statement_list_returns(node->a);
+    }
+#line 1803 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_if_statement) {
+#line 1803 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1804 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return node->c != NULL && transformer_statement_returns(node->b) && transformer_statement_returns(node->c);
+        }
+    }
+#line 1806 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (node->kind == ast_ast_switch_statement) {
+#line 1806 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1807 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            if (node->c == NULL || !(transformer_statement_list_returns(node->c))) {
+#line 1807 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                return false;
+            }
+#line 1808 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            ast_Ast* switch_case = node->b;
+#line 1809 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            while (switch_case != NULL) {
+#line 1809 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                {
+#line 1810 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (!(transformer_statement_list_returns(switch_case->b))) {
+#line 1810 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        return false;
+                    }
+#line 1811 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    switch_case = switch_case->next;
+                }
+            }
+#line 1813 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return true;
+        }
+    }
+#line 1815 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    return false;
+}
+
+#line 1818 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+bool transformer_validate_main(transformer_Transformer* state) {
+#line 1819 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (!(state->require_main)) {
+#line 1819 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        return true;
+    }
+#line 1820 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    scope_Variable* const main_variable = scope_find_local(state->global_scope, "main");
+#line 1823 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (main_variable == NULL || main_variable->data_type->kind != type_type_function) {
+#line 1823 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1824 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            transformer_set_error(state, NULL, "missing required function 'main'");
+#line 1825 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+            return false;
+        }
+    }
+#line 1827 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    type_TypeTag* const main_type = main_variable->data_type;
+#line 1828 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    bool valid_parameters = main_type->parameter_count == 0;
+#line 1829 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+    if (main_type->parameter_count == 2) {
+#line 1829 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+        {
+#line 1830 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             type_FunctionParameter* const first = ((type_FunctionParameter*)(main_type->parameters));
-#line 1745 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1832 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             type_FunctionParameter* const second = ((type_FunctionParameter*)(first->next));
-#line 1746 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1833 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             valid_parameters = first->data_type->kind == type_type_signed_int && first->data_type->byte_size == 4 && second->data_type->kind == type_type_pointer && second->data_type->element_type->kind == type_type_pointer && second->data_type->element_type->element_type->kind == type_type_char;
         }
     }
-#line 1752 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1839 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(valid_parameters) || (main_type->return_type->kind != type_type_void && !((main_type->return_type->kind == type_type_signed_int && main_type->return_type->byte_size == 4)))) {
-#line 1755 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1842 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1756 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1843 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             transformer_set_error(state, NULL, "'main' must take no parameters or (i32, **char), and return i32 or void");
-#line 1757 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1844 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return false;
         }
     }
-#line 1759 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1846 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1762 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_program(transformer_Transformer* state, ast_Ast* program, char* module_name) {
-#line 1767 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1854 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(transformer_load_imports(state, program))) {
-#line 1767 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1854 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 1768 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1855 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(transformer_register_program_declarations(state, program, module_name))) {
-#line 1768 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1855 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1769 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1856 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (state->error_message == NULL) {
-#line 1769 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1856 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1770 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1857 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     transformer_set_error(state, program, "unable to register program declarations");
                 }
             }
-#line 1772 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1859 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             return false;
         }
     }
-#line 1774 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1861 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return transformer_transform_registered_bodies(state, program);
 }
 
-#line 1777 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1864 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_transform_registered_bodies(transformer_Transformer* state, ast_Ast* program) {
-#line 1781 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1868 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || program == NULL) {
-#line 1781 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1868 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 1782 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1869 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (!(transformer_validate_main(state))) {
-#line 1782 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1869 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 1783 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1870 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* declaration = program->a;
-#line 1784 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1871 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (declaration != NULL) {
-#line 1784 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1871 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1785 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1872 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* const actual = transformer_unwrap_public(declaration);
-#line 1786 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1873 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_fn_declaration && !(transformer_transform_function_body(state, actual, NULL))) {
-#line 1787 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1874 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 return false;
             }
-#line 1788 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1875 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 1789 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1876 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1790 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1877 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ast_Ast* member_node = actual->b;
-#line 1791 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1878 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     while (member_node != NULL) {
-#line 1791 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1878 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1792 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1879 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             ast_Ast* const member = transformer_unwrap_public(member_node);
-#line 1793 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1880 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             if (member->kind == ast_ast_fn_declaration) {
-#line 1793 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1880 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 {
-#line 1794 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1881 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     state->current_method_owner = actual->data_type;
-#line 1795 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1882 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     if (!(transformer_transform_function_body(state, member, actual->data_type))) {
-#line 1795 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1882 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                         {
-#line 1796 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1883 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                             state->current_method_owner = NULL;
-#line 1797 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1884 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                             return false;
                                         }
                                     }
-#line 1799 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1886 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                     state->current_method_owner = NULL;
                                 }
                             }
-#line 1801 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1888 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             member_node = member_node->next;
                         }
                     }
                 }
             }
-#line 1804 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1891 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_var_declaration || actual->kind == ast_ast_let_declaration || actual->kind == ast_ast_const_declaration) {
-#line 1806 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1893 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1807 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1894 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     ast_Ast* item = actual->a;
-#line 1808 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1895 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     while (item != NULL) {
-#line 1808 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1895 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1809 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1896 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             if (item->c != NULL && (transformer_transform_expression(state, state->global_scope, item->c) == NULL || !(transformer_check_store(state, item->data_type, item->c)))) {
-#line 1811 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1898 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                                 return false;
                             }
-#line 1812 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1899 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             item = item->next;
                         }
                     }
                 }
             }
-#line 1815 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1902 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_expression_statement || actual->kind == ast_ast_block_statement || actual->kind == ast_ast_if_statement || actual->kind == ast_ast_switch_statement || actual->kind == ast_ast_for_statement || actual->kind == ast_ast_while_statement || actual->kind == ast_ast_do_while_statement || actual->kind == ast_ast_break_statement || actual->kind == ast_ast_continue_statement || actual->kind == ast_ast_return_statement || actual->kind == ast_ast_empty_statement) {
-#line 1825 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1912 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1826 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1913 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (!(transformer_transform_statement(state, state->global_scope, actual))) {
-#line 1826 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1913 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
                 }
             }
-#line 1828 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1915 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 1830 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1917 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
-#line 1833 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1920 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
 bool transformer_register_program_types(transformer_Transformer* state, ast_Ast* program, char* module_name) {
-#line 1838 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1925 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     if (state == NULL || state->global_scope == NULL || program == NULL || program->kind != ast_ast_program || module_name == NULL) {
-#line 1839 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1926 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         return false;
     }
-#line 1841 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1928 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     ast_Ast* declaration = program->a;
-#line 1842 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1929 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (declaration != NULL) {
-#line 1842 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1929 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1843 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1930 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* const actual = transformer_unwrap_public(declaration);
-#line 1844 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1931 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             const bool is_public = transformer_declaration_is_public(declaration);
-#line 1845 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1932 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_struct_declaration) {
-#line 1845 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1932 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1846 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    type_TypeTag* const data_type = transformer_register_struct(state, state->global_scope, actual->a->value, module_name, is_public);
-#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                    if (data_type == NULL) {
-#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1933 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (!(transformer_load_gpa_runtime(state, actual))) {
+#line 1933 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         return false;
                     }
-#line 1850 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1934 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    type_TypeTag* const data_type = transformer_register_struct(state, state->global_scope, actual->a->value, module_name, is_public);
+#line 1937 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                    if (data_type == NULL) {
+#line 1937 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        return false;
+                    }
+#line 1938 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     actual->data_type = data_type;
                 }
             } else {
-#line 1851 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1939 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 if (actual->kind == ast_ast_union_declaration) {
-#line 1851 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1939 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     {
-#line 1852 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        type_TypeTag* const data_type = transformer_register_union(state, state->global_scope, actual->a->value, module_name, is_public);
-#line 1855 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
-                        if (data_type == NULL) {
-#line 1855 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1940 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        if (!(transformer_load_gpa_runtime(state, actual))) {
+#line 1940 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
-#line 1856 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1941 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        type_TypeTag* const data_type = transformer_register_union(state, state->global_scope, actual->a->value, module_name, is_public);
+#line 1944 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                        if (data_type == NULL) {
+#line 1944 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+                            return false;
+                        }
+#line 1945 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         actual->data_type = data_type;
                     }
                 }
             }
-#line 1858 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1947 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 1861 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1950 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     declaration = program->a;
-#line 1862 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1951 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     while (declaration != NULL) {
-#line 1862 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1951 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
         {
-#line 1863 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1952 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             ast_Ast* const actual = transformer_unwrap_public(declaration);
-#line 1864 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1953 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 1864 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1953 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                 {
-#line 1865 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1954 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     scope_Variable* const variable = scope_find_local(state->global_scope, actual->a->value);
-#line 1868 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1957 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                     if (variable == NULL || !(transformer_register_members(state, state->global_scope, actual, variable->data_type))) {
-#line 1869 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1958 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                         {
-#line 1870 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1959 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
                             return false;
                         }
                     }
                 }
             }
-#line 1873 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1962 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
             declaration = declaration->next;
         }
     }
-#line 1875 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
+#line 1964 "/home/andydevs69420/Documents/crowc/bootstrap/transformer.rv"
     return true;
 }
 
@@ -12421,6 +13577,93 @@ void transformer_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct cgen_GeneratedArray cgen_GeneratedArray;
 typedef struct cgen_GeneratedType cgen_GeneratedType;
@@ -12434,116 +13677,118 @@ void cgen_append(stringbuilder_StringBuilder* builder, char* text);
 #line 47 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_char(stringbuilder_StringBuilder* builder, char value);
 #line 54 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+void cgen_append_gpa_source(stringbuilder_StringBuilder* builder, char* source);
+#line 71 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_int(stringbuilder_StringBuilder* builder, int32_t value);
-#line 61 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 78 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_line_directive(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node);
-#line 73 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 90 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_compile_error(cgen_Generator* generator, ast_Ast* node, char* message);
-#line 88 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 105 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_is_c_keyword(char* name);
-#line 120 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 137 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_name(cgen_Generator* generator, stringbuilder_StringBuilder* builder, char* name, ast_Ast* node);
-#line 140 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 157 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_c_string(stringbuilder_StringBuilder* builder, char* value);
-#line 162 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 179 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_literal_character(stringbuilder_StringBuilder* builder, char value, bool character);
-#line 186 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 203 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_literal_string(stringbuilder_StringBuilder* builder, char* token, bool character);
-#line 242 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 259 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_type(stringbuilder_StringBuilder* builder, type_TypeTag* data_type);
-#line 250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_const_type(stringbuilder_StringBuilder* builder, type_TypeTag* data_type);
-#line 263 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_decimal_u64(stringbuilder_StringBuilder* builder, uint64_t value);
-#line 287 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 304 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_number_literal(stringbuilder_StringBuilder* builder, char* value);
-#line 314 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 331 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_decode_string_literal(char* token);
-#line 344 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 361 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_include_metadata(transformer_Transformer* state, ast_Ast* program);
-#line 360 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 377 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_add_array_type(cgen_Generator* generator, type_TypeTag* data_type);
-#line 376 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 393 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 cgen_GeneratedArray* cgen_find_generated_array(cgen_Generator* generator, type_TypeTag* data_type);
-#line 388 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 405 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_expression_metadata(cgen_Generator* generator, ast_Ast* node);
-#line 426 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 443 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_statement_arrays(cgen_Generator* generator, ast_Ast* head);
-#line 475 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 492 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_program_arrays(cgen_Generator* generator, ast_Ast* program);
-#line 524 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 541 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_add_generated_type(cgen_Generator* generator, type_TypeTag* data_type, ast_Ast* declaration);
-#line 565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 582 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_generated_types(cgen_Generator* generator, ast_Ast* program);
-#line 583 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 600 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_array_definition(stringbuilder_StringBuilder* builder, type_TypeTag* data_type);
-#line 607 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 624 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_is_scalar_literal(ast_Ast* node);
-#line 613 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 630 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_is_c_constant(ast_Ast* node);
-#line 636 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_has_special_default(type_TypeTag* data_type);
-#line 649 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 666 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_default_value(stringbuilder_StringBuilder* builder, type_TypeTag* data_type);
-#line 693 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 710 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_has_literal_field(ast_Ast* node, char* name);
-#line 702 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 719 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_literal_compound(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node);
-#line 741 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 758 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_constructor_flags(stringbuilder_StringBuilder* builder, ast_Ast* node);
-#line 757 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 774 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_expression(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, bool outer);
-#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1052 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_constant_expression(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node);
-#line 1115 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1132 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_indent(stringbuilder_StringBuilder* builder, int32_t depth);
-#line 1123 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1140 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_variable_declaration(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* declaration, bool global, stringbuilder_StringBuilder* runtime);
-#line 1170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1187 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_statement(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, int32_t depth);
-#line 1347 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1364 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_function_name(cgen_Generator* generator, ast_Ast* node, char* owner);
-#line 1366 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_function_signature(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, char* owner);
-#line 1394 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1411 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_function(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, char* owner);
-#line 1416 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_type_definition(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* declaration);
-#line 1452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1469 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 cgen_GeneratedType* cgen_find_generated_type(cgen_Generator* generator, type_TypeTag* data_type);
-#line 1464 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_append_generated_guard(stringbuilder_StringBuilder* builder, char* prefix, type_TypeTag* data_type, char* suffix);
 #line 1481 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+void cgen_append_generated_guard(stringbuilder_StringBuilder* builder, char* prefix, type_TypeTag* data_type, char* suffix);
+#line 1498 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_guard_start(stringbuilder_StringBuilder* builder, char* guard, char* suffix);
-#line 1496 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1513 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_guard_end(stringbuilder_StringBuilder* builder, char* guard);
-#line 1503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1520 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_ordered_definition(cgen_Generator* generator, stringbuilder_StringBuilder* builder, cgen_GeneratedType* item);
-#line 1593 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_type_has_method(type_TypeTag* data_type, char* method_name);
-#line 1603 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1620 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_helper_parameters(stringbuilder_StringBuilder* builder, type_TypeTag* data_type);
-#line 1618 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1635 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_apply_provided_fields(stringbuilder_StringBuilder* builder, type_TypeTag* data_type, char* target);
-#line 1639 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1656 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_struct_helpers(stringbuilder_StringBuilder* builder, type_TypeTag* data_type);
-#line 1710 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1727 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_array_operation_helpers(stringbuilder_StringBuilder* builder, cgen_GeneratedArray* array);
-#line 1752 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1769 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_panic_runtime(stringbuilder_StringBuilder* builder);
-#line 1759 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1776 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_guarded_body(stringbuilder_StringBuilder* builder, char* module_name, char* body);
-#line 1773 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1790 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_generate_program_internal(transformer_Transformer* state, ast_Ast* program, bool is_main, char* dependency_initializers);
-#line 2026 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2068 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_generate_program(transformer_Transformer* state, ast_Ast* program, bool is_main);
-#line 2034 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2076 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_path_was_generated(cgen_GeneratedPath* head, char* path);
-#line 2043 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2085 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_merge_link_libraries(transformer_Transformer* destination, transformer_Transformer* source);
-#line 2054 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-cgen_GeneratedPath* cgen_generate_module_dependencies(module_Module* module, cgen_GeneratedPath* visited, stringbuilder_StringBuilder* output, stringbuilder_StringBuilder* initializers, transformer_Transformer* root_state);
 #line 2096 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+cgen_GeneratedPath* cgen_generate_module_dependencies(module_Module* module, cgen_GeneratedPath* visited, stringbuilder_StringBuilder* output, stringbuilder_StringBuilder* initializers, transformer_Transformer* root_state);
+#line 2145 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_generate(transformer_Transformer* state, ast_Ast* program, char* module_name, bool is_main);
 
 #line 10 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
@@ -12593,7 +13838,7 @@ cgen_GeneratedArray cgen_GeneratedArray__create(cgen_GeneratedArray i) {
 }
 
 cgen_GeneratedArray* cgen_GeneratedArray__new(cgen_GeneratedArray i) {
-    cgen_GeneratedArray* instance = (cgen_GeneratedArray*)malloc(sizeof(cgen_GeneratedArray));
+    cgen_GeneratedArray* instance = (cgen_GeneratedArray*)crow_gpa_alloc(&crowc_gpa, sizeof(cgen_GeneratedArray));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -12604,7 +13849,7 @@ cgen_GeneratedArray* cgen_GeneratedArray__new(cgen_GeneratedArray i) {
 }
 
 void cgen_GeneratedArray_free(cgen_GeneratedArray* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -12618,7 +13863,7 @@ cgen_GeneratedType cgen_GeneratedType__create(cgen_GeneratedType i) {
 }
 
 cgen_GeneratedType* cgen_GeneratedType__new(cgen_GeneratedType i) {
-    cgen_GeneratedType* instance = (cgen_GeneratedType*)malloc(sizeof(cgen_GeneratedType));
+    cgen_GeneratedType* instance = (cgen_GeneratedType*)crow_gpa_alloc(&crowc_gpa, sizeof(cgen_GeneratedType));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -12629,7 +13874,7 @@ cgen_GeneratedType* cgen_GeneratedType__new(cgen_GeneratedType i) {
 }
 
 void cgen_GeneratedType_free(cgen_GeneratedType* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -12643,7 +13888,7 @@ cgen_GeneratedPath cgen_GeneratedPath__create(cgen_GeneratedPath i) {
 }
 
 cgen_GeneratedPath* cgen_GeneratedPath__new(cgen_GeneratedPath i) {
-    cgen_GeneratedPath* instance = (cgen_GeneratedPath*)malloc(sizeof(cgen_GeneratedPath));
+    cgen_GeneratedPath* instance = (cgen_GeneratedPath*)crow_gpa_alloc(&crowc_gpa, sizeof(cgen_GeneratedPath));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -12654,7 +13899,7 @@ cgen_GeneratedPath* cgen_GeneratedPath__new(cgen_GeneratedPath i) {
 }
 
 void cgen_GeneratedPath_free(cgen_GeneratedPath* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -12668,7 +13913,7 @@ cgen_Generator cgen_Generator__create(cgen_Generator i) {
 }
 
 cgen_Generator* cgen_Generator__new(cgen_Generator i) {
-    cgen_Generator* instance = (cgen_Generator*)malloc(sizeof(cgen_Generator));
+    cgen_Generator* instance = (cgen_Generator*)crow_gpa_alloc(&crowc_gpa, sizeof(cgen_Generator));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -12679,7 +13924,7 @@ cgen_Generator* cgen_Generator__new(cgen_Generator i) {
 }
 
 void cgen_Generator_free(cgen_Generator* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -12716,143 +13961,182 @@ void cgen_append_char(stringbuilder_StringBuilder* builder, char value) {
 }
 
 #line 54 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_append_int(stringbuilder_StringBuilder* builder, int32_t value) {
-#line 55 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (!(stringbuilder_StringBuilder_append_int(builder, value))) {
-#line 55 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+void cgen_append_gpa_source(stringbuilder_StringBuilder* builder, char* source) {
+#line 58 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (source == NULL) {
+#line 58 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        return;
+    }
+#line 59 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    size_t index = 0;
+#line 60 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    char* const header_include = "#include \"gpa.h\"";
+#line 61 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (c_string_ncompare(source, header_include, 16) == 0) {
+#line 61 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 56 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 62 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (source[index] != '\000' && source[index] != '\n') {
+#line 62 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                index++;
+            }
+#line 63 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (source[index] == '\n') {
+#line 63 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                index++;
+            }
+        }
+    }
+#line 65 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    while (source[index] != '\000') {
+#line 65 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 66 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_char(builder, source[index]);
+#line 67 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            index++;
+        }
+    }
+}
+
+#line 71 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+void cgen_append_int(stringbuilder_StringBuilder* builder, int32_t value) {
+#line 72 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (!(stringbuilder_StringBuilder_append_int(builder, value))) {
+#line 72 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 73 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             c_console_write_error_string("code generation failed: out of memory\n");
-#line 57 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 74 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             c_process_exit(1);
         }
     }
 }
 
-#line 61 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 78 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_line_directive(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node) {
-#line 66 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 83 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "#line ");
-#line 67 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 84 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_int(builder, node->line + 1);
-#line 68 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 85 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, ' ');
-#line 69 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 86 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_emit_c_string(builder, generator->source_file->file_path);
-#line 70 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 87 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, '\n');
 }
 
-#line 73 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 90 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_compile_error(cgen_Generator* generator, ast_Ast* node, char* message) {
-#line 74 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 91 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     int32_t line = 0;
-#line 75 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 92 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     int32_t column = 0;
-#line 76 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 93 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node != NULL) {
-#line 76 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 93 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 77 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 94 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             line = node->line;
-#line 78 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 95 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             column = node->column;
         }
     }
-#line 80 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 97 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     error_raise_compile_error(generator->source_file, message, line, column);
 }
 
-#line 88 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 105 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_is_c_keyword(char* name) {
-#line 89 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 106 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return type_string_equal(name, "auto") || type_string_equal(name, "break") || type_string_equal(name, "case") || type_string_equal(name, "char") || type_string_equal(name, "const") || type_string_equal(name, "continue") || type_string_equal(name, "default") || type_string_equal(name, "do") || type_string_equal(name, "double") || type_string_equal(name, "else") || type_string_equal(name, "enum") || type_string_equal(name, "extern") || type_string_equal(name, "float") || type_string_equal(name, "for") || type_string_equal(name, "goto") || type_string_equal(name, "if") || type_string_equal(name, "inline") || type_string_equal(name, "int") || type_string_equal(name, "long") || type_string_equal(name, "register") || type_string_equal(name, "restrict") || type_string_equal(name, "return") || type_string_equal(name, "short") || type_string_equal(name, "signed") || type_string_equal(name, "sizeof") || type_string_equal(name, "static") || type_string_equal(name, "struct") || type_string_equal(name, "switch") || type_string_equal(name, "typedef") || type_string_equal(name, "union") || type_string_equal(name, "unsigned") || type_string_equal(name, "void") || type_string_equal(name, "volatile") || type_string_equal(name, "while") || type_string_equal(name, "_Alignas") || type_string_equal(name, "_Alignof") || type_string_equal(name, "_Atomic") || type_string_equal(name, "_Bool") || type_string_equal(name, "_Complex") || type_string_equal(name, "_Generic") || type_string_equal(name, "_Imaginary") || type_string_equal(name, "_Noreturn") || type_string_equal(name, "_Static_assert") || type_string_equal(name, "_Thread_local") || type_string_equal(name, "alignas") || type_string_equal(name, "alignof") || type_string_equal(name, "bool") || type_string_equal(name, "constexpr") || type_string_equal(name, "false") || type_string_equal(name, "nullptr") || type_string_equal(name, "static_assert") || type_string_equal(name, "thread_local") || type_string_equal(name, "true") || type_string_equal(name, "typeof") || type_string_equal(name, "typeof_unqual");
 }
 
-#line 120 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 137 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_name(cgen_Generator* generator, stringbuilder_StringBuilder* builder, char* name, ast_Ast* node) {
-#line 126 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 143 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (name == NULL) {
-#line 126 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 143 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_compile_error(generator, node, "missing C identifier");
     }
-#line 127 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 144 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (cgen_is_c_keyword(name)) {
-#line 127 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 144 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 128 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 145 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             stringbuilder_StringBuilder* const message_builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 130 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 147 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(message_builder, "'");
-#line 131 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 148 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(message_builder, name);
-#line 132 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 149 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(message_builder, "' is a reserved word in C");
-#line 133 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 150 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             char* const message = stringbuilder_StringBuilder_to_string(message_builder);
-#line 134 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             stringbuilder_StringBuilder_free(message_builder);
-#line 135 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_compile_error(generator, node, message);
         }
     }
-#line 137 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 154 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, name);
 }
 
-#line 140 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 157 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_c_string(stringbuilder_StringBuilder* builder, char* value) {
-#line 144 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 161 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, '"');
-#line 145 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 162 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     size_t index = 0;
-#line 146 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 163 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (value != NULL && value[index] != '\000') {
-#line 146 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 163 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 147 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 164 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             const char character = value[index];
-#line 148 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 165 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (character == '\\') {
-#line 148 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 165 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, "\\\\");
             } else {
-#line 149 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 166 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (character == '"') {
-#line 149 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 166 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "\\\"");
                 } else {
-#line 150 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 167 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (character == '\n') {
-#line 150 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 167 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "\\n");
                     } else {
-#line 151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 168 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (character == '\r') {
-#line 151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 168 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "\\r");
                         } else {
-#line 152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (character == '\t') {
-#line 152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, "\\t");
                             } else {
-#line 153 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (character == '\v') {
-#line 153 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, "\\v");
                                 } else {
-#line 154 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (character == '\f') {
-#line 154 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, "\\f");
                                     } else {
-#line 155 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (character == '\000') {
-#line 155 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "\\000");
                                         } else {
-#line 156 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 173 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_char(builder, character);
                                         }
                                     }
@@ -12862,77 +14146,77 @@ void cgen_emit_c_string(stringbuilder_StringBuilder* builder, char* value) {
                     }
                 }
             }
-#line 157 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 174 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             index++;
         }
     }
-#line 159 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 176 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, '"');
 }
 
-#line 162 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 179 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_literal_character(stringbuilder_StringBuilder* builder, char value, bool character) {
-#line 167 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 184 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (value == '\\') {
-#line 167 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 184 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "\\\\");
     } else {
-#line 168 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 185 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         if (value == '\n') {
-#line 168 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 185 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "\\n");
         } else {
-#line 169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 186 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (value == '\r') {
-#line 169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 186 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, "\\r");
             } else {
-#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 187 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (value == '\t') {
-#line 170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 187 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "\\t");
                 } else {
-#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 188 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (value == '\v') {
-#line 171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 188 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "\\v");
                     } else {
-#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 189 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (value == '\f') {
-#line 172 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 189 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "\\f");
                         } else {
-#line 173 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 190 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (character && value == '\'') {
-#line 173 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 190 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, "\\'");
                             } else {
-#line 174 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 191 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (!(character) && value == '"') {
-#line 174 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 191 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, "\\\"");
                                 } else {
-#line 175 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 192 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if ((((int32_t)(value))) < 32 || (((int32_t)(value))) == 127) {
-#line 175 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 192 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 176 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_char(builder, '\\');
-#line 177 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 194 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             const int32_t first_digit = (((int32_t)(value))) / 64;
-#line 178 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 195 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             const int32_t second_digit = ((((int32_t)(value))) / 8) % 8;
-#line 179 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 196 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             const int32_t third_digit = (((int32_t)(value))) % 8;
-#line 180 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 197 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_char(builder, ((char)((((int32_t)('0')) + first_digit))));
-#line 181 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 198 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_char(builder, ((char)((((int32_t)('0')) + second_digit))));
-#line 182 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 199 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_char(builder, ((char)((((int32_t)('0')) + third_digit))));
                                         }
                                     } else {
-#line 183 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 200 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append_char(builder, value);
                                     }
                                 }
@@ -12945,136 +14229,136 @@ void cgen_append_literal_character(stringbuilder_StringBuilder* builder, char va
     }
 }
 
-#line 186 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 203 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_literal_string(stringbuilder_StringBuilder* builder, char* token, bool character) {
-#line 191 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 208 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     size_t index = 1;
-#line 192 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 209 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     const size_t length = c_string_length(token);
-#line 193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (character) {
-#line 193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append_char(builder, '\'');
     } else {
-#line 194 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 211 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append_char(builder, '"');
     }
-#line 195 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 212 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (index + 1 < length) {
-#line 195 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 212 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 196 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 213 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             char value = token[index];
-#line 197 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 214 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (value == '\\' && index + 1 < length) {
-#line 197 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 214 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 198 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 215 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     index++;
-#line 199 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 216 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     value = token[index];
-#line 200 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 217 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (value == 'u' || value == 'U') {
-#line 200 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 217 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 201 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 218 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             size_t count = 4;
-#line 202 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (value == 'U') {
-#line 202 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 count = 8;
                             }
-#line 203 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 220 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             uint64_t codepoint = 0;
-#line 204 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 221 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             size_t offset = 1;
-#line 205 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 222 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             while (offset <= count) {
-#line 205 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 222 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 206 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 223 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     const char digit = token[index + offset];
-#line 207 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 224 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     uint64_t digit_value = 0;
-#line 208 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 225 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (digit >= '0' && digit <= '9') {
-#line 208 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 225 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 209 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 226 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             digit_value = ((uint64_t)((((int32_t)(digit)) - ((int32_t)('0')))));
                                         }
                                     } else {
-#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 227 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (digit >= 'a' && digit <= 'f') {
-#line 210 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 227 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             {
-#line 211 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 228 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 digit_value = ((uint64_t)((((int32_t)(digit)) - ((int32_t)('a')) + 10)));
                                             }
                                         } else {
-#line 212 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 229 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             {
-#line 213 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 230 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 digit_value = ((uint64_t)((((int32_t)(digit)) - ((int32_t)('A')) + 10)));
                                             }
                                         }
                                     }
-#line 215 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 232 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     codepoint = codepoint * 16 + digit_value;
-#line 216 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 233 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     offset++;
                                 }
                             }
-#line 218 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (codepoint < 128) {
-#line 218 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 236 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_literal_character(builder, ((char)(codepoint)), character);
-#line 220 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 237 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     index = index + count + 1;
-#line 221 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 238 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     continue;
                                 }
                             }
-#line 223 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 240 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, '\\');
-#line 224 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, value);
-#line 225 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 242 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             index++;
-#line 226 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 243 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             continue;
                         }
                     }
-#line 228 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 245 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (value == 'n') {
-#line 228 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 245 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         value = '\n';
                     } else {
-#line 229 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 246 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (value == 'r') {
-#line 229 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 246 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             value = '\r';
                         } else {
-#line 230 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 247 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (value == 't') {
-#line 230 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 247 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 value = '\t';
                             } else {
-#line 231 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 248 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (value == 'v') {
-#line 231 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 248 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     value = '\v';
                                 } else {
-#line 232 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 249 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (value == 'f') {
-#line 232 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 249 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         value = '\f';
                                     } else {
-#line 233 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (value == '0') {
-#line 233 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             value = '\000';
                                         }
                                     }
@@ -13084,225 +14368,225 @@ void cgen_emit_literal_string(stringbuilder_StringBuilder* builder, char* token,
                     }
                 }
             }
-#line 235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_literal_character(builder, value, character);
-#line 236 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 253 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             index++;
         }
     }
-#line 238 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 255 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (character) {
-#line 238 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 255 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append_char(builder, '\'');
     } else {
-#line 239 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append_char(builder, '"');
     }
 }
 
-#line 242 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 259 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_type(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
-#line 243 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 260 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type == NULL || data_type->c_name == NULL) {
-#line 243 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 260 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 244 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 261 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "void");
-#line 245 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 262 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 247 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 264 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, data_type->c_name);
 }
 
-#line 250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_const_type(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
-#line 254 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 271 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind == type_type_pointer || data_type->kind == type_type_str) {
-#line 254 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 271 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 255 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 272 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, data_type);
-#line 256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 273 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, " const");
         }
     } else {
-#line 257 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 274 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 258 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 275 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "const ");
-#line 259 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 276 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, data_type);
         }
     }
 }
 
-#line 263 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_decimal_u64(stringbuilder_StringBuilder* builder, uint64_t value) {
-#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 284 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (value == 0) {
-#line 267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 284 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 268 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 285 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '0');
-#line 269 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 286 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 271 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 288 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     uint64_t magnitude = value;
-#line 272 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 289 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder* const digits = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 274 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (magnitude > 0) {
-#line 274 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 275 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 292 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             const int32_t digit = ((int32_t)((magnitude % 10)));
-#line 276 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 293 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(digits, ((char)((((int32_t)('0')) + digit))));
-#line 277 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 294 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             magnitude = magnitude / 10;
         }
     }
-#line 279 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 296 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     size_t index = stringbuilder_StringBuilder_length(digits);
-#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 297 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (index > 0) {
-#line 280 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 297 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 281 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 298 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             index--;
-#line 282 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 299 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, stringbuilder_StringBuilder_char_at(digits, index));
         }
     }
-#line 284 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 301 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(digits);
 }
 
-#line 287 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 304 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_number_literal(stringbuilder_StringBuilder* builder, char* value) {
-#line 291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (value == NULL) {
-#line 291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 292 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 309 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (value[0] == '0' && (value[1] == 'b' || value[1] == 'B' || value[1] == 'o' || value[1] == 'O')) {
-#line 293 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 310 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 294 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 311 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             uint64_t base = 2;
-#line 295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (value[1] == 'o' || value[1] == 'O') {
-#line 295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 base = 8;
             }
-#line 296 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 313 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             uint64_t number = 0;
-#line 297 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 314 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             size_t index = 2;
-#line 298 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 315 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             while (value[index] != '\000') {
-#line 298 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 315 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 299 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 316 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (value[index] != '_') {
-#line 299 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 316 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 300 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 317 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             number = number * base + ((((int32_t)(value[index]))) - (((int32_t)('0'))));
                         }
                     }
-#line 302 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 319 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     index++;
                 }
             }
-#line 304 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 321 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_decimal_u64(builder, number);
-#line 305 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 307 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 324 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     size_t index = 0;
-#line 308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 325 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (value[index] != '\000') {
-#line 308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 325 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 309 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 326 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (value[index] != '_') {
-#line 309 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 326 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, value[index]);
             }
-#line 310 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 327 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             index++;
         }
     }
 }
 
-#line 314 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 331 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_decode_string_literal(char* token) {
-#line 315 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 332 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (token == NULL) {
-#line 315 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 332 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return NULL;
     }
-#line 316 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 333 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     const size_t length = c_string_length(token);
-#line 317 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 334 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (length < 2) {
-#line 317 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 334 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return NULL;
     }
-#line 318 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 335 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 320 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 337 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     size_t index = 1;
-#line 321 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 338 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (index + 1 < length) {
-#line 321 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 338 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             char value = token[index];
-#line 323 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 340 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (value == '\\' && index + 2 < length) {
-#line 323 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 340 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 324 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 341 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     index++;
-#line 325 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 342 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     value = token[index];
-#line 326 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 343 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (value == 'n') {
-#line 326 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 343 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         value = '\n';
                     } else {
-#line 327 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 344 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (value == 'r') {
-#line 327 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 344 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             value = '\r';
                         } else {
-#line 328 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 345 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (value == 't') {
-#line 328 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 345 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 value = '\t';
                             } else {
-#line 329 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 346 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (value == 'v') {
-#line 329 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 346 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     value = '\v';
                                 } else {
-#line 330 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 347 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (value == 'f') {
-#line 330 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 347 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         value = '\f';
                                     } else {
-#line 331 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 348 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (value == '0') {
-#line 331 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 348 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             value = '\000';
                                         }
                                     }
@@ -13312,186 +14596,186 @@ char* cgen_decode_string_literal(char* token) {
                     }
                 }
             }
-#line 333 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 350 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (!(stringbuilder_StringBuilder_append_char(builder, value))) {
-#line 333 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 350 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 334 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 351 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     stringbuilder_StringBuilder_free(builder);
-#line 335 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 352 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     return NULL;
                 }
             }
-#line 337 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 354 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             index++;
         }
     }
-#line 339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 356 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     char* const result = stringbuilder_StringBuilder_to_string(builder);
-#line 340 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 357 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(builder);
-#line 341 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 358 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return result;
 }
 
-#line 344 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 361 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_include_metadata(transformer_Transformer* state, ast_Ast* program) {
-#line 348 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 365 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* declaration = program->a;
-#line 349 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 366 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (declaration != NULL) {
-#line 349 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 366 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 350 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 367 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* actual = declaration;
-#line 351 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 368 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_public_modifier) {
-#line 351 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 368 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 actual = actual->a;
             }
-#line 352 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 369 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_include_declaration && actual->c != NULL) {
-#line 352 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 369 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 353 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 370 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     char* const library = cgen_decode_string_literal(actual->c->value);
-#line 354 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 371 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     transformer_add_link_library(state, library);
                 }
             }
-#line 356 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 373 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
 }
 
-#line 360 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 377 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_add_array_type(cgen_Generator* generator, type_TypeTag* data_type) {
-#line 361 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 378 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type == NULL) {
-#line 361 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 378 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 362 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 379 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind == type_type_array) {
-#line 362 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 379 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 363 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 380 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_add_array_type(generator, data_type->element_type);
         }
     } else {
-#line 364 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 381 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 365 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 382 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedArray* item = generator->arrays;
-#line 366 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (item != NULL) {
-#line 366 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 367 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 384 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_same_type(item->data_type, data_type)) {
-#line 367 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 384 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return;
             }
-#line 368 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 385 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             item = item->next;
         }
     }
-#line 370 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 387 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedArray* const array = cgen_GeneratedArray__new((cgen_GeneratedArray){.data_type = data_type});
-#line 371 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 388 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (generator->arrays_tail == NULL) {
-#line 371 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 388 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         generator->arrays = array;
     } else {
-#line 372 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 389 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         generator->arrays_tail->next = array;
     }
-#line 373 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 390 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     generator->arrays_tail = array;
 }
 
-#line 376 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 393 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 cgen_GeneratedArray* cgen_find_generated_array(cgen_Generator* generator, type_TypeTag* data_type) {
-#line 380 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 397 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedArray* item = generator->arrays;
-#line 381 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 398 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (item != NULL) {
-#line 381 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 398 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 382 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 399 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_same_type(item->data_type, data_type)) {
-#line 382 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 399 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return item;
             }
-#line 383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 400 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             item = item->next;
         }
     }
-#line 385 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 402 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return NULL;
 }
 
-#line 388 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 405 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_expression_metadata(cgen_Generator* generator, ast_Ast* node) {
-#line 392 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 409 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node == NULL) {
-#line 392 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 409 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 393 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 410 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->data_type != NULL) {
-#line 393 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 410 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 394 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 411 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_add_array_type(generator, node->data_type);
-#line 395 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 412 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->data_type->kind == type_type_result || type_string_equal(node->data_type->name, "Error")) {
-#line 396 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 413 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 397 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 414 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_add_generated_type(generator, node->data_type, NULL);
                 }
             }
         }
     }
-#line 400 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 417 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_call) {
-#line 400 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 417 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 401 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 418 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->panic_call) {
-#line 401 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 418 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 generator->panic_used = true;
             }
-#line 402 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 419 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_string_equal(node->array_helper, "get") || type_string_equal(node->array_helper, "set")) {
-#line 403 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 420 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 404 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 421 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     ast_Ast* const receiver = node->a->a;
-#line 405 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 422 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (receiver != NULL && receiver->data_type != NULL && receiver->data_type->kind == type_type_array) {
-#line 406 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 423 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 407 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 424 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_add_array_type(generator, receiver->data_type);
-#line 408 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 425 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_GeneratedArray* array = cgen_find_generated_array(generator, receiver->data_type);
-#line 410 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 427 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (array != NULL && type_string_equal(node->array_helper, "get")) {
-#line 410 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 427 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 411 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 428 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     array->get_result_type = node->data_type;
                                 }
                             }
-#line 413 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 430 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (array != NULL && type_string_equal(node->array_helper, "set")) {
-#line 413 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 430 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 414 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 431 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     array->has_set = true;
                                 }
                             }
@@ -13501,137 +14785,137 @@ void cgen_collect_expression_metadata(cgen_Generator* generator, ast_Ast* node) 
             }
         }
     }
-#line 419 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 436 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_collect_expression_metadata(generator, node->a);
-#line 420 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 437 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_collect_expression_metadata(generator, node->b);
-#line 421 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 438 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_collect_expression_metadata(generator, node->c);
-#line 422 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 439 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_collect_expression_metadata(generator, node->d);
-#line 423 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 440 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_collect_expression_metadata(generator, node->next);
 }
 
-#line 426 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 443 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_statement_arrays(cgen_Generator* generator, ast_Ast* head) {
-#line 427 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 444 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* node = head;
-#line 428 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (node != NULL) {
-#line 428 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 429 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 446 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->kind == ast_ast_var_declaration || node->kind == ast_ast_let_declaration || node->kind == ast_ast_const_declaration) {
-#line 431 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 448 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 432 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 449 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     ast_Ast* item = node->a;
-#line 433 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 450 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     while (item != NULL) {
-#line 433 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 450 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 434 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 451 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_add_array_type(generator, item->b->data_type);
-#line 435 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (type_string_equal(item->b->data_type->name, "Error")) {
-#line 435 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 436 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 453 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_add_generated_type(generator, item->b->data_type, NULL);
                                 }
                             }
-#line 438 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 455 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             item = item->next;
                         }
                     }
                 }
             } else {
-#line 440 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (node->kind == ast_ast_block_statement) {
-#line 440 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 441 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 458 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_collect_statement_arrays(generator, node->a);
                     }
                 } else {
-#line 442 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 459 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (node->kind == ast_ast_if_statement) {
-#line 442 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 459 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 443 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 460 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_collect_statement_arrays(generator, node->b);
-#line 444 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 461 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_collect_statement_arrays(generator, node->c);
                         }
                     } else {
-#line 445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 462 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (node->kind == ast_ast_switch_statement) {
-#line 445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 462 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 446 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 463 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 ast_Ast* switch_case = node->b;
-#line 447 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 464 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 while (switch_case != NULL) {
-#line 447 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 464 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     {
-#line 448 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 465 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_collect_statement_arrays(generator, switch_case->b);
-#line 449 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 466 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         switch_case = switch_case->next;
                                     }
                                 }
-#line 451 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 468 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_collect_statement_arrays(generator, node->c);
                             }
                         } else {
-#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 469 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->kind == ast_ast_for_statement) {
-#line 452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 469 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 453 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 470 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (node->a != NULL && (node->a->kind == ast_ast_var_declaration || node->a->kind == ast_ast_let_declaration || node->a->kind == ast_ast_const_declaration)) {
-#line 455 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 472 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 456 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 473 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             ast_Ast* item = node->a->a;
-#line 457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 474 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             while (item != NULL) {
-#line 457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 474 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 {
-#line 458 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 475 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     cgen_add_array_type(generator, item->b->data_type);
-#line 459 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 476 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     if (type_string_equal(item->b->data_type->name, "Error")) {
-#line 459 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 476 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         {
-#line 460 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 477 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             cgen_add_generated_type(generator, item->b->data_type, NULL);
                                                         }
                                                     }
-#line 462 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 479 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     item = item->next;
                                                 }
                                             }
                                         }
                                     }
-#line 465 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 482 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_collect_statement_arrays(generator, node->d);
                                 }
                             } else {
-#line 466 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 483 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (node->kind == ast_ast_while_statement) {
-#line 466 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 483 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     {
-#line 467 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 484 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_collect_statement_arrays(generator, node->b);
                                     }
                                 } else {
-#line 468 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 485 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (node->kind == ast_ast_do_while_statement) {
-#line 468 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 485 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 469 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 486 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_collect_statement_arrays(generator, node->a);
                                         }
                                     }
@@ -13641,125 +14925,125 @@ void cgen_collect_statement_arrays(cgen_Generator* generator, ast_Ast* head) {
                     }
                 }
             }
-#line 471 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 488 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             node = node->next;
         }
     }
 }
 
-#line 475 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 492 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_program_arrays(cgen_Generator* generator, ast_Ast* program) {
-#line 476 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 493 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* declaration = program->a;
-#line 477 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (declaration != NULL) {
-#line 477 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 478 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 495 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* actual = declaration;
-#line 479 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 496 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_public_modifier) {
-#line 479 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 496 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 actual = actual->a;
             }
-#line 480 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 497 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 481 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 498 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 482 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 499 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     ast_Ast* member_node = actual->b;
-#line 483 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 500 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     while (member_node != NULL) {
-#line 483 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 500 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 484 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 501 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             ast_Ast* member = member_node;
-#line 485 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 502 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (member->kind == ast_ast_public_modifier) {
-#line 485 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 502 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 member = member->a;
                             }
-#line 486 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (member->kind != ast_ast_fn_declaration) {
-#line 486 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 487 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 504 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_add_array_type(generator, member->b->data_type);
-#line 488 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 505 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (type_string_equal(member->b->data_type->name, "Error")) {
-#line 488 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 505 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 489 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 506 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_add_generated_type(generator, member->b->data_type, NULL);
                                         }
                                     }
                                 }
                             }
-#line 492 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 509 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             member_node = member_node->next;
                         }
                     }
                 }
             } else {
-#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 511 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (actual->kind == ast_ast_fn_declaration) {
-#line 494 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 511 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 495 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 512 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_add_array_type(generator, actual->c->data_type);
-#line 496 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 513 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (type_string_equal(actual->c->data_type->name, "Error")) {
-#line 496 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 513 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 497 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 514 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_add_generated_type(generator, actual->c->data_type, NULL);
                             }
                         }
-#line 499 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 516 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         ast_Ast* parameter = actual->b;
-#line 500 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         while (parameter != NULL) {
-#line 500 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 501 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 518 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_add_array_type(generator, parameter->b->data_type);
-#line 502 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 519 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (type_string_equal(parameter->b->data_type->name, "Error")) {
-#line 502 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 519 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     {
-#line 503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 520 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_add_generated_type(generator, parameter->b->data_type, NULL);
                                     }
                                 }
-#line 505 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 522 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 parameter = parameter->next;
                             }
                         }
-#line 507 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 524 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_collect_statement_arrays(generator, actual->d);
                     }
                 } else {
-#line 508 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 525 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (actual->kind == ast_ast_var_declaration || actual->kind == ast_ast_let_declaration || actual->kind == ast_ast_const_declaration) {
-#line 510 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 527 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 511 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 528 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             ast_Ast* item = actual->a;
-#line 512 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 529 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             while (item != NULL) {
-#line 512 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 529 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 513 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 530 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_add_array_type(generator, item->b->data_type);
-#line 514 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 531 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (type_string_equal(item->b->data_type->name, "Error")) {
-#line 514 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 531 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 515 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 532 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_add_generated_type(generator, item->b->data_type, NULL);
                                         }
                                     }
-#line 517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 534 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     item = item->next;
                                 }
                             }
@@ -13767,83 +15051,83 @@ void cgen_collect_program_arrays(cgen_Generator* generator, ast_Ast* program) {
                     }
                 }
             }
-#line 520 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 537 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
 }
 
-#line 524 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 541 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_add_generated_type(cgen_Generator* generator, type_TypeTag* data_type, ast_Ast* declaration) {
-#line 529 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 546 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type == NULL) {
-#line 529 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 546 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 530 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 547 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedType* item = generator->types;
-#line 531 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (item != NULL) {
-#line 531 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 532 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 549 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_same_type(item->data_type, data_type)) {
-#line 532 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 549 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 533 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (item->declaration == NULL) {
-#line 533 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         item->declaration = declaration;
                     }
-#line 534 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 551 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     return;
                 }
             }
-#line 536 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 553 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             item = item->next;
         }
     }
-#line 538 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 555 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedType* const generated = cgen_GeneratedType__new((cgen_GeneratedType){.data_type = data_type, .declaration = declaration});
-#line 542 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 559 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (generator->types_tail == NULL) {
-#line 542 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 559 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         generator->types = generated;
     } else {
-#line 543 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 560 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         generator->types_tail->next = generated;
     }
-#line 544 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 561 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     generator->types_tail = generated;
-#line 545 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 562 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind == type_type_array) {
-#line 545 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 562 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 546 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 563 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_add_array_type(generator, data_type);
-#line 547 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 564 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_add_generated_type(generator, data_type->element_type, NULL);
         }
     } else {
-#line 548 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         if (data_type->kind == type_type_struct || data_type->kind == type_type_union || data_type->kind == type_type_result) {
-#line 549 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 566 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             {
-#line 550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 567 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 551 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 568 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 while (field != NULL) {
-#line 551 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 568 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 552 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 569 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (field->data_type->kind != type_type_function && field->data_type->kind != type_type_pointer && (field->data_type->kind == type_type_array || field->data_type->kind == type_type_struct || field->data_type->kind == type_type_union || field->data_type->kind == type_type_result)) {
-#line 557 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 574 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 558 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 575 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_add_generated_type(generator, field->data_type, NULL);
                             }
                         }
-#line 560 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 577 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         field = ((type_TypeField*)(field->next));
                     }
                 }
@@ -13852,1013 +15136,1013 @@ void cgen_add_generated_type(cgen_Generator* generator, type_TypeTag* data_type,
     }
 }
 
-#line 565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 582 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_collect_generated_types(cgen_Generator* generator, ast_Ast* program) {
-#line 566 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 583 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* declaration = program->a;
-#line 567 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 584 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (declaration != NULL) {
-#line 567 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 584 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 568 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 585 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* actual = declaration;
-#line 569 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 586 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_public_modifier) {
-#line 569 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 586 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 actual = actual->a;
             }
-#line 570 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 587 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 571 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 588 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 572 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 589 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_add_generated_type(generator, actual->data_type, actual);
                 }
             }
-#line 574 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 591 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
-#line 576 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 593 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedArray* array = generator->arrays;
-#line 577 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 594 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (array != NULL) {
-#line 577 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 594 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 578 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 595 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_add_generated_type(generator, array->data_type, NULL);
-#line 579 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 596 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             array = array->next;
         }
     }
 }
 
-#line 583 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_emit_array_definition(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
-#line 587 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "struct ");
-#line 588 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 589 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, " {\n    ");
-#line 590 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type->element_type);
-#line 591 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, " elements[");
-#line 592 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_int(builder, ((int32_t)(data_type->array_length)));
-#line 593 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "];\n    size_t capacity;\n    size_t index;\n};\n\n");
-#line 594 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 595 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_char(builder, ' ');
-#line 596 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 597 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "__create(");
-#line 598 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 599 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, " i) { return i; }\n");
 #line 600 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "size_t ");
-#line 601 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 602 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "_length(");
-#line 603 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
+void cgen_emit_array_definition(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
 #line 604 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "struct ");
+#line 605 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 606 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, " {\n    ");
+#line 607 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type->element_type);
+#line 608 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, " elements[");
+#line 609 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_int(builder, ((int32_t)(data_type->array_length)));
+#line 610 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "];\n    size_t capacity;\n    size_t index;\n};\n\n");
+#line 611 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 612 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_char(builder, ' ');
+#line 613 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 614 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "__create(");
+#line 615 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 616 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, " i) { return i; }\n");
+#line 617 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "size_t ");
+#line 618 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 619 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "_length(");
+#line 620 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 621 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, " i) { return i.capacity; }\n\n");
 }
 
-#line 607 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 624 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_is_scalar_literal(ast_Ast* node) {
-#line 608 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 625 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return node->kind == ast_ast_int || node->kind == ast_ast_num || node->kind == ast_ast_bool || node->kind == ast_ast_str || node->kind == ast_ast_null;
 }
 
-#line 613 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 630 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_is_c_constant(ast_Ast* node) {
-#line 614 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 631 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node == NULL) {
-#line 614 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 631 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return false;
     }
-#line 615 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 632 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (cgen_is_scalar_literal(node)) {
-#line 615 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 632 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return true;
     }
-#line 616 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 633 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_parenthesized) {
-#line 616 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 633 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 617 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 634 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return !(node->address_of) && cgen_is_c_constant(node->a);
         }
     }
-#line 619 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 636 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_unarynot || node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus) {
-#line 620 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 637 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return cgen_is_c_constant(node->a);
     }
-#line 621 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 638 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind >= ast_ast_binmul && node->kind <= ast_ast_logor) {
-#line 621 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 638 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 622 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 639 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return node->data_type->kind != type_type_pointer && cgen_is_c_constant(node->a) && cgen_is_c_constant(node->b);
         }
     }
-#line 625 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 642 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_struct_literal) {
-#line 625 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 642 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 626 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 643 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* field = node->b;
-#line 627 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 644 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             while (field != NULL) {
-#line 627 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 644 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 628 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 645 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (!(cgen_is_c_constant(field->b))) {
-#line 628 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 645 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         return false;
                     }
-#line 629 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 646 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     field = field->next;
                 }
             }
-#line 631 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 648 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return true;
         }
     }
-#line 633 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 650 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return false;
 }
 
-#line 636 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_has_special_default(type_TypeTag* data_type) {
-#line 637 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 654 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type == NULL) {
-#line 637 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 654 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return false;
     }
-#line 638 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 655 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind == type_type_array) {
-#line 638 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 655 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return true;
     }
-#line 639 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 656 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind != type_type_struct) {
-#line 639 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 656 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return false;
     }
-#line 640 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 657 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 641 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 658 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 641 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 658 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 642 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 659 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field->data_type->kind != type_type_function && cgen_has_special_default(field->data_type)) {
-#line 643 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 660 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return true;
             }
-#line 644 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 661 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = ((type_TypeField*)(field->next));
         }
     }
-#line 646 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 663 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return false;
 }
 
-#line 649 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_append_default_value(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
-#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (data_type->kind == type_type_array) {
-#line 653 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 654 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "{");
-#line 655 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (cgen_has_special_default(data_type->element_type)) {
-#line 655 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 656 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, " .elements = {");
-#line 657 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    size_t index = 0;
-#line 658 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    while (index < data_type->array_length) {
-#line 658 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        {
-#line 659 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            if (index > 0) {
-#line 659 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                cgen_append(builder, ", ");
-                            }
-#line 660 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            cgen_append_default_value(builder, data_type->element_type);
-#line 661 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            index++;
-                        }
-                    }
-#line 663 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "},");
-                }
-            }
-#line 665 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, " .capacity = ");
 #line 666 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_int(builder, ((int32_t)(data_type->array_length)));
-#line 667 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, ", .index = 0 }");
-#line 668 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return;
-        }
-    }
+void cgen_append_default_value(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
 #line 670 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (data_type->kind == type_type_struct) {
+    if (data_type->kind == type_type_array) {
 #line 670 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
 #line 671 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "{");
 #line 672 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 673 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            bool wrote = false;
-#line 674 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            while (field != NULL) {
-#line 674 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (cgen_has_special_default(data_type->element_type)) {
+#line 672 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
+#line 673 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, " .elements = {");
+#line 674 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    size_t index = 0;
 #line 675 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    if (field->data_type->kind != type_type_function && cgen_has_special_default(field->data_type)) {
-#line 676 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    while (index < data_type->array_length) {
+#line 675 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 677 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            if (wrote) {
-#line 677 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                cgen_append(builder, ",");
+#line 676 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            if (index > 0) {
+#line 676 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                cgen_append(builder, ", ");
                             }
+#line 677 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append_default_value(builder, data_type->element_type);
 #line 678 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            cgen_append(builder, " .");
-#line 679 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            cgen_append(builder, field->name);
-#line 680 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            cgen_append(builder, " = ");
-#line 681 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            cgen_append_default_value(builder, field->data_type);
-#line 682 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            wrote = true;
+                            index++;
                         }
                     }
-#line 684 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    field = ((type_TypeField*)(field->next));
+#line 680 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "},");
                 }
             }
-#line 686 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (!(wrote)) {
-#line 686 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                cgen_append(builder, "0");
-            }
-#line 687 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, " }");
-#line 688 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 682 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, " .capacity = ");
+#line 683 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_int(builder, ((int32_t)(data_type->array_length)));
+#line 684 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, ", .index = 0 }");
+#line 685 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
+#line 687 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (data_type->kind == type_type_struct) {
+#line 687 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 688 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "{");
+#line 689 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            type_TypeField* field = ((type_TypeField*)(data_type->fields));
 #line 690 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            bool wrote = false;
+#line 691 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (field != NULL) {
+#line 691 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 692 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    if (field->data_type->kind != type_type_function && cgen_has_special_default(field->data_type)) {
+#line 693 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        {
+#line 694 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            if (wrote) {
+#line 694 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                cgen_append(builder, ",");
+                            }
+#line 695 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append(builder, " .");
+#line 696 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append(builder, field->name);
+#line 697 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append(builder, " = ");
+#line 698 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append_default_value(builder, field->data_type);
+#line 699 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            wrote = true;
+                        }
+                    }
+#line 701 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    field = ((type_TypeField*)(field->next));
+                }
+            }
+#line 703 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (!(wrote)) {
+#line 703 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                cgen_append(builder, "0");
+            }
+#line 704 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, " }");
+#line 705 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return;
+        }
+    }
+#line 707 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "{0}");
 }
 
-#line 693 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 710 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_has_literal_field(ast_Ast* node, char* name) {
-#line 694 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 711 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* field = node->b;
-#line 695 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 712 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 695 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 712 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 696 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 713 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_string_equal(field->a->value, name)) {
-#line 696 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 713 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return true;
             }
-#line 697 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 714 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = field->next;
         }
     }
-#line 699 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 716 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return false;
 }
 
-#line 702 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 719 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_literal_compound(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node) {
-#line 707 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 724 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, '(');
-#line 708 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 725 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_type(builder, node->data_type);
-#line 709 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 726 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "){");
-#line 710 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 727 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* field = node->b;
-#line 711 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 728 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (field == NULL) {
-#line 711 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 728 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append_char(builder, '0');
     }
-#line 712 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 729 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 712 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 729 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 713 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 730 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field != node->b) {
-#line 713 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 730 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, ", ");
             }
-#line 714 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 731 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '.');
-#line 715 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 732 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_name(generator, builder, field->a->value, field->a);
-#line 716 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 733 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, " = ");
-#line 717 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 734 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, field->b, true);
-#line 718 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 735 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = field->next;
         }
     }
-#line 720 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 737 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->data_type->kind == type_type_struct) {
-#line 720 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 737 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 721 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 738 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             type_TypeField* data_field = ((type_TypeField*)(node->data_type->fields));
-#line 723 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 740 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             bool comma = node->b != NULL;
-#line 724 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 741 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             while (data_field != NULL) {
-#line 724 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 741 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 725 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 742 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (data_field->data_type->kind != type_type_function && cgen_has_special_default(data_field->data_type) && !(cgen_has_literal_field(node, data_field->name))) {
-#line 727 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 744 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 728 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 745 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (comma) {
-#line 728 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 745 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, ", ");
                             }
-#line 729 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 746 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, '.');
-#line 730 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 747 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, data_field->name);
-#line 731 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 748 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, " = ");
-#line 732 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 749 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_default_value(builder, data_field->data_type);
-#line 733 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 750 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             comma = true;
                         }
                     }
-#line 735 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 752 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     data_field = ((type_TypeField*)(data_field->next));
                 }
             }
         }
     }
-#line 738 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 755 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, '}');
 }
 
-#line 741 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 758 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_constructor_flags(stringbuilder_StringBuilder* builder, ast_Ast* node) {
-#line 745 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 762 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (!(cgen_type_has_method(node->data_type, "construct"))) {
-#line 745 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 762 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 746 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 763 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeField* field = ((type_TypeField*)(node->data_type->fields));
-#line 747 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 764 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 747 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 764 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 748 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 765 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field->data_type->kind != type_type_function) {
-#line 748 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 765 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 749 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 766 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, ", ");
-#line 750 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 767 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (cgen_has_literal_field(node, field->name)) {
-#line 750 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 767 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "true");
                     } else {
-#line 751 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 768 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "false");
                     }
                 }
             }
-#line 753 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 770 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = ((type_TypeField*)(field->next));
         }
     }
 }
 
-#line 757 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 774 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_expression(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, bool outer) {
-#line 763 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 780 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node == NULL) {
-#line 763 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 780 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 764 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 781 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "0");
-#line 765 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 782 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 767 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 784 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_idn) {
-#line 767 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 784 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 768 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 785 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_name(generator, builder, node->value, node);
-#line 769 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 786 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 771 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 788 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_int || node->kind == ast_ast_num) {
-#line 771 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 788 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 772 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 789 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_number_literal(builder, node->value);
-#line 773 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 790 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 775 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 792 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_str) {
-#line 775 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 792 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 776 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 793 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_literal_string(builder, node->value, node->data_type != NULL && node->data_type->kind == type_type_char);
-#line 778 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 795 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 780 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 797 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_bool) {
-#line 780 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 797 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 781 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 798 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_string_equal(node->value, "true")) {
-#line 781 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 798 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, "true");
             } else {
-#line 782 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 799 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, "false");
             }
-#line 783 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return;
-        }
-    }
-#line 785 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (node->kind == ast_ast_null) {
-#line 785 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 786 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "NULL");
-#line 787 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return;
-        }
-    }
-#line 789 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (node->kind == ast_ast_sizeof) {
-#line 789 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 790 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "sizeof(");
-#line 791 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, node->a->data_type);
-#line 792 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_char(builder, ')');
-#line 793 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return;
-        }
-    }
-#line 795 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (node->kind == ast_ast_parenthesized) {
-#line 795 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 796 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (node->address_of) {
-#line 796 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 797 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "&(");
-#line 798 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->a, true);
-#line 799 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(builder, ')');
-                }
-            } else {
 #line 800 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 801 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(builder, '(');
+            return;
+        }
+    }
 #line 802 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->a, true);
+    if (node->kind == ast_ast_null) {
+#line 802 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
 #line 803 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "NULL");
+#line 804 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return;
+        }
+    }
+#line 806 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (node->kind == ast_ast_sizeof) {
+#line 806 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 807 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "sizeof(");
+#line 808 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, node->a->data_type);
+#line 809 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_char(builder, ')');
+#line 810 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return;
+        }
+    }
+#line 812 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (node->kind == ast_ast_parenthesized) {
+#line 812 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 813 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (node->address_of) {
+#line 813 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 814 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "&(");
+#line 815 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->a, true);
+#line 816 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, ')');
                 }
-            }
-#line 805 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return;
-        }
-    }
-#line 807 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (node->kind == ast_ast_member) {
-#line 807 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 808 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_expression(generator, builder, node->a, true);
-#line 809 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if ((node->a->data_type != NULL && node->a->data_type->kind == type_type_pointer) || (node->a->kind == ast_ast_idn && type_string_equal(node->a->value, "self"))) {
-#line 811 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 812 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "->");
-                }
             } else {
-#line 813 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                cgen_append_char(builder, '.');
-            }
-#line 814 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_name(generator, builder, node->b->value, node->b);
-#line 815 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return;
-        }
-    }
 #line 817 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (node->kind == ast_ast_index) {
-#line 817 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 818 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_expression(generator, builder, node->a, true);
-#line 819 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (node->a->data_type != NULL && node->a->data_type->kind == type_type_array) {
-#line 819 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
+#line 818 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_char(builder, '(');
+#line 819 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->a, true);
 #line 820 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ".elements");
+                    cgen_append_char(builder, ')');
                 }
             }
 #line 822 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_char(builder, '[');
-#line 823 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_expression(generator, builder, node->b, true);
-#line 824 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_char(builder, ']');
-#line 825 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 827 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (node->kind == ast_ast_call) {
-#line 827 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 824 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (node->kind == ast_ast_member) {
+#line 824 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 828 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (node->error_call) {
+#line 825 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_expression(generator, builder, node->a, true);
+#line 826 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if ((node->a->data_type != NULL && node->a->data_type->kind == type_type_pointer) || (node->a->kind == ast_ast_idn && type_string_equal(node->a->value, "self"))) {
 #line 828 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
 #line 829 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "Error__create((Error){ .file = ");
+                    cgen_append(builder, "->");
+                }
+            } else {
 #line 830 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_emit_c_string(builder, generator->source_file->file_path);
+                cgen_append_char(builder, '.');
+            }
 #line 831 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", .message = ");
+            cgen_append_name(generator, builder, node->b->value, node->b);
 #line 832 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->b, true);
-#line 833 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", .line = ");
+            return;
+        }
+    }
 #line 834 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_int(builder, node->line + 1);
+    if (node->kind == ast_ast_index) {
+#line 834 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
 #line 835 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", .column = ");
-#line 836 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_int(builder, node->column + 1);
-#line 837 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, " })");
-#line 838 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    return;
-                }
-            }
-#line 840 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (node->panic_call) {
-#line 840 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 841 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "CROW_panic(");
-#line 842 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->b, true);
-#line 843 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(builder, ')');
-#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    return;
-                }
-            }
-#line 846 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (type_string_equal(node->array_helper, "get")) {
-#line 846 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 847 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    ast_Ast* const receiver = node->a->a;
-#line 848 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_type(builder, receiver->data_type);
-#line 849 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "_get(");
-#line 850 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, receiver, true);
-#line 851 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", ");
-#line 852 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->b, true);
-#line 853 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", ");
-#line 854 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_emit_c_string(builder, generator->source_file->file_path);
-#line 855 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", ");
-#line 856 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_int(builder, node->line + 1);
-#line 857 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", ");
-#line 858 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_int(builder, node->column + 1);
-#line 859 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(builder, ')');
-#line 860 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    return;
-                }
-            }
-#line 862 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (type_string_equal(node->array_helper, "set")) {
-#line 862 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 863 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    ast_Ast* const receiver = node->a->a;
-#line 864 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_type(builder, receiver->data_type);
-#line 865 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "_set(&(");
-#line 866 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, receiver, true);
-#line 867 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "), ");
-#line 868 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->b, true);
-#line 869 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, ", ");
-#line 870 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->b->next, true);
-#line 871 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(builder, ')');
-#line 872 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    return;
-                }
-            }
-#line 874 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (node->a->kind == ast_ast_member && node->a->b != NULL && type_string_equal(node->a->b->value, "length") && node->a->a->data_type != NULL && node->a->a->data_type->kind == type_type_array) {
-#line 877 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 878 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_type(builder, node->a->a->data_type);
-#line 879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "_length(");
-#line 880 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, node->a->a, true);
-#line 881 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(builder, ')');
-#line 882 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    return;
-                }
-            }
-#line 884 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->a, true);
-#line 885 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_char(builder, '(');
-#line 886 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            ast_Ast* argument = node->b;
-#line 887 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            while (argument != NULL) {
-#line 887 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 836 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (node->a->data_type != NULL && node->a->data_type->kind == type_type_array) {
+#line 836 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
+#line 837 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ".elements");
+                }
+            }
+#line 839 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_char(builder, '[');
+#line 840 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_expression(generator, builder, node->b, true);
+#line 841 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_char(builder, ']');
+#line 842 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return;
+        }
+    }
+#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (node->kind == ast_ast_call) {
+#line 844 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 845 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (node->error_call) {
+#line 845 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 846 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "Error__create((Error){ .file = ");
+#line 847 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_emit_c_string(builder, generator->source_file->file_path);
+#line 848 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", .message = ");
+#line 849 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->b, true);
+#line 850 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", .line = ");
+#line 851 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_int(builder, node->line + 1);
+#line 852 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", .column = ");
+#line 853 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_int(builder, node->column + 1);
+#line 854 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, " })");
+#line 855 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    return;
+                }
+            }
+#line 857 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (node->panic_call) {
+#line 857 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 858 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "CROW_panic(");
+#line 859 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->b, true);
+#line 860 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_char(builder, ')');
+#line 861 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    return;
+                }
+            }
+#line 863 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (type_string_equal(node->array_helper, "get")) {
+#line 863 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 864 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    ast_Ast* const receiver = node->a->a;
+#line 865 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_type(builder, receiver->data_type);
+#line 866 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "_get(");
+#line 867 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, receiver, true);
+#line 868 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", ");
+#line 869 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->b, true);
+#line 870 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", ");
+#line 871 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_emit_c_string(builder, generator->source_file->file_path);
+#line 872 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", ");
+#line 873 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_int(builder, node->line + 1);
+#line 874 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", ");
+#line 875 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_int(builder, node->column + 1);
+#line 876 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_char(builder, ')');
+#line 877 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    return;
+                }
+            }
+#line 879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (type_string_equal(node->array_helper, "set")) {
+#line 879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 880 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    ast_Ast* const receiver = node->a->a;
+#line 881 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_type(builder, receiver->data_type);
+#line 882 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "_set(&(");
+#line 883 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, receiver, true);
+#line 884 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "), ");
+#line 885 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->b, true);
+#line 886 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, ", ");
+#line 887 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->b->next, true);
 #line 888 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_char(builder, ')');
+#line 889 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    return;
+                }
+            }
+#line 891 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (node->a->kind == ast_ast_member && node->a->b != NULL && type_string_equal(node->a->b->value, "length") && node->a->a->data_type != NULL && node->a->a->data_type->kind == type_type_array) {
+#line 894 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 895 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_type(builder, node->a->a->data_type);
+#line 896 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "_length(");
+#line 897 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, node->a->a, true);
+#line 898 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_char(builder, ')');
+#line 899 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    return;
+                }
+            }
+#line 901 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_expression(generator, builder, node->a, true);
+#line 902 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_char(builder, '(');
+#line 903 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            ast_Ast* argument = node->b;
+#line 904 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (argument != NULL) {
+#line 904 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 905 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (argument != node->b) {
-#line 888 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 905 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, ", ");
                     }
-#line 889 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 906 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (argument->address_of && argument->kind != ast_ast_parenthesized) {
-#line 889 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 906 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 890 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 907 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             argument->address_of = false;
-#line 891 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 908 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "&(");
-#line 892 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 909 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_expression(generator, builder, argument, true);
-#line 893 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 910 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, ")");
-#line 894 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 911 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             argument->address_of = true;
                         }
                     } else {
-#line 895 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 912 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_expression(generator, builder, argument, true);
                     }
-#line 896 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 913 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     argument = argument->next;
                 }
             }
-#line 898 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 915 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ')');
-#line 899 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 916 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 901 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 918 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_cast) {
-#line 901 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 918 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 902 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 919 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "((");
-#line 903 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 920 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, node->b->data_type);
-#line 904 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 921 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, ")(");
-#line 905 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 922 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->a, true);
-#line 906 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 923 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "))");
-#line 907 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 924 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 909 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_ternary) {
-#line 909 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 910 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 927 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             const bool wrap = !(outer);
-#line 911 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 928 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (wrap) {
-#line 911 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 928 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, '(');
             }
-#line 912 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 929 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->a, true);
-#line 913 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 930 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, " ? ");
-#line 914 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 931 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->b, true);
-#line 915 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 932 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, " : ");
-#line 916 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 933 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->c, true);
-#line 917 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 934 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (wrap) {
-#line 917 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 934 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, ')');
             }
-#line 918 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 920 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 937 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_unarynot || node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus || node->kind == ast_ast_unaryplus2 || node->kind == ast_ast_unaryminus2) {
-#line 922 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 939 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 923 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 940 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->kind == ast_ast_unarynot) {
-#line 923 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 940 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, '!');
             } else {
-#line 924 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 941 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (node->kind == ast_ast_unaryplus) {
-#line 924 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 941 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, '+');
                 } else {
-#line 925 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (node->kind == ast_ast_unaryminus) {
-#line 925 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, '-');
                     } else {
-#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 943 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (node->kind == ast_ast_unaryplus2) {
-#line 926 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 943 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "++");
                         } else {
-#line 927 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 944 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "--");
                         }
                     }
                 }
             }
-#line 928 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '(');
-#line 929 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 946 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->a, true);
-#line 930 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 947 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ')');
-#line 931 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 948 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 933 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 950 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_postinc || node->kind == ast_ast_postdec) {
-#line 933 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 950 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 934 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 951 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->a, true);
-#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 952 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->kind == ast_ast_postinc) {
-#line 935 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 952 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, "++");
             } else {
-#line 936 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 953 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, "--");
             }
-#line 937 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 954 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 939 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 956 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if ((node->kind >= ast_ast_binmul && node->kind <= ast_ast_logor) || (node->kind >= ast_ast_assig && node->kind <= ast_ast_assxor)) {
-#line 940 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 957 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 941 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 958 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             const bool wrap = !(outer);
-#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 959 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (wrap) {
-#line 942 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 959 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, '(');
             }
-#line 943 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 960 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->a, true);
-#line 944 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 961 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ' ');
-#line 945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 962 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->kind == ast_ast_binmul) {
-#line 945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 962 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, '*');
             } else {
-#line 946 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 963 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (node->kind == ast_ast_bindiv) {
-#line 946 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 963 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, '/');
                 } else {
-#line 947 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 964 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (node->kind == ast_ast_binmod) {
-#line 947 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 964 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, '%');
                     } else {
-#line 948 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 965 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (node->kind == ast_ast_binadd) {
-#line 948 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 965 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, '+');
                         } else {
-#line 949 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->kind == ast_ast_assadd) {
-#line 949 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, "+=");
                             } else {
-#line 950 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (node->kind == ast_ast_binsub) {
-#line 950 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_char(builder, '-');
                                 } else {
-#line 951 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (node->kind == ast_ast_asssub) {
-#line 951 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, "-=");
                                     } else {
-#line 952 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 969 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (node->kind == ast_ast_binlshft) {
-#line 952 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 969 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "<<");
                                         } else {
-#line 953 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 970 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             if (node->kind == ast_ast_asslshft) {
-#line 953 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 970 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "<<=");
                                             } else {
-#line 954 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 971 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 if (node->kind == ast_ast_binrshft) {
-#line 954 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 971 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     cgen_append(builder, ">>");
                                                 } else {
-#line 955 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 972 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     if (node->kind == ast_ast_assrshft) {
-#line 955 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 972 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append(builder, ">>=");
                                                     } else {
-#line 956 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         if (node->kind == ast_ast_binlt) {
-#line 956 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             cgen_append_char(builder, '<');
                                                         } else {
-#line 957 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 974 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             if (node->kind == ast_ast_binlte) {
-#line 957 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 974 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 cgen_append(builder, "<=");
                                                             } else {
-#line 958 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 975 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 if (node->kind == ast_ast_bingt) {
-#line 958 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 975 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                     cgen_append_char(builder, '>');
                                                                 } else {
-#line 959 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 976 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                     if (node->kind == ast_ast_bingte) {
-#line 959 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 976 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_append(builder, ">=");
                                                                     } else {
-#line 960 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         if (node->kind == ast_ast_bineq) {
-#line 960 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                             cgen_append(builder, "==");
                                                                         } else {
-#line 961 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 978 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                             if (node->kind == ast_ast_binneq) {
-#line 961 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 978 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                 cgen_append(builder, "!=");
                                                                             } else {
-#line 962 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 979 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                 if (node->kind == ast_ast_binand) {
-#line 962 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 979 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                     cgen_append_char(builder, '&');
                                                                                 } else {
-#line 963 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 980 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                     if (node->kind == ast_ast_assand) {
-#line 963 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 980 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                         cgen_append(builder, "&=");
                                                                                     } else {
-#line 964 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 981 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                         if (node->kind == ast_ast_binor) {
-#line 964 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 981 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                             cgen_append_char(builder, '|');
                                                                                         } else {
-#line 965 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 982 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                             if (node->kind == ast_ast_assor) {
-#line 965 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 982 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                 cgen_append(builder, "|=");
                                                                                             } else {
-#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 983 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                 if (node->kind == ast_ast_binxor) {
-#line 966 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 983 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                     cgen_append_char(builder, '^');
                                                                                                 } else {
-#line 967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 984 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                     if (node->kind == ast_ast_assxor) {
-#line 967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 984 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                         cgen_append(builder, "^=");
                                                                                                     } else {
-#line 968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 985 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                         if (node->kind == ast_ast_logand) {
-#line 968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 985 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                             cgen_append(builder, "&&");
                                                                                                         } else {
-#line 969 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 986 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                             if (node->kind == ast_ast_logor) {
-#line 969 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 986 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                 cgen_append(builder, "||");
                                                                                                             } else {
-#line 970 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 987 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                 if (node->kind == ast_ast_assig) {
-#line 970 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 987 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                     cgen_append_char(builder, '=');
                                                                                                                 } else {
-#line 971 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 988 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                     if (node->kind == ast_ast_assmul) {
-#line 971 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 988 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                         cgen_append(builder, "*=");
                                                                                                                     } else {
-#line 972 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 989 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                         if (node->kind == ast_ast_assdiv) {
-#line 972 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 989 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                             cgen_append(builder, "/=");
                                                                                                                         } else {
-#line 973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 990 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                             if (node->kind == ast_ast_assmod) {
-#line 973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 990 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                                 cgen_append(builder, "%=");
                                                                                                                             } else {
-#line 974 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 991 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                                                                 cgen_compile_error(generator, node, "unsupported binary operator");
                                                                                                                             }
                                                                                                                         }
@@ -14889,377 +16173,377 @@ void cgen_append_expression(cgen_Generator* generator, stringbuilder_StringBuild
                     }
                 }
             }
-#line 975 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 992 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ' ');
-#line 976 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 993 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_expression(generator, builder, node->b, true);
-#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 994 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (wrap) {
-#line 977 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 994 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, ')');
             }
-#line 978 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 995 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 980 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 997 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_struct_literal) {
-#line 980 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 997 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 981 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 998 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->data_type->kind == type_type_result) {
-#line 981 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 998 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 982 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 999 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_literal_compound(generator, builder, node);
                 }
             } else {
-#line 983 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1000 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 984 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1001 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(builder, node->data_type);
-#line 985 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1002 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "__create(");
-#line 986 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1003 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_literal_compound(generator, builder, node);
-#line 987 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1004 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_constructor_flags(builder, node);
-#line 988 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1005 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, ')');
                 }
             }
-#line 990 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1007 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 992 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_array) {
-#line 992 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 993 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, node->data_type);
-#line 994 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "__create((");
-#line 995 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, node->data_type);
-#line 996 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "){ .capacity = ");
-#line 997 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_int(builder, ((int32_t)(node->data_type->array_length)));
-#line 998 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, ", .index = ");
-#line 999 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            ast_Ast* item = node->a;
-#line 1000 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            int32_t count = 0;
-#line 1001 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            while (item != NULL) {
-#line 1001 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 1002 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    count++;
-#line 1003 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    item = item->next;
-                }
-            }
-#line 1005 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_int(builder, count);
-#line 1006 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, ", .elements = {");
-#line 1007 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            item = node->a;
-#line 1008 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            while (item != NULL) {
-#line 1008 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 1009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    if (item != node->a) {
-#line 1009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        cgen_append(builder, ", ");
-                    }
 #line 1010 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_expression(generator, builder, item, true);
+            cgen_append_type(builder, node->data_type);
 #line 1011 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "__create((");
+#line 1012 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, node->data_type);
+#line 1013 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "){ .capacity = ");
+#line 1014 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_int(builder, ((int32_t)(node->data_type->array_length)));
+#line 1015 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, ", .index = ");
+#line 1016 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            ast_Ast* item = node->a;
+#line 1017 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            int32_t count = 0;
+#line 1018 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (item != NULL) {
+#line 1018 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 1019 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    count++;
+#line 1020 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     item = item->next;
                 }
             }
-#line 1013 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            size_t padding = ((size_t)(count));
-#line 1014 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            while (padding < node->data_type->array_length) {
-#line 1014 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1022 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_int(builder, count);
+#line 1023 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, ", .elements = {");
+#line 1024 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            item = node->a;
+#line 1025 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (item != NULL) {
+#line 1025 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1015 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    if (padding > 0) {
-#line 1015 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1026 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    if (item != node->a) {
+#line 1026 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, ", ");
                     }
-#line 1016 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1027 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_expression(generator, builder, item, true);
+#line 1028 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    item = item->next;
+                }
+            }
+#line 1030 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            size_t padding = ((size_t)(count));
+#line 1031 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (padding < node->data_type->array_length) {
+#line 1031 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 1032 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    if (padding > 0) {
+#line 1032 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        cgen_append(builder, ", ");
+                    }
+#line 1033 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (cgen_has_special_default(node->data_type->element_type)) {
-#line 1016 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1033 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1017 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1034 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_default_value(builder, node->data_type->element_type);
                         }
                     } else {
-#line 1018 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, '0');
                     }
-#line 1019 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1036 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     padding++;
                 }
             }
-#line 1021 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1038 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "} })");
-#line 1022 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1039 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 1024 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1041 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_new) {
-#line 1024 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1041 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1025 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1042 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, node->a->data_type);
-#line 1026 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1043 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "__new(");
-#line 1027 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_literal_compound(generator, builder, node->a);
-#line 1028 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1045 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_constructor_flags(builder, node->a);
-#line 1029 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1046 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ')');
-#line 1030 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1047 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 1032 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1049 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_compile_error(generator, node, "unsupported expression in C generation");
 }
 
-#line 1035 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1052 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_constant_expression(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node) {
-#line 1040 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1057 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node == NULL) {
-#line 1040 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1057 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1041 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1058 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "0");
-#line 1042 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1059 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             return;
         }
     }
-#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_struct_literal) {
-#line 1044 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1045 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1062 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '{');
-#line 1046 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1063 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* field = node->b;
-#line 1047 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1064 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field == NULL) {
-#line 1047 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1064 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, '0');
             }
-#line 1048 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1065 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             while (field != NULL) {
-#line 1048 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1065 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1049 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1066 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (field != node->b) {
-#line 1049 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1066 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, ", ");
                     }
-#line 1050 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1067 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, '.');
-#line 1051 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1068 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_name(generator, builder, field->a->value, field->a);
-#line 1052 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1069 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, " = ");
-#line 1053 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1070 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_constant_expression(generator, builder, field->b);
-#line 1054 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1071 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     field = field->next;
                 }
             }
-#line 1056 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1073 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->data_type->kind == type_type_struct) {
-#line 1056 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1073 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1057 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1074 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     type_TypeField* data_field = ((type_TypeField*)(node->data_type->fields));
-#line 1059 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1076 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     bool comma = node->b != NULL;
-#line 1060 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1077 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     while (data_field != NULL) {
-#line 1060 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1077 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1061 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1078 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (data_field->data_type->kind != type_type_function && cgen_has_special_default(data_field->data_type) && !(cgen_has_literal_field(node, data_field->name))) {
-#line 1063 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1080 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 1064 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1081 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (comma) {
-#line 1064 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1081 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, ", ");
                                     }
-#line 1065 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1082 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_char(builder, '.');
-#line 1066 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1083 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, data_field->name);
-#line 1067 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1084 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, " = ");
-#line 1068 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1085 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_default_value(builder, data_field->data_type);
-#line 1069 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1086 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     comma = true;
                                 }
                             }
-#line 1071 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1088 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             data_field = ((type_TypeField*)(data_field->next));
                         }
                     }
                 }
             }
-#line 1074 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1091 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '}');
         }
     } else {
-#line 1075 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1092 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         if (node->kind == ast_ast_parenthesized) {
-#line 1075 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1092 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             {
-#line 1076 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1093 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, '(');
-#line 1077 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1094 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_constant_expression(generator, builder, node->a);
-#line 1078 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_char(builder, ')');
             }
         } else {
-#line 1079 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1096 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->kind == ast_ast_unarynot || node->kind == ast_ast_unaryplus || node->kind == ast_ast_unaryminus) {
-#line 1080 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1097 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1081 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1098 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (node->kind == ast_ast_unarynot) {
-#line 1081 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1098 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, '!');
                     } else {
-#line 1082 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (node->kind == ast_ast_unaryplus) {
-#line 1082 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, '+');
                         } else {
-#line 1083 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1100 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, '-');
                         }
                     }
-#line 1084 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1101 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, '(');
-#line 1085 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1102 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_constant_expression(generator, builder, node->a);
-#line 1086 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1103 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, ')');
                 }
             } else {
-#line 1087 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (node->kind >= ast_ast_binmul && node->kind <= ast_ast_logor) {
-#line 1087 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 1088 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1105 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, '(');
-#line 1089 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1106 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_constant_expression(generator, builder, node->a);
-#line 1090 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1107 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, ' ');
-#line 1091 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1108 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (node->kind == ast_ast_binmul) {
-#line 1091 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1108 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_char(builder, '*');
                         } else {
-#line 1092 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1109 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->kind == ast_ast_bindiv) {
-#line 1092 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1109 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append_char(builder, '/');
                             } else {
-#line 1093 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1110 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (node->kind == ast_ast_binmod) {
-#line 1093 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1110 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_char(builder, '%');
                                 } else {
-#line 1094 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1111 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (node->kind == ast_ast_binadd) {
-#line 1094 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1111 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append_char(builder, '+');
                                     } else {
-#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (node->kind == ast_ast_binsub) {
-#line 1095 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_char(builder, '-');
                                         } else {
-#line 1096 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1113 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             if (node->kind == ast_ast_binlshft) {
-#line 1096 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1113 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "<<");
                                             } else {
-#line 1097 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1114 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 if (node->kind == ast_ast_binrshft) {
-#line 1097 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1114 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     cgen_append(builder, ">>");
                                                 } else {
-#line 1098 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1115 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     if (node->kind == ast_ast_binlt) {
-#line 1098 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1115 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append_char(builder, '<');
                                                     } else {
-#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1116 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         if (node->kind == ast_ast_binlte) {
-#line 1099 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1116 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             cgen_append(builder, "<=");
                                                         } else {
-#line 1100 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1117 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             if (node->kind == ast_ast_bingt) {
-#line 1100 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1117 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 cgen_append_char(builder, '>');
                                                             } else {
-#line 1101 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1118 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 if (node->kind == ast_ast_bingte) {
-#line 1101 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1118 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                     cgen_append(builder, ">=");
                                                                 } else {
-#line 1102 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1119 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                     if (node->kind == ast_ast_bineq) {
-#line 1102 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1119 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_append(builder, "==");
                                                                     } else {
-#line 1103 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1120 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         if (node->kind == ast_ast_binneq) {
-#line 1103 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1120 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                             cgen_append(builder, "!=");
                                                                         } else {
-#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1121 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                             if (node->kind == ast_ast_binand) {
-#line 1104 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1121 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                 cgen_append_char(builder, '&');
                                                                             } else {
-#line 1105 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1122 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                 if (node->kind == ast_ast_binor) {
-#line 1105 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1122 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                     cgen_append_char(builder, '|');
                                                                                 } else {
-#line 1106 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1123 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                     if (node->kind == ast_ast_binxor) {
-#line 1106 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1123 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                         cgen_append_char(builder, '^');
                                                                                     } else {
-#line 1107 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1124 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                         if (node->kind == ast_ast_logand) {
-#line 1107 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1124 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                             cgen_append(builder, "&&");
                                                                                         } else {
-#line 1108 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1125 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                             cgen_append(builder, "||");
                                                                                         }
                                                                                     }
@@ -15278,15 +16562,15 @@ void cgen_append_constant_expression(cgen_Generator* generator, stringbuilder_St
                                 }
                             }
                         }
-#line 1109 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1126 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, ' ');
-#line 1110 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1127 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_constant_expression(generator, builder, node->b);
-#line 1111 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1128 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_char(builder, ')');
                     }
                 } else {
-#line 1112 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1129 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_expression(generator, builder, node, true);
                 }
             }
@@ -15294,121 +16578,121 @@ void cgen_append_constant_expression(cgen_Generator* generator, stringbuilder_St
     }
 }
 
-#line 1115 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1132 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_indent(stringbuilder_StringBuilder* builder, int32_t depth) {
-#line 1116 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1133 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     int32_t index = 0;
-#line 1117 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1134 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (index < depth) {
-#line 1117 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1134 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1118 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1135 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "    ");
-#line 1119 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1136 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             index++;
         }
     }
 }
 
-#line 1123 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1140 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_variable_declaration(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* declaration, bool global, stringbuilder_StringBuilder* runtime) {
-#line 1130 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1147 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* item = declaration->a;
-#line 1131 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1148 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (item != NULL) {
-#line 1131 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1148 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1132 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1149 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             type_TypeTag* const data_type = item->b->data_type;
-#line 1133 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1150 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             const bool is_const = declaration->kind == ast_ast_const_declaration;
-#line 1134 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             const bool deferred = global && item->c != NULL && !(cgen_is_c_constant(item->c));
-#line 1135 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (global) {
-#line 1135 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_line_directive(generator, builder, item);
             }
-#line 1136 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1153 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (is_const && !(deferred)) {
-#line 1136 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1153 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_const_type(builder, data_type);
             } else {
-#line 1137 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1154 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_type(builder, data_type);
             }
-#line 1138 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1155 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ' ');
-#line 1139 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1156 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (global) {
-#line 1139 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1156 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1140 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1157 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, generator->module_name);
-#line 1141 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1158 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, '_');
                 }
             }
-#line 1143 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1160 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_name(generator, builder, item->a->value, item->a);
-#line 1144 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1161 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (deferred) {
-#line 1144 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1161 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1145 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1162 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(runtime, "    ");
-#line 1146 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1163 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(runtime, generator->module_name);
-#line 1147 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1164 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(runtime, '_');
-#line 1148 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1165 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(runtime, item->a->value);
-#line 1149 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1166 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(runtime, " = ");
-#line 1150 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1167 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_expression(generator, runtime, item->c, true);
-#line 1151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1168 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(runtime, ";\n");
                 }
             } else {
-#line 1152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (item->c != NULL) {
-#line 1152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 1153 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, " = ");
-#line 1154 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (global) {
-#line 1154 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_constant_expression(generator, builder, item->c);
                         } else {
-#line 1155 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1172 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_expression(generator, builder, item->c, true);
                         }
                     }
                 } else {
-#line 1156 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1173 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (global && data_type->kind == type_type_array) {
-#line 1156 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1173 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1157 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1174 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, " = ");
-#line 1158 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1175 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_default_value(builder, data_type);
                         }
                     } else {
-#line 1159 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1176 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (!(global) && (data_type->kind == type_type_struct || data_type->kind == type_type_union || data_type->kind == type_type_array)) {
-#line 1160 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1177 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 1161 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1178 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, " = ");
-#line 1162 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1179 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (cgen_has_special_default(data_type)) {
-#line 1162 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1179 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_default_value(builder, data_type);
                                 } else {
-#line 1163 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1180 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, "{0}");
                                 }
                             }
@@ -15416,485 +16700,485 @@ void cgen_emit_variable_declaration(cgen_Generator* generator, stringbuilder_Str
                     }
                 }
             }
-#line 1165 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1182 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, ";\n");
-#line 1166 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             item = item->next;
         }
     }
 }
 
-#line 1170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1187 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_statement(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, int32_t depth) {
-#line 1176 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node == NULL) {
-#line 1176 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 1177 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1194 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_line_directive(generator, builder, node);
-#line 1178 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1195 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     int32_t index = 0;
-#line 1179 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1196 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_indent(builder, depth);
-#line 1180 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1197 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (node->kind == ast_ast_var_declaration || node->kind == ast_ast_let_declaration || node->kind == ast_ast_const_declaration) {
-#line 1181 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1198 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1182 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1199 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_variable_declaration(generator, builder, node, false, builder);
         }
     } else {
-#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1200 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         if (node->kind == ast_ast_expression_statement) {
-#line 1183 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1200 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             {
-#line 1184 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1201 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_expression(generator, builder, node->a, true);
-#line 1185 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, ";\n");
             }
         } else {
-#line 1186 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1203 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->kind == ast_ast_return_statement) {
-#line 1186 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1203 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1187 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1204 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (node->result_wrap) {
-#line 1187 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1204 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1188 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1205 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "return ");
-#line 1189 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1206 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_type(builder, node->data_type);
-#line 1190 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1207 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "__create((");
-#line 1191 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1208 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append_type(builder, node->data_type);
-#line 1192 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1209 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "){ .result = ");
-#line 1193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1210 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->result_is_error) {
-#line 1193 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1210 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 1194 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1211 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_char(builder, '(');
-#line 1195 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1212 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_type(builder, node->data_type->wrapped_type);
-#line 1196 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1213 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, "){0}");
                                 }
                             } else {
-#line 1197 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1214 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append_expression(generator, builder, node->a, true);
                             }
-#line 1198 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1215 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, ", .is_error = ");
-#line 1199 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1216 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->result_is_error) {
-#line 1199 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1216 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, "true");
                             } else {
-#line 1200 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1217 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, "false");
                             }
-#line 1201 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1218 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, ", .error = ");
-#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->result_is_error) {
-#line 1202 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append_expression(generator, builder, node->a, true);
                             } else {
-#line 1203 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1220 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_append(builder, "(Error){0}");
                             }
-#line 1204 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1221 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, " });\n");
                         }
                     } else {
-#line 1205 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1222 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1206 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1223 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "return");
-#line 1207 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1224 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->a != NULL) {
-#line 1207 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1224 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 1208 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1225 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_char(builder, ' ');
-#line 1209 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1226 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_expression(generator, builder, node->a, true);
                                 }
                             }
-#line 1211 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1228 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, ";\n");
                         }
                     }
                 }
             } else {
-#line 1213 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1230 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (node->kind == ast_ast_break_statement) {
-#line 1213 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1230 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "break;\n");
                 } else {
-#line 1214 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1231 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (node->kind == ast_ast_continue_statement) {
-#line 1214 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1231 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "continue;\n");
                     } else {
-#line 1215 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1232 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (node->kind == ast_ast_empty_statement) {
-#line 1215 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1232 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, ";\n");
                         } else {
-#line 1216 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1233 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (node->kind == ast_ast_block_statement) {
-#line 1216 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1233 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 1217 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1234 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, "{\n");
-#line 1218 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     ast_Ast* child = node->a;
-#line 1219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1236 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     while (child != NULL) {
-#line 1219 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1236 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 1220 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1237 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_emit_statement(generator, builder, child, depth + 1);
-#line 1221 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1238 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             child = child->next;
                                         }
                                     }
-#line 1223 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1240 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     index = 0;
-#line 1224 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     while (index < depth) {
-#line 1224 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 1225 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1242 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "    ");
-#line 1226 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1243 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             index++;
                                         }
                                     }
-#line 1228 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1245 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, "}\n");
                                 }
                             } else {
-#line 1229 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1246 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (node->kind == ast_ast_if_statement) {
-#line 1229 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1246 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     {
-#line 1230 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1247 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, "if (");
-#line 1231 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1248 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append_expression(generator, builder, node->a, true);
-#line 1232 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1249 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, ") {\n");
-#line 1233 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_emit_statement(generator, builder, node->b, depth + 1);
-#line 1234 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1251 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         index = 0;
-#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         while (index < depth) {
-#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             {
-#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "    ");
-#line 1235 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 index++;
                                             }
                                         }
-#line 1236 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1253 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (node->c == NULL) {
-#line 1236 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1253 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "}\n");
                                         } else {
-#line 1237 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1254 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             {
-#line 1238 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1255 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "} else {\n");
-#line 1239 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_emit_statement(generator, builder, node->c, depth + 1);
-#line 1240 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1257 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 index = 0;
-#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1258 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 while (index < depth) {
-#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1258 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     {
-#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1258 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append(builder, "    ");
-#line 1241 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1258 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         index++;
                                                     }
                                                 }
-#line 1242 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1259 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "}\n");
                                             }
                                         }
                                     }
                                 } else {
-#line 1244 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1261 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (node->kind == ast_ast_while_statement) {
-#line 1244 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1261 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 1245 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1262 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "while (");
-#line 1246 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1263 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_expression(generator, builder, node->a, true);
-#line 1247 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1264 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, ") {\n");
-#line 1248 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1265 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_emit_statement(generator, builder, node->b, depth + 1);
-#line 1249 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1266 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             index = 0;
-#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             while (index < depth) {
-#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 {
-#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     cgen_append(builder, "    ");
-#line 1250 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     index++;
                                                 }
                                             }
-#line 1251 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1268 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "}\n");
                                         }
                                     } else {
-#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1269 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (node->kind == ast_ast_do_while_statement) {
-#line 1252 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1269 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             {
-#line 1253 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1270 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "do {\n");
-#line 1254 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1271 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_emit_statement(generator, builder, node->a, depth + 1);
-#line 1255 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1272 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 index = 0;
-#line 1256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 while (index < depth) {
-#line 1256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     {
-#line 1256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append(builder, "    ");
-#line 1256 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1273 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         index++;
                                                     }
                                                 }
-#line 1257 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1274 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "} while (");
-#line 1258 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1275 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append_expression(generator, builder, node->b, true);
-#line 1259 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1276 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, ");\n");
                                             }
                                         } else {
-#line 1260 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1277 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             if (node->kind == ast_ast_for_statement) {
-#line 1260 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1277 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 {
-#line 1261 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    const bool has_variable_init = node->a != NULL && (node->a->kind == ast_ast_var_declaration || node->a->kind == ast_ast_let_declaration || node->a->kind == ast_ast_const_declaration);
-#line 1265 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    if (has_variable_init) {
-#line 1265 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                        {
-#line 1266 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                            cgen_append(builder, "{\n");
-#line 1267 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                            cgen_emit_statement(generator, builder, node->a, depth + 1);
-#line 1268 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                            cgen_append_indent(builder, depth);
-                                                        }
-                                                    }
-#line 1270 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_append(builder, "for (");
-#line 1271 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    if (node->a != NULL && !(has_variable_init)) {
-#line 1271 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                        {
-#line 1272 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                            cgen_append_expression(generator, builder, node->a, true);
-                                                        }
-                                                    }
-#line 1274 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_append(builder, "; ");
-#line 1275 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    if (node->b != NULL) {
-#line 1275 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                        cgen_append_expression(generator, builder, node->b, true);
-                                                    }
-#line 1276 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_append(builder, "; ");
-#line 1277 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    if (node->c != NULL) {
-#line 1277 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                        cgen_append_expression(generator, builder, node->c, true);
-                                                    }
 #line 1278 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_append(builder, ") {\n");
-#line 1279 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_emit_statement(generator, builder, node->d, depth + 1);
-#line 1280 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_append_indent(builder, depth);
-#line 1281 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                    cgen_append(builder, "}\n");
+                                                    const bool has_variable_init = node->a != NULL && (node->a->kind == ast_ast_var_declaration || node->a->kind == ast_ast_let_declaration || node->a->kind == ast_ast_const_declaration);
 #line 1282 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     if (has_variable_init) {
 #line 1282 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         {
 #line 1283 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                            cgen_append_indent(builder, depth);
+                                                            cgen_append(builder, "{\n");
 #line 1284 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                            cgen_emit_statement(generator, builder, node->a, depth + 1);
+#line 1285 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                            cgen_append_indent(builder, depth);
+                                                        }
+                                                    }
+#line 1287 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_append(builder, "for (");
+#line 1288 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    if (node->a != NULL && !(has_variable_init)) {
+#line 1288 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                        {
+#line 1289 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                            cgen_append_expression(generator, builder, node->a, true);
+                                                        }
+                                                    }
+#line 1291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_append(builder, "; ");
+#line 1292 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    if (node->b != NULL) {
+#line 1292 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                        cgen_append_expression(generator, builder, node->b, true);
+                                                    }
+#line 1293 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_append(builder, "; ");
+#line 1294 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    if (node->c != NULL) {
+#line 1294 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                        cgen_append_expression(generator, builder, node->c, true);
+                                                    }
+#line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_append(builder, ") {\n");
+#line 1296 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_emit_statement(generator, builder, node->d, depth + 1);
+#line 1297 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_append_indent(builder, depth);
+#line 1298 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    cgen_append(builder, "}\n");
+#line 1299 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                    if (has_variable_init) {
+#line 1299 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                        {
+#line 1300 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                            cgen_append_indent(builder, depth);
+#line 1301 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             cgen_append(builder, "}\n");
                                                         }
                                                     }
                                                 }
                                             } else {
-#line 1286 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1303 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 if (node->kind == ast_ast_switch_statement) {
-#line 1286 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1303 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     {
-#line 1287 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1304 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append(builder, "switch (");
-#line 1288 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1305 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append_expression(generator, builder, node->a, true);
-#line 1289 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1306 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append(builder, ") {\n");
-#line 1290 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1307 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         ast_Ast* switch_case = node->b;
-#line 1291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         while (switch_case != NULL) {
-#line 1291 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                             {
-#line 1292 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1309 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 ast_Ast* label = switch_case->a;
-#line 1293 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1310 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 while (label != NULL) {
-#line 1293 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1310 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                     {
-#line 1294 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1311 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         index = 0;
-#line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         while (index < depth + 1) {
-#line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                             {
-#line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                 cgen_append(builder, "    ");
-#line 1295 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                                 index++;
                                                                             }
                                                                         }
-#line 1296 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1313 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_append(builder, "case ");
-#line 1297 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1314 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_append_expression(generator, builder, label, true);
-#line 1298 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1315 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_append(builder, ":\n");
-#line 1299 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1316 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         label = label->next;
                                                                     }
                                                                 }
-#line 1301 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1318 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 cgen_append_indent(builder, depth + 1);
-#line 1302 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1319 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 cgen_append(builder, "{\n");
-#line 1303 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1320 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 ast_Ast* child = switch_case->b;
-#line 1304 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1321 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 ast_Ast* last_child = NULL;
-#line 1305 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 while (child != NULL) {
-#line 1305 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                     {
-#line 1306 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1323 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_emit_statement(generator, builder, child, depth + 2);
-#line 1307 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1324 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         last_child = child;
-#line 1308 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1325 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         child = child->next;
                                                                     }
                                                                 }
-#line 1310 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                if (last_child == NULL || (last_child->kind != ast_ast_break_statement && last_child->kind != ast_ast_continue_statement && last_child->kind != ast_ast_return_statement)) {
-#line 1312 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                    {
-#line 1313 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        cgen_append_indent(builder, depth + 2);
-#line 1314 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        cgen_append(builder, "break;\n");
-                                                                    }
-                                                                }
-#line 1316 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                cgen_append_indent(builder, depth + 1);
-#line 1317 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                cgen_append(builder, "}\n");
-#line 1318 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                switch_case = switch_case->next;
-                                                            }
-                                                        }
-#line 1320 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                        if (node->c != NULL) {
-#line 1320 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                            {
-#line 1321 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                index = 0;
-#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                while (index < depth + 1) {
-#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                    {
-#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        cgen_append(builder, "    ");
-#line 1322 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        index++;
-                                                                    }
-                                                                }
-#line 1323 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                cgen_append(builder, "default:\n");
-#line 1324 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                cgen_append_indent(builder, depth + 1);
-#line 1325 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                cgen_append(builder, "{\n");
-#line 1326 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                ast_Ast* default_statement = node->c;
 #line 1327 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                ast_Ast* default_last = NULL;
-#line 1328 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                while (default_statement != NULL) {
-#line 1328 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                    {
+                                                                if (last_child == NULL || (last_child->kind != ast_ast_break_statement && last_child->kind != ast_ast_continue_statement && last_child->kind != ast_ast_return_statement)) {
 #line 1329 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        cgen_emit_statement(generator, builder, default_statement, depth + 2);
+                                                                    {
 #line 1330 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        default_last = default_statement;
+                                                                        cgen_append_indent(builder, depth + 2);
 #line 1331 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        default_statement = default_statement->next;
+                                                                        cgen_append(builder, "break;\n");
                                                                     }
                                                                 }
 #line 1333 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                if (default_last == NULL || (default_last->kind != ast_ast_break_statement && default_last->kind != ast_ast_continue_statement && default_last->kind != ast_ast_return_statement)) {
+                                                                cgen_append_indent(builder, depth + 1);
+#line 1334 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                cgen_append(builder, "}\n");
 #line 1335 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                    {
-#line 1336 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                                                        cgen_append_indent(builder, depth + 2);
+                                                                switch_case = switch_case->next;
+                                                            }
+                                                        }
 #line 1337 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                        if (node->c != NULL) {
+#line 1337 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                            {
+#line 1338 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                index = 0;
+#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                while (index < depth + 1) {
+#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                    {
+#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                        cgen_append(builder, "    ");
+#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                        index++;
+                                                                    }
+                                                                }
+#line 1340 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                cgen_append(builder, "default:\n");
+#line 1341 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                cgen_append_indent(builder, depth + 1);
+#line 1342 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                cgen_append(builder, "{\n");
+#line 1343 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                ast_Ast* default_statement = node->c;
+#line 1344 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                ast_Ast* default_last = NULL;
+#line 1345 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                while (default_statement != NULL) {
+#line 1345 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                    {
+#line 1346 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                        cgen_emit_statement(generator, builder, default_statement, depth + 2);
+#line 1347 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                        default_last = default_statement;
+#line 1348 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                        default_statement = default_statement->next;
+                                                                    }
+                                                                }
+#line 1350 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                if (default_last == NULL || (default_last->kind != ast_ast_break_statement && default_last->kind != ast_ast_continue_statement && default_last->kind != ast_ast_return_statement)) {
+#line 1352 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                    {
+#line 1353 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                                                        cgen_append_indent(builder, depth + 2);
+#line 1354 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                         cgen_append(builder, "break;\n");
                                                                     }
                                                                 }
-#line 1339 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1356 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 cgen_append_indent(builder, depth + 1);
-#line 1340 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1357 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                                 cgen_append(builder, "}\n");
                                                             }
                                                         }
-#line 1342 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1359 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append_indent(builder, depth);
-#line 1343 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1360 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                         cgen_append(builder, "}\n");
                                                     }
                                                 } else {
-#line 1344 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1361 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                     cgen_compile_error(generator, node, "unsupported statement in C generation");
                                                 }
                                             }
@@ -15910,367 +17194,367 @@ void cgen_emit_statement(cgen_Generator* generator, stringbuilder_StringBuilder*
     }
 }
 
-#line 1347 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1364 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_function_name(cgen_Generator* generator, ast_Ast* node, char* owner) {
-#line 1352 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1369 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder* const builder = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1353 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1370 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (owner != NULL) {
-#line 1353 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1370 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1354 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1371 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, owner);
-#line 1355 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1372 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '_');
         }
     } else {
-#line 1356 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1373 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1357 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1374 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, generator->module_name);
-#line 1358 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1375 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, '_');
         }
     }
-#line 1360 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1377 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, node->a->value);
-#line 1361 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1378 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     char* const name = stringbuilder_StringBuilder_to_string(builder);
-#line 1362 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1379 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(builder);
-#line 1363 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1380 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return name;
 }
 
-#line 1366 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_function_signature(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, char* owner) {
-#line 1372 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1389 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_type(builder, node->c->data_type);
-#line 1373 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1390 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, ' ');
-#line 1374 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1391 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     char* const name = cgen_function_name(generator, node, owner);
-#line 1375 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1392 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_name(generator, builder, name, node->a);
-#line 1376 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1393 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, '(');
-#line 1377 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1394 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (owner != NULL) {
-#line 1377 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1394 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1378 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1395 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, owner);
-#line 1379 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1396 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "* self");
-#line 1380 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1397 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (node->b != NULL) {
-#line 1380 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1397 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, ", ");
             }
         }
     }
-#line 1382 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1399 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* parameter = node->b;
-#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1400 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (parameter == NULL && owner == NULL) {
-#line 1383 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1400 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "void");
     }
-#line 1384 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1401 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (parameter != NULL) {
-#line 1384 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1401 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1385 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1402 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (parameter != node->b) {
-#line 1385 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1402 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(builder, ", ");
             }
-#line 1386 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1403 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, parameter->b->data_type);
-#line 1387 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1404 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(builder, ' ');
-#line 1388 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1405 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_name(generator, builder, parameter->a->value, parameter->a);
-#line 1389 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1406 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             parameter = parameter->next;
         }
     }
-#line 1391 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1408 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(builder, ')');
 }
 
-#line 1394 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1411 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_function(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* node, char* owner) {
-#line 1400 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1417 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_guard_start(builder, node->generic_function_guard, "_IMPLEMENTATION");
-#line 1401 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1418 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_line_directive(generator, builder, node);
-#line 1402 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1419 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_emit_function_signature(generator, builder, node, owner);
-#line 1403 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1420 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, " {\n");
-#line 1404 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1421 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* statement = node->d;
-#line 1405 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1422 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (statement != NULL) {
-#line 1405 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1422 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1406 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1423 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_statement(generator, builder, statement, 1);
-#line 1407 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1424 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             statement = statement->next;
         }
     }
-#line 1409 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1426 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (owner != NULL && type_string_equal(node->a->value, "free")) {
-#line 1409 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1426 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1410 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "    if (self != NULL && self->dynamic) free(self);\n");
+#line 1427 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
         }
     }
-#line 1412 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1429 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "}\n\n");
-#line 1413 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1430 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_guard_end(builder, node->generic_function_guard);
 }
 
-#line 1416 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_type_definition(cgen_Generator* generator, stringbuilder_StringBuilder* builder, ast_Ast* declaration) {
-#line 1421 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1438 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     const bool is_union = declaration->kind == ast_ast_union_declaration;
-#line 1422 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1439 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeTag* const data_type = declaration->data_type;
-#line 1423 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1440 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_line_directive(generator, builder, declaration);
-#line 1424 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1441 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (is_union) {
-#line 1424 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1441 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "struct ");
     } else {
-#line 1425 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1442 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "struct ");
     }
-#line 1426 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1443 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_type(builder, data_type);
-#line 1427 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1444 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, " {\n");
-#line 1428 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (is_union) {
-#line 1428 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "    union {\n");
     }
-#line 1429 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1446 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     ast_Ast* member_node = declaration->b;
-#line 1430 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1447 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (member_node != NULL) {
-#line 1430 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1447 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1431 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1448 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* member = member_node;
-#line 1432 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1449 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (member->kind == ast_ast_public_modifier) {
-#line 1432 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1449 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 member = member->a;
             }
-#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1450 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (member->kind != ast_ast_fn_declaration) {
-#line 1433 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1450 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1434 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1451 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (is_union) {
-#line 1434 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1451 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "        ");
                     } else {
-#line 1435 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "    ");
                     }
-#line 1436 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1453 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (member->c_type_override != NULL) {
-#line 1436 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1453 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, member->c_type_override);
                     } else {
-#line 1437 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1454 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append_type(builder, member->b->data_type);
                     }
-#line 1438 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1455 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(builder, ' ');
-#line 1439 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1456 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_name(generator, builder, member->a->value, member->a);
-#line 1440 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, ";\n");
                 }
             }
-#line 1442 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1459 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             member_node = member_node->next;
         }
     }
-#line 1444 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1461 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (is_union && declaration->b == NULL) {
-#line 1444 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1461 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1445 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1462 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "        char _unused;\n");
         }
     }
-#line 1447 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1464 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (is_union) {
-#line 1447 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1464 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "    };\n");
     }
-#line 1448 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1465 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->has_dynamic) {
-#line 1448 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1465 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "    bool dynamic;\n");
     }
-#line 1449 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1466 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "};\n\n");
 }
 
-#line 1452 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1469 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 cgen_GeneratedType* cgen_find_generated_type(cgen_Generator* generator, type_TypeTag* data_type) {
-#line 1456 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1473 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedType* item = generator->types;
-#line 1457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1474 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (item != NULL) {
-#line 1457 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1474 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1458 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1475 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_same_type(item->data_type, data_type)) {
-#line 1458 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1475 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return item;
             }
-#line 1459 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1476 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             item = item->next;
         }
     }
-#line 1461 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1478 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return NULL;
 }
 
-#line 1464 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_append_generated_guard(stringbuilder_StringBuilder* builder, char* prefix, type_TypeTag* data_type, char* suffix) {
-#line 1470 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "#ifndef ");
-#line 1471 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, prefix);
-#line 1472 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, data_type->c_name);
-#line 1473 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, suffix);
-#line 1474 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "\n#define ");
-#line 1475 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, prefix);
-#line 1476 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, data_type->c_name);
-#line 1477 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, suffix);
-#line 1478 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "\n");
-}
-
 #line 1481 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_append_guard_start(stringbuilder_StringBuilder* builder, char* guard, char* suffix) {
-#line 1486 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (guard == NULL) {
-#line 1486 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        return;
-    }
+void cgen_append_generated_guard(stringbuilder_StringBuilder* builder, char* prefix, type_TypeTag* data_type, char* suffix) {
 #line 1487 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "#ifndef ");
 #line 1488 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, guard);
+    cgen_append(builder, prefix);
 #line 1489 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, suffix);
+    cgen_append(builder, data_type->c_name);
 #line 1490 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "\n#define ");
-#line 1491 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, guard);
-#line 1492 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, suffix);
+#line 1491 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "\n#define ");
+#line 1492 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, prefix);
 #line 1493 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, data_type->c_name);
+#line 1494 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, suffix);
+#line 1495 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "\n");
 }
 
-#line 1496 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1498 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+void cgen_append_guard_start(stringbuilder_StringBuilder* builder, char* guard, char* suffix) {
+#line 1503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (guard == NULL) {
+#line 1503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        return;
+    }
+#line 1504 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "#ifndef ");
+#line 1505 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, guard);
+#line 1506 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, suffix);
+#line 1507 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "\n#define ");
+#line 1508 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, guard);
+#line 1509 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, suffix);
+#line 1510 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "\n");
+}
+
+#line 1513 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_guard_end(stringbuilder_StringBuilder* builder, char* guard) {
-#line 1500 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (guard != NULL) {
-#line 1500 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "#endif\n\n");
     }
 }
 
-#line 1503 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1520 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_ordered_definition(cgen_Generator* generator, stringbuilder_StringBuilder* builder, cgen_GeneratedType* item) {
-#line 1508 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1525 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (item == NULL || item->emitted || item->active) {
-#line 1508 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1525 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 1509 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1526 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     item->active = true;
-#line 1510 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1527 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeTag* const data_type = item->data_type;
-#line 1511 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1528 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind == type_type_array) {
-#line 1511 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1528 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1512 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1529 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_ordered_definition(generator, builder, cgen_find_generated_type(generator, data_type->element_type));
         }
     } else {
-#line 1515 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1532 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         if (item->declaration != NULL) {
-#line 1515 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1532 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             {
-#line 1516 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1533 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 ast_Ast* member_node = item->declaration->b;
-#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1534 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 while (member_node != NULL) {
-#line 1517 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1534 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 1518 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1535 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         ast_Ast* member = member_node;
-#line 1519 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1536 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (member->kind == ast_ast_public_modifier) {
-#line 1519 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1536 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             member = member->a;
                         }
-#line 1520 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1537 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         if (member->kind != ast_ast_fn_declaration && member->b->data_type->kind != type_type_pointer) {
-#line 1521 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1538 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 1522 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1539 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 cgen_emit_ordered_definition(generator, builder, cgen_find_generated_type(generator, member->b->data_type));
                             }
                         }
-#line 1528 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         member_node = member_node->next;
                     }
                 }
             }
         } else {
-#line 1530 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1547 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (data_type->kind == type_type_struct || data_type->kind == type_type_union || data_type->kind == type_type_result) {
-#line 1531 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1548 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1532 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1549 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 1533 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     while (field != NULL) {
-#line 1533 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1534 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1551 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (field->data_type->kind != type_type_function && field->data_type->kind != type_type_pointer) {
-#line 1535 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1552 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 1536 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1553 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_emit_ordered_definition(generator, builder, cgen_find_generated_type(generator, field->data_type));
                                 }
                             }
-#line 1542 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1559 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             field = ((type_TypeField*)(field->next));
                         }
                     }
@@ -16278,1164 +17562,1251 @@ void cgen_emit_ordered_definition(cgen_Generator* generator, stringbuilder_Strin
             }
         }
     }
-#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1562 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (item->declaration == NULL) {
-#line 1545 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1562 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1546 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1563 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_generated_guard(builder, "CROW_GENERATED_TYPE_", data_type, "");
         }
     }
-#line 1548 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (data_type->kind == type_type_array) {
-#line 1548 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1549 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1566 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_array_definition(builder, data_type);
         }
     } else {
-#line 1550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1567 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         if (item->declaration != NULL) {
-#line 1550 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1567 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             {
-#line 1551 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1568 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_guard_start(builder, item->declaration->generic_type_guard, "_DEFINITION");
-#line 1554 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1571 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_emit_type_definition(generator, builder, item->declaration);
-#line 1555 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1572 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append_guard_end(builder, item->declaration->generic_type_guard);
             }
         } else {
-#line 1556 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1573 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (data_type->kind == type_type_struct || data_type->kind == type_type_union || data_type->kind == type_type_result) {
-#line 1557 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1574 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1558 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1575 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "struct ");
-#line 1559 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1576 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(builder, data_type);
-#line 1560 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1577 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, " {\n");
-#line 1561 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1578 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 1562 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1579 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (data_type->kind == type_type_union) {
-#line 1562 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1579 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "    union {\n");
                     }
-#line 1563 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1580 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     while (field != NULL) {
-#line 1563 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1580 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1564 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1581 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             if (field->data_type->kind != type_type_function) {
-#line 1564 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1581 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 {
-#line 1565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1582 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (data_type->kind == type_type_union) {
-#line 1565 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1582 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, "        ");
                                     } else {
-#line 1566 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1583 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(builder, "    ");
                                     }
-#line 1567 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1584 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     if (type_string_equal(data_type->name, "Error") && type_string_equal(field->name, "file")) {
-#line 1568 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1585 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         {
-#line 1569 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1586 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append(builder, "const char*");
                                         }
                                     } else {
-#line 1570 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1587 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         if (type_string_equal(data_type->name, "Error") && (type_string_equal(field->name, "line") || type_string_equal(field->name, "column"))) {
-#line 1572 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1589 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             {
-#line 1573 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1590 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                                 cgen_append(builder, "int");
                                             }
                                         } else {
-#line 1574 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1591 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                             cgen_append_type(builder, field->data_type);
                                         }
                                     }
-#line 1575 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1592 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append_char(builder, ' ');
-#line 1576 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1593 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, field->name);
-#line 1577 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1594 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     cgen_append(builder, ";\n");
                                 }
                             }
-#line 1579 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1596 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             field = ((type_TypeField*)(field->next));
                         }
                     }
-#line 1581 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1598 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (data_type->kind == type_type_union && data_type->fields == NULL) {
-#line 1581 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1598 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         {
-#line 1582 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1599 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             cgen_append(builder, "        char _unused;\n");
                         }
                     }
-#line 1584 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1601 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (data_type->kind == type_type_union) {
-#line 1584 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1601 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "    };\n");
                     }
-#line 1585 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1602 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (data_type->has_dynamic) {
-#line 1585 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1602 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         cgen_append(builder, "    bool dynamic;\n");
                     }
-#line 1586 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1603 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "};\n\n");
                 }
             }
         }
     }
-#line 1588 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1605 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (item->declaration == NULL) {
-#line 1588 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1605 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_append(builder, "#endif\n\n");
     }
-#line 1589 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1606 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     item->active = false;
-#line 1590 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1607 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     item->emitted = true;
 }
 
-#line 1593 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_type_has_method(type_TypeTag* data_type, char* method_name) {
-#line 1594 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1611 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 1595 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1612 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 1595 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1612 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1596 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1613 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field->data_type->kind == type_type_function && type_string_equal(field->name, method_name)) {
-#line 1597 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1614 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return true;
             }
-#line 1598 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1615 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = ((type_TypeField*)(field->next));
         }
     }
-#line 1600 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1617 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return false;
 }
 
-#line 1603 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1620 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_helper_parameters(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
-#line 1607 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1624 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (!(cgen_type_has_method(data_type, "construct"))) {
-#line 1607 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1624 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return;
     }
-#line 1608 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1625 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 1609 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1626 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 1609 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1626 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1627 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field->data_type->kind != type_type_function) {
-#line 1610 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1627 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1611 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1628 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, ", bool provided_");
-#line 1612 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1629 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, field->name);
                 }
             }
-#line 1614 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1631 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = ((type_TypeField*)(field->next));
         }
     }
 }
 
-#line 1618 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1635 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_apply_provided_fields(stringbuilder_StringBuilder* builder, type_TypeTag* data_type, char* target) {
-#line 1623 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1640 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     type_TypeField* field = ((type_TypeField*)(data_type->fields));
-#line 1624 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1641 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (field != NULL) {
-#line 1624 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1641 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1625 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1642 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (field->data_type->kind != type_type_function) {
-#line 1625 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1642 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1626 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1643 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "    if (provided_");
-#line 1627 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1644 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, field->name);
-#line 1628 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1645 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, ") ");
-#line 1629 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1646 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, target);
-#line 1630 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1647 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, field->name);
-#line 1631 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1648 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, " = i.");
-#line 1632 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1649 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, field->name);
-#line 1633 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1650 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, ";\n");
                 }
             }
-#line 1635 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1652 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             field = ((type_TypeField*)(field->next));
         }
     }
 }
 
-#line 1639 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_emit_struct_helpers(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
-#line 1643 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_generated_guard(builder, "CROW_GENERATED_HELPERS_", data_type, "");
-#line 1644 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    const bool has_construct = cgen_type_has_method(data_type, "construct");
-#line 1645 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    const bool has_dynamic = data_type->has_dynamic;
-#line 1646 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 1647 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_char(builder, ' ');
-#line 1648 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 1649 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "__create(");
-#line 1650 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_type(builder, data_type);
-#line 1651 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, " i");
-#line 1652 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_emit_helper_parameters(builder, data_type);
-#line 1653 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, ") {\n");
-#line 1654 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (has_construct) {
-#line 1654 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 1655 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
 #line 1656 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+void cgen_emit_struct_helpers(stringbuilder_StringBuilder* builder, type_TypeTag* data_type) {
+#line 1660 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_generated_guard(builder, "CROW_GENERATED_HELPERS_", data_type, "");
+#line 1661 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    const bool has_construct = cgen_type_has_method(data_type, "construct");
+#line 1662 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    const bool has_dynamic = data_type->has_dynamic;
+#line 1663 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 1664 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_char(builder, ' ');
+#line 1665 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 1666 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, "__create(");
+#line 1667 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_type(builder, data_type);
+#line 1668 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, " i");
+#line 1669 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_emit_helper_parameters(builder, data_type);
+#line 1670 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(builder, ") {\n");
+#line 1671 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (has_construct) {
+#line 1671 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 1672 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type);
+#line 1673 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, " instance = {0};\n    ");
-#line 1657 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1674 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, data_type->c_name);
-#line 1658 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1675 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "_construct(&instance);\n");
-#line 1659 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1676 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_apply_provided_fields(builder, data_type, "instance.");
         }
     } else {
-#line 1660 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 1661 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "    ");
-#line 1662 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
-#line 1663 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, " instance = i;\n");
-        }
-    }
-#line 1665 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (has_dynamic) {
-#line 1665 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        cgen_append(builder, "    instance.dynamic = false;\n");
-    }
-#line 1666 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(builder, "    return instance;\n}\n\n");
-#line 1668 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (has_dynamic) {
-#line 1668 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 1669 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
-#line 1670 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "* ");
-#line 1671 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
-#line 1672 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "__new(");
-#line 1673 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
-#line 1674 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, " i");
-#line 1675 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_emit_helper_parameters(builder, data_type);
-#line 1676 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, ") {\n    ");
 #line 1677 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
+        {
 #line 1678 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "* instance = (");
+            cgen_append(builder, "    ");
 #line 1679 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, data_type);
 #line 1680 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "*)malloc(sizeof(");
-#line 1681 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
+            cgen_append(builder, " instance = i;\n");
+        }
+    }
 #line 1682 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "));\n");
+    if (has_dynamic) {
+#line 1682 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        cgen_append(builder, "    instance.dynamic = false;\n");
+    }
 #line 1683 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "    if (instance == NULL) {\n");
-#line 1684 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "        fprintf(stderr, \"%s:%d::OOM\\n\", __FILE__, __LINE__);\n");
+    cgen_append(builder, "    return instance;\n}\n\n");
 #line 1685 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "        exit(EXIT_FAILURE);\n    }\n");
+    if (has_dynamic) {
+#line 1685 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
 #line 1686 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (has_construct) {
-#line 1686 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
+            cgen_append_type(builder, data_type);
 #line 1687 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "    *instance = (");
+            cgen_append(builder, "* ");
 #line 1688 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_type(builder, data_type);
+            cgen_append_type(builder, data_type);
 #line 1689 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "){0};\n    ");
+            cgen_append(builder, "__new(");
 #line 1690 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, data_type->c_name);
+            cgen_append_type(builder, data_type);
 #line 1691 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "_construct(instance);\n");
+            cgen_append(builder, " i");
 #line 1692 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_emit_helper_parameters(builder, data_type);
+#line 1693 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, ") {\n    ");
+#line 1694 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type);
+#line 1695 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "* instance = (");
+#line 1696 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type);
+#line 1697 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "*)crow_gpa_alloc(&crowc_gpa, sizeof(");
+#line 1698 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type);
+#line 1699 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "));\n");
+#line 1700 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "    if (instance == NULL) {\n");
+#line 1701 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "        fprintf(stderr, \"%s:%d::OOM\\n\", __FILE__, __LINE__);\n");
+#line 1702 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "        exit(EXIT_FAILURE);\n    }\n");
+#line 1703 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (has_construct) {
+#line 1703 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 1704 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "    *instance = (");
+#line 1705 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_type(builder, data_type);
+#line 1706 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "){0};\n    ");
+#line 1707 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, data_type->c_name);
+#line 1708 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "_construct(instance);\n");
+#line 1709 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_emit_apply_provided_fields(builder, data_type, "instance->");
                 }
             } else {
-#line 1693 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1710 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1694 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1711 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "    *instance = i;\n");
                 }
             }
-#line 1696 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1713 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "    instance->dynamic = true;\n    return instance;\n}\n\n");
-#line 1697 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1714 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (!(cgen_type_has_method(data_type, "free"))) {
-#line 1697 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1714 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1698 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1715 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "void ");
-#line 1699 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1716 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, data_type->c_name);
-#line 1700 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1717 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "_free(");
-#line 1701 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1718 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(builder, data_type);
-#line 1702 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1719 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "* self) {\n");
-#line 1703 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(builder, "    if (self != NULL && self->dynamic) free(self);\n");
-#line 1704 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1720 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
+#line 1721 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(builder, "}\n\n");
                 }
             }
         }
     }
-#line 1707 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1724 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "#endif\n\n");
 }
 
-#line 1710 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-void cgen_emit_array_operation_helpers(stringbuilder_StringBuilder* builder, cgen_GeneratedArray* array) {
-#line 1714 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    type_TypeTag* const data_type = array->data_type;
-#line 1715 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_generated_guard(builder, "CROW_ARRAY_HELPERS_", data_type, "");
-#line 1716 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (array->get_result_type != NULL) {
-#line 1716 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 1717 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            type_TypeTag* const result_type = array->get_result_type;
-#line 1718 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, result_type);
-#line 1719 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, " ");
-#line 1720 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
-#line 1721 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "_get(");
-#line 1722 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type);
-#line 1723 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, " i, size_t index, const char* file, int line, int column) {\n");
-#line 1724 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "    if (index >= i.capacity) return ");
-#line 1725 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, result_type);
-#line 1726 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "__create((");
 #line 1727 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, result_type);
-#line 1728 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "){ .result = (");
-#line 1729 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, data_type->element_type);
-#line 1730 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "){0}, .is_error = true, .error = Error__create((Error){ .file = file, .message = \"array index is out of range\", .line = line, .column = column }) });\n");
+void cgen_emit_array_operation_helpers(stringbuilder_StringBuilder* builder, cgen_GeneratedArray* array) {
 #line 1731 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "    return ");
+    type_TypeTag* const data_type = array->data_type;
 #line 1732 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, result_type);
+    cgen_append_generated_guard(builder, "CROW_ARRAY_HELPERS_", data_type, "");
 #line 1733 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "__create((");
+    if (array->get_result_type != NULL) {
+#line 1733 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
 #line 1734 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append_type(builder, result_type);
+            type_TypeTag* const result_type = array->get_result_type;
 #line 1735 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(builder, "){ .result = i.elements[index], .is_error = false, .error = (Error){0} });\n");
+            cgen_append_type(builder, result_type);
 #line 1736 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, " ");
+#line 1737 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type);
+#line 1738 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "_get(");
+#line 1739 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type);
+#line 1740 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, " i, size_t index, const char* file, int line, int column) {\n");
+#line 1741 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "    if (index >= i.capacity) return ");
+#line 1742 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, result_type);
+#line 1743 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "__create((");
+#line 1744 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, result_type);
+#line 1745 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "){ .result = (");
+#line 1746 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, data_type->element_type);
+#line 1747 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "){0}, .is_error = true, .error = Error__create((Error){ .file = file, .message = \"array index is out of range\", .line = line, .column = column }) });\n");
+#line 1748 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "    return ");
+#line 1749 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, result_type);
+#line 1750 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "__create((");
+#line 1751 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_type(builder, result_type);
+#line 1752 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(builder, "){ .result = i.elements[index], .is_error = false, .error = (Error){0} });\n");
+#line 1753 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "}\n\n");
         }
     }
-#line 1738 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1755 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (array->has_set) {
-#line 1738 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1755 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1739 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1756 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "bool ");
-#line 1740 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1757 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, data_type);
-#line 1741 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1758 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "_set(");
-#line 1742 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1759 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, data_type);
-#line 1743 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1760 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "* self, size_t index, ");
-#line 1744 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1761 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(builder, data_type->element_type);
-#line 1745 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1762 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, " value) {\n");
-#line 1746 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1763 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "    if (index >= self->capacity) return false;\n");
-#line 1747 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1764 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(builder, "    self->elements[index] = value;\n    return true;\n}\n\n");
         }
     }
-#line 1749 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1766 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "#endif\n\n");
 }
 
-#line 1752 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1769 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_emit_panic_runtime(stringbuilder_StringBuilder* builder) {
-#line 1753 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1770 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "#ifndef CROW_PANIC_IMPLEMENTATION\n#define CROW_PANIC_IMPLEMENTATION\n");
-#line 1754 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1771 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "static void CROW_panic(Error err) {\n");
-#line 1755 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1772 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "    fprintf(stderr, \"%s:%d:%d: %s\\n\", err.file != NULL ? err.file : \"<unknown>\", err.line, err.column, err.message != NULL ? err.message : \"<no message>\");\n");
-#line 1756 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1773 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "    exit(EXIT_FAILURE);\n}\n#endif\n\n");
 }
 
-#line 1759 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1776 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_append_guarded_body(stringbuilder_StringBuilder* builder, char* module_name, char* body) {
-#line 1764 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1781 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "#ifndef MODULE_");
-#line 1765 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1782 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, module_name);
-#line 1766 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1783 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "\n#define MODULE_");
-#line 1767 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1784 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, module_name);
-#line 1768 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1785 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "\n\n");
-#line 1769 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1786 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, body);
-#line 1770 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1787 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(builder, "\n#endif\n");
 }
 
-#line 1773 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1790 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_generate_program_internal(transformer_Transformer* state, ast_Ast* program, bool is_main, char* dependency_initializers) {
-#line 1779 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1796 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (state == NULL || program == NULL || state->source_file == NULL || state->module_name == NULL) {
-#line 1780 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1797 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return NULL;
     }
-#line 1781 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_Generator* const generator = cgen_Generator__new((cgen_Generator){.source_file = state->source_file, .module_name = state->module_name});
-#line 1785 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_collect_include_metadata(state, program);
-#line 1786 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_collect_program_arrays(generator, program);
-#line 1787 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_collect_expression_metadata(generator, program);
-#line 1788 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_collect_generated_types(generator, program);
-#line 1789 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const output = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1790 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const body = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1791 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const functions = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1792 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const typedefs = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1793 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const prototypes = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1794 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const definitions = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1795 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const variables = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 1796 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const runtime = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1798 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n");
-#line 1799 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "#include <stdio.h>\n#include <stdlib.h>\n");
-#line 1800 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    ast_Ast* declaration = program->a;
-#line 1801 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    while (declaration != NULL) {
-#line 1801 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
+    cgen_Generator* const generator = cgen_Generator__new((cgen_Generator){.source_file = state->source_file, .module_name = state->module_name});
 #line 1802 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            ast_Ast* actual = declaration;
+    cgen_collect_include_metadata(state, program);
 #line 1803 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (actual->kind == ast_ast_public_modifier) {
-#line 1803 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                actual = actual->a;
-            }
+    cgen_collect_program_arrays(generator, program);
 #line 1804 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (actual->kind == ast_ast_include_declaration) {
-#line 1804 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
+    cgen_collect_expression_metadata(generator, program);
 #line 1805 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    char* const path = actual->a->value;
+    cgen_collect_generated_types(generator, program);
 #line 1806 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    const size_t length = c_string_length(path);
+    stringbuilder_StringBuilder* const output = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1807 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(body, "#include ");
+    stringbuilder_StringBuilder* const body = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1808 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    if (length > 2 && path[0] == '"' && path[1] == '<') {
-#line 1808 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        {
+    stringbuilder_StringBuilder* const functions = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1809 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            size_t i = 1;
+    stringbuilder_StringBuilder* const typedefs = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1810 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            while (i + 1 < length) {
-#line 1810 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                {
+    stringbuilder_StringBuilder* const prototypes = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1811 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                    cgen_append_char(body, path[i]);
+    stringbuilder_StringBuilder* const definitions = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1812 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                    i++;
-                                }
-                            }
-                        }
-                    } else {
-#line 1814 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        cgen_emit_literal_string(body, path, false);
-                    }
+    stringbuilder_StringBuilder* const variables = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 1813 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    stringbuilder_StringBuilder* const runtime = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
 #line 1815 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append_char(body, '\n');
+    cgen_append(body, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n");
+#line 1816 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "#include <stdio.h>\n#include <stdlib.h>\n");
+#line 1817 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (state->gpa_runtime_required) {
+#line 1817 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 1818 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(body, state->gpa_runtime_header);
+#line 1819 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append_char(body, '\n');
+#line 1820 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (is_main) {
+#line 1820 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 1821 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append_gpa_source(body, state->gpa_runtime_source);
+#line 1822 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(body, "\nGeneralPurposeAllocator crowc_gpa;\n");
+                }
+            } else {
+#line 1823 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 1824 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(body, "extern GeneralPurposeAllocator crowc_gpa;\n");
                 }
             }
-#line 1817 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        }
+    }
+#line 1827 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    ast_Ast* declaration = program->a;
+#line 1828 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    while (declaration != NULL) {
+#line 1828 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 1829 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            ast_Ast* actual = declaration;
+#line 1830 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (actual->kind == ast_ast_public_modifier) {
+#line 1830 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                actual = actual->a;
+            }
+#line 1831 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (actual->kind == ast_ast_include_declaration) {
+#line 1831 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 1832 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    char* const path = actual->a->value;
+#line 1833 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    if (!((state->gpa_runtime_required && type_string_equal(cgen_decode_string_literal(path), "gpa.h")))) {
+#line 1834 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        {
+#line 1835 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            const size_t length = c_string_length(path);
+#line 1836 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append(body, "#include ");
+#line 1837 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            if (length > 2 && path[0] == '"' && path[1] == '<') {
+#line 1837 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                {
+#line 1838 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                    size_t i = 1;
+#line 1839 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                    while (i + 1 < length) {
+#line 1839 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                        {
+#line 1840 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                            cgen_append_char(body, path[i]);
+#line 1841 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                            i++;
+                                        }
+                                    }
+                                }
+                            } else {
+#line 1843 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                cgen_emit_literal_string(body, path, false);
+                            }
+#line 1844 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append_char(body, '\n');
+                        }
+                    }
+                }
+            }
+#line 1847 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
-#line 1819 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(body, '\n');
-#line 1821 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1851 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     declaration = program->a;
-#line 1822 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1852 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (declaration != NULL) {
-#line 1822 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1852 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1823 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1853 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* actual = declaration;
-#line 1824 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1854 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_public_modifier) {
-#line 1824 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1854 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 actual = actual->a;
             }
-#line 1825 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1855 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 1826 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1856 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1827 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1857 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_guard_start(typedefs, actual->generic_type_guard, "_TYPEDEF");
-#line 1828 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1858 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(typedefs, "typedef struct ");
-#line 1829 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1859 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(typedefs, actual->data_type);
-#line 1830 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1860 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(typedefs, ' ');
-#line 1831 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1861 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(typedefs, actual->data_type);
-#line 1832 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1862 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(typedefs, ";\n");
-#line 1833 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1863 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_guard_end(typedefs, actual->generic_type_guard);
                 }
             }
-#line 1835 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1865 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
-#line 1837 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1867 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(typedefs, '\n');
-#line 1838 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1868 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedArray* array = generator->arrays;
-#line 1839 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1869 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (array != NULL) {
-#line 1839 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1869 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1840 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1870 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(typedefs, "typedef struct ");
-#line 1841 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1871 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(typedefs, array->data_type);
-#line 1842 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1872 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_char(typedefs, ' ');
-#line 1843 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1873 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append_type(typedefs, array->data_type);
-#line 1844 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1874 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(typedefs, ";\n");
-#line 1845 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1875 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             array = array->next;
         }
     }
-#line 1847 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1877 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(typedefs, '\n');
-#line 1848 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1878 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedType* type_alias = generator->types;
-#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (type_alias != NULL) {
-#line 1849 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1850 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1880 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_alias->declaration == NULL && (type_alias->data_type->kind == type_type_struct || type_alias->data_type->kind == type_type_union || type_alias->data_type->kind == type_type_result)) {
-#line 1853 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1883 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1854 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1884 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(typedefs, "typedef struct ");
-#line 1855 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1885 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(typedefs, type_alias->data_type);
-#line 1856 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1886 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_char(typedefs, ' ');
-#line 1857 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1887 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_type(typedefs, type_alias->data_type);
-#line 1858 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1888 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(typedefs, ";\n");
                 }
             }
-#line 1860 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1890 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             type_alias = type_alias->next;
         }
     }
-#line 1862 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1892 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(typedefs, '\n');
-#line 1864 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1894 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     declaration = program->a;
-#line 1865 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1895 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (declaration != NULL) {
-#line 1865 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1895 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1866 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1896 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             ast_Ast* actual = declaration;
-#line 1867 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1897 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_public_modifier) {
-#line 1867 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1897 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 actual = actual->a;
             }
-#line 1868 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1898 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (actual->kind == ast_ast_fn_declaration) {
-#line 1868 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1898 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1869 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1899 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_guard_start(prototypes, actual->generic_function_guard, "_PROTOTYPE");
-#line 1872 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1902 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_line_directive(generator, prototypes, actual);
-#line 1873 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1903 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_emit_function_signature(generator, prototypes, actual, NULL);
-#line 1874 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1904 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(prototypes, ";\n");
-#line 1875 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1905 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append_guard_end(prototypes, actual->generic_function_guard);
                 }
             } else {
-#line 1876 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1906 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 1877 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1907 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     {
-#line 1878 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1908 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         ast_Ast* member_node = actual->b;
-#line 1879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1909 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         while (member_node != NULL) {
-#line 1879 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1909 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                             {
-#line 1880 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1910 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 ast_Ast* member = member_node;
-#line 1881 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1911 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (member->kind == ast_ast_public_modifier) {
-#line 1881 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1911 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     member = member->a;
                                 }
-#line 1882 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1912 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 if (member->kind == ast_ast_fn_declaration) {
-#line 1882 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1912 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                     {
-#line 1883 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1913 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append_guard_start(prototypes, member->generic_function_guard, "_PROTOTYPE");
-#line 1886 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1916 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_line_directive(generator, prototypes, member);
-#line 1887 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1917 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_emit_function_signature(generator, prototypes, member, actual->data_type->c_name);
-#line 1890 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1920 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append(prototypes, ";\n");
-#line 1891 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1921 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                         cgen_append_guard_end(prototypes, member->generic_function_guard);
                                     }
                                 }
-#line 1893 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1923 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                                 member_node = member_node->next;
                             }
                         }
                     }
                 }
             }
-#line 1896 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1926 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
-#line 1898 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1928 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_char(prototypes, '\n');
-#line 1900 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1930 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedType* generated_type = generator->types;
-#line 1901 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1931 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (generated_type != NULL) {
-#line 1901 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1931 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1902 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1932 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_ordered_definition(generator, definitions, generated_type);
-#line 1903 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1933 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             generated_type = generated_type->next;
         }
     }
-#line 1905 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1935 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     generated_type = generator->types;
-#line 1906 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1936 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (generated_type != NULL) {
-#line 1906 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1936 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1907 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1937 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (generated_type->data_type->kind == type_type_struct || generated_type->data_type->kind == type_type_union || generated_type->data_type->kind == type_type_result) {
-#line 1909 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1939 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1910 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1940 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_emit_struct_helpers(definitions, generated_type->data_type);
                 }
             }
-#line 1912 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1942 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             generated_type = generated_type->next;
         }
     }
-#line 1914 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1944 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedArray* array_helper = generator->arrays;
-#line 1915 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (array_helper != NULL) {
-#line 1915 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1916 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1946 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_emit_array_operation_helpers(definitions, array_helper);
-#line 1917 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1947 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             array_helper = array_helper->next;
         }
     }
-#line 1919 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1949 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (generator->panic_used) {
-#line 1919 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1949 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         cgen_emit_panic_runtime(definitions);
     }
-#line 1921 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    declaration = program->a;
-#line 1922 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    while (declaration != NULL) {
-#line 1922 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 1923 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            ast_Ast* actual = declaration;
-#line 1924 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (actual->kind == ast_ast_public_modifier) {
-#line 1924 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                actual = actual->a;
-            }
-#line 1925 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (actual->kind == ast_ast_var_declaration || actual->kind == ast_ast_let_declaration || actual->kind == ast_ast_const_declaration) {
-#line 1927 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 1928 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_emit_variable_declaration(generator, variables, actual, true, runtime);
-                }
-            }
-#line 1930 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            declaration = declaration->next;
-        }
-    }
-#line 1932 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append_char(variables, '\n');
-#line 1934 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    declaration = program->a;
-#line 1935 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    while (declaration != NULL) {
-#line 1935 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 1936 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            ast_Ast* actual = declaration;
-#line 1937 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (actual->kind == ast_ast_public_modifier) {
-#line 1937 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                actual = actual->a;
-            }
-#line 1938 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (actual->kind == ast_ast_fn_declaration) {
-#line 1938 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                {
-#line 1939 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_emit_function(generator, functions, actual, NULL);
-                }
-            } else {
-#line 1940 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
-#line 1941 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    {
-#line 1942 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        ast_Ast* member_node = actual->b;
-#line 1943 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        while (member_node != NULL) {
-#line 1943 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            {
-#line 1944 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                ast_Ast* member = member_node;
-#line 1945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                if (member->kind == ast_ast_public_modifier) {
-#line 1945 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                    member = member->a;
-                                }
-#line 1946 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                if (member->kind == ast_ast_fn_declaration) {
-#line 1946 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                    {
-#line 1947 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                        cgen_emit_function(generator, functions, member, actual->data_type->c_name);
-                                    }
-                                }
-#line 1949 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                                member_node = member_node->next;
-                            }
-                        }
-                    }
-                } else {
 #line 1951 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    if (actual->kind == ast_ast_expression_statement || actual->kind == ast_ast_block_statement || actual->kind == ast_ast_if_statement || actual->kind == ast_ast_switch_statement || actual->kind == ast_ast_for_statement || actual->kind == ast_ast_while_statement || actual->kind == ast_ast_do_while_statement) {
+    declaration = program->a;
+#line 1952 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    while (declaration != NULL) {
+#line 1952 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 1953 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            ast_Ast* actual = declaration;
+#line 1954 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (actual->kind == ast_ast_public_modifier) {
+#line 1954 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                actual = actual->a;
+            }
+#line 1955 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (actual->kind == ast_ast_var_declaration || actual->kind == ast_ast_let_declaration || actual->kind == ast_ast_const_declaration) {
 #line 1957 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                        {
+                {
 #line 1958 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                            cgen_emit_statement(generator, runtime, actual, 1);
-                        }
-                    }
+                    cgen_emit_variable_declaration(generator, variables, actual, true, runtime);
                 }
             }
 #line 1960 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             declaration = declaration->next;
         }
     }
-#line 1963 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, stringbuilder_StringBuilder_to_string(typedefs));
+#line 1962 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append_char(variables, '\n');
 #line 1964 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, stringbuilder_StringBuilder_to_string(prototypes));
+    declaration = program->a;
 #line 1965 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, stringbuilder_StringBuilder_to_string(definitions));
-#line 1966 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, stringbuilder_StringBuilder_to_string(variables));
-#line 1967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "void ");
-#line 1968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, state->module_name);
-#line 1969 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "_initializer(void);\n\n");
-#line 1970 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, stringbuilder_StringBuilder_to_string(functions));
-#line 1971 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "void ");
-#line 1972 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, state->module_name);
-#line 1973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "_initializer(void) {\n");
-#line 1974 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "    static bool initialized = false;\n");
-#line 1975 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "    if (initialized) return;\n");
-#line 1976 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "    initialized = true;\n");
-#line 1977 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, stringbuilder_StringBuilder_to_string(runtime));
-#line 1978 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(body, "}\n");
-#line 1979 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (is_main) {
-#line 1979 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    while (declaration != NULL) {
+#line 1965 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 1980 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            ast_Ast* main_function = NULL;
-#line 1981 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            declaration = program->a;
-#line 1982 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            while (declaration != NULL) {
-#line 1982 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1966 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            ast_Ast* actual = declaration;
+#line 1967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (actual->kind == ast_ast_public_modifier) {
+#line 1967 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                actual = actual->a;
+            }
+#line 1968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (actual->kind == ast_ast_fn_declaration) {
+#line 1968 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1983 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 1969 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_emit_function(generator, functions, actual, NULL);
+                }
+            } else {
+#line 1970 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                if (actual->kind == ast_ast_struct_declaration || actual->kind == ast_ast_union_declaration) {
+#line 1971 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    {
+#line 1972 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        ast_Ast* member_node = actual->b;
+#line 1973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        while (member_node != NULL) {
+#line 1973 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            {
+#line 1974 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                ast_Ast* member = member_node;
+#line 1975 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                if (member->kind == ast_ast_public_modifier) {
+#line 1975 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                    member = member->a;
+                                }
+#line 1976 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                if (member->kind == ast_ast_fn_declaration) {
+#line 1976 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                    {
+#line 1977 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                        cgen_emit_function(generator, functions, member, actual->data_type->c_name);
+                                    }
+                                }
+#line 1979 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                                member_node = member_node->next;
+                            }
+                        }
+                    }
+                } else {
+#line 1981 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    if (actual->kind == ast_ast_expression_statement || actual->kind == ast_ast_block_statement || actual->kind == ast_ast_if_statement || actual->kind == ast_ast_switch_statement || actual->kind == ast_ast_for_statement || actual->kind == ast_ast_while_statement || actual->kind == ast_ast_do_while_statement) {
+#line 1987 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        {
+#line 1988 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_emit_statement(generator, runtime, actual, 1);
+                        }
+                    }
+                }
+            }
+#line 1990 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            declaration = declaration->next;
+        }
+    }
+#line 1993 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, stringbuilder_StringBuilder_to_string(typedefs));
+#line 1994 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, stringbuilder_StringBuilder_to_string(prototypes));
+#line 1995 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, stringbuilder_StringBuilder_to_string(definitions));
+#line 1996 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, stringbuilder_StringBuilder_to_string(variables));
+#line 1997 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "void ");
+#line 1998 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, state->module_name);
+#line 1999 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "_initializer(void);\n\n");
+#line 2000 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, stringbuilder_StringBuilder_to_string(functions));
+#line 2001 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "void ");
+#line 2002 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, state->module_name);
+#line 2003 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "_initializer(void) {\n");
+#line 2004 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "    static bool initialized = false;\n");
+#line 2005 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "    if (initialized) return;\n");
+#line 2006 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "    initialized = true;\n");
+#line 2007 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, stringbuilder_StringBuilder_to_string(runtime));
+#line 2008 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(body, "}\n");
+#line 2009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (is_main) {
+#line 2009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 2010 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            ast_Ast* main_function = NULL;
+#line 2011 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            declaration = program->a;
+#line 2012 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            while (declaration != NULL) {
+#line 2012 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 2013 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     ast_Ast* actual = declaration;
-#line 1984 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2014 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (actual->kind == ast_ast_public_modifier) {
-#line 1984 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2014 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         actual = actual->a;
                     }
-#line 1985 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2015 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     if (actual->kind == ast_ast_fn_declaration && type_string_equal(actual->a->value, "main")) {
-#line 1986 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2016 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                         main_function = actual;
                     }
-#line 1987 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2017 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     declaration = declaration->next;
                 }
             }
-#line 1989 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2019 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (main_function == NULL) {
-#line 1989 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2019 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1990 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2020 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_compile_error(generator, program, "missing required function 'main'");
                 }
             }
-#line 1992 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2022 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (main_function->b == NULL) {
-#line 1992 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2022 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1993 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2023 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(body, "\nint main(void) {\n");
                 }
             } else {
-#line 1994 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2024 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 1995 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2025 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                     cgen_append(body, "\nint main(int argc, char **argv) {\n");
                 }
             }
-#line 1997 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(body, dependency_initializers);
-#line 1998 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(body, "    ");
-#line 1999 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(body, state->module_name);
-#line 2000 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            cgen_append(body, "_initializer();\n    ");
-#line 2001 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (main_function->c->data_type->kind != type_type_void) {
-#line 2001 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2027 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (state->gpa_runtime_required) {
+#line 2027 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 2002 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(body, "return ");
+#line 2028 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(body, "    crow_gpa_init(&crowc_gpa);\n");
                 }
             }
-#line 2004 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2030 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(body, dependency_initializers);
+#line 2031 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(body, "    ");
+#line 2032 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(body, state->module_name);
-#line 2005 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2033 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(body, "_initializer();\n    ");
+#line 2034 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (main_function->c->data_type->kind != type_type_void) {
+#line 2034 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 2035 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    if (state->gpa_runtime_required) {
+#line 2035 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        {
+#line 2036 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append(body, "int crowc_main_result = ");
+                        }
+                    } else {
+#line 2037 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        {
+#line 2038 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                            cgen_append(body, "return ");
+                        }
+                    }
+                }
+            }
+#line 2041 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            cgen_append(body, state->module_name);
+#line 2042 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(body, "_main(");
-#line 2006 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2043 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (main_function->b != NULL) {
-#line 2006 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2043 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 cgen_append(body, "argc, argv");
             }
-#line 2007 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2044 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(body, ");\n");
-#line 2008 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            if (main_function->c->data_type->kind == type_type_void) {
-#line 2008 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2045 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (state->gpa_runtime_required) {
+#line 2045 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 {
-#line 2009 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-                    cgen_append(body, "    return 0;\n");
+#line 2046 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(body, "    crow_gpa_deinit(&crowc_gpa);\n");
                 }
             }
-#line 2011 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2048 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (main_function->c->data_type->kind == type_type_void) {
+#line 2048 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 2049 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    cgen_append(body, "    return 0;\n");
+                }
+            } else {
+#line 2050 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                if (state->gpa_runtime_required) {
+#line 2050 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    {
+#line 2051 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                        cgen_append(body, "    return crowc_main_result;\n");
+                    }
+                }
+            }
+#line 2053 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             cgen_append(body, "}\n");
         }
     }
-#line 2013 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2055 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append_guarded_body(output, state->module_name, stringbuilder_StringBuilder_to_string(body));
-#line 2014 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2056 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     char* const result = stringbuilder_StringBuilder_to_string(output);
-#line 2015 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2057 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(output);
-#line 2016 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2058 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(body);
-#line 2017 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2059 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(functions);
-#line 2018 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2060 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(typedefs);
-#line 2019 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2061 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(prototypes);
-#line 2020 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2062 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(definitions);
-#line 2021 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2063 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(variables);
-#line 2022 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2064 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(runtime);
-#line 2023 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2065 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return result;
 }
 
-#line 2026 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2068 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 char* cgen_generate_program(transformer_Transformer* state, ast_Ast* program, bool is_main) {
-#line 2031 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2073 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return cgen_generate_program_internal(state, program, is_main, NULL);
 }
 
-#line 2034 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2076 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 bool cgen_path_was_generated(cgen_GeneratedPath* head, char* path) {
-#line 2035 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2077 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_GeneratedPath* item = head;
-#line 2036 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2078 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (item != NULL) {
-#line 2036 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2078 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 2037 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2079 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             if (type_string_equal(item->path, path)) {
-#line 2037 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2079 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
                 return true;
             }
-#line 2038 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2080 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             item = item->next;
         }
     }
-#line 2040 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2082 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return false;
 }
 
-#line 2043 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2085 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 void cgen_merge_link_libraries(transformer_Transformer* destination, transformer_Transformer* source) {
-#line 2047 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2089 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     transformer_LinkLibrary* library = source->link_libraries;
-#line 2048 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2090 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     while (library != NULL) {
-#line 2048 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2090 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
-#line 2049 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2091 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             transformer_add_link_library(destination, library->name);
-#line 2050 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2092 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             library = library->next;
         }
     }
 }
 
-#line 2054 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2096 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
 cgen_GeneratedPath* cgen_generate_module_dependencies(module_Module* module, cgen_GeneratedPath* visited, stringbuilder_StringBuilder* output, stringbuilder_StringBuilder* initializers, transformer_Transformer* root_state) {
-#line 2061 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2103 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     if (module == NULL || cgen_path_was_generated(visited, module->path)) {
-#line 2061 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2103 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         return visited;
     }
-#line 2062 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_GeneratedPath* const marked = cgen_GeneratedPath__new((cgen_GeneratedPath){.path = module->path, .next = visited});
-#line 2066 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_GeneratedPath* all_visited = marked;
-#line 2067 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
-#line 2069 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (!(transformer_load_imports(module_state, module->program))) {
-#line 2069 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 2070 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            transformer_report_error(module_state);
-#line 2071 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return marked;
-        }
-    }
-#line 2073 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    module_Module* child = module_state->imports;
-#line 2074 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    while (child != NULL) {
-#line 2074 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 2075 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            all_visited = cgen_generate_module_dependencies(child, all_visited, output, initializers, root_state);
-#line 2078 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            child = child->next;
-        }
-    }
-#line 2080 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (!(transformer_transform_registered_bodies(module_state, module->program))) {
-#line 2080 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 2081 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            transformer_report_error(module_state);
-#line 2082 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return all_visited;
-        }
-    }
-#line 2084 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    char* const generated = cgen_generate_program_internal(module_state, module->program, false, NULL);
-#line 2087 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_merge_link_libraries(root_state, module_state);
-#line 2088 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(output, generated);
-#line 2089 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(output, "\n");
-#line 2090 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(initializers, "    ");
-#line 2091 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(initializers, module->module_name);
-#line 2092 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_append(initializers, "_initializer();\n");
-#line 2093 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    return all_visited;
-}
-
-#line 2096 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-char* cgen_generate(transformer_Transformer* state, ast_Ast* program, char* module_name, bool is_main) {
-#line 2102 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    if (!(transformer_transform_program(state, program, module_name))) {
-#line 2102 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-        {
-#line 2103 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            transformer_report_error(state);
 #line 2104 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            return NULL;
-        }
-    }
-#line 2106 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const output = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
-#line 2107 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    stringbuilder_StringBuilder* const initializers = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+    cgen_GeneratedPath* const marked = cgen_GeneratedPath__new((cgen_GeneratedPath){.path = module->path, .next = visited});
+#line 2108 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_GeneratedPath* all_visited = marked;
 #line 2109 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    cgen_GeneratedPath* visited = NULL;
-#line 2110 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    module_Module* module = state->imports;
+    transformer_Transformer* const module_state = ((transformer_Transformer*)(module->module_transformer));
 #line 2111 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-    while (module != NULL) {
+    if (!(transformer_load_imports(module_state, module->program))) {
 #line 2111 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
         {
 #line 2112 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
-            visited = cgen_generate_module_dependencies(module, visited, output, initializers, state);
+            transformer_report_error(module_state);
+#line 2113 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return marked;
+        }
+    }
 #line 2115 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    module_Module* child = module_state->imports;
+#line 2116 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    while (child != NULL) {
+#line 2116 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 2117 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            all_visited = cgen_generate_module_dependencies(child, all_visited, output, initializers, root_state);
+#line 2120 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            child = child->next;
+        }
+    }
+#line 2122 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (!(transformer_transform_registered_bodies(module_state, module->program))) {
+#line 2122 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 2123 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            transformer_report_error(module_state);
+#line 2124 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return all_visited;
+        }
+    }
+#line 2126 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (module_state->gpa_runtime_required) {
+#line 2126 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 2127 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            root_state->gpa_runtime_required = true;
+#line 2128 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            if (root_state->gpa_runtime_header == NULL) {
+#line 2128 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                {
+#line 2129 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    root_state->gpa_runtime_header = module_state->gpa_runtime_header;
+#line 2130 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+                    root_state->gpa_runtime_source = module_state->gpa_runtime_source;
+                }
+            }
+        }
+    }
+#line 2133 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    char* const generated = cgen_generate_program_internal(module_state, module->program, false, NULL);
+#line 2136 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_merge_link_libraries(root_state, module_state);
+#line 2137 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(output, generated);
+#line 2138 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(output, "\n");
+#line 2139 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(initializers, "    ");
+#line 2140 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(initializers, module->module_name);
+#line 2141 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_append(initializers, "_initializer();\n");
+#line 2142 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    return all_visited;
+}
+
+#line 2145 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+char* cgen_generate(transformer_Transformer* state, ast_Ast* program, char* module_name, bool is_main) {
+#line 2151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    if (!(transformer_transform_program(state, program, module_name))) {
+#line 2151 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 2152 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            transformer_report_error(state);
+#line 2153 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            return NULL;
+        }
+    }
+#line 2155 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    stringbuilder_StringBuilder* const output = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 2156 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    stringbuilder_StringBuilder* const initializers = stringbuilder_StringBuilder__new((stringbuilder_StringBuilder){0}, false, false, false);
+#line 2158 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    cgen_GeneratedPath* visited = NULL;
+#line 2159 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    module_Module* module = state->imports;
+#line 2160 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+    while (module != NULL) {
+#line 2160 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+        {
+#line 2161 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+            visited = cgen_generate_module_dependencies(module, visited, output, initializers, state);
+#line 2164 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
             module = module->next;
         }
     }
-#line 2117 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2166 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     char* const root = cgen_generate_program_internal(state, program, is_main, stringbuilder_StringBuilder_to_string(initializers));
-#line 2120 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2169 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     cgen_append(output, root);
-#line 2121 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2170 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     char* const generated = stringbuilder_StringBuilder_to_string(output);
-#line 2122 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2171 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(output);
-#line 2123 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2172 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     stringbuilder_StringBuilder_free(initializers);
-#line 2124 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
+#line 2173 "/home/andydevs69420/Documents/crowc/bootstrap/cgen.rv"
     return generated;
 }
 
@@ -17460,582 +18831,582 @@ void cgen_initializer(void) {
 
 
 
-#line 9 "core/path/path.rv"
+#line 24 "core/path/path.rv"
 char* path_absolute(char* path);
-#line 13 "core/path/path.rv"
+#line 28 "core/path/path.rv"
 bool path_create_parent_directories(char* path);
-#line 17 "core/path/path.rv"
+#line 32 "core/path/path.rv"
 char* path_runtime_rpath_option(void);
-#line 44 "core/path/path.rv"
+#line 42 "core/path/path.rv"
 int32_t path_length_of(char* value);
-#line 48 "core/path/path.rv"
+#line 46 "core/path/path.rv"
 bool path_is_sep(char ch);
-#line 53 "core/path/path.rv"
+#line 51 "core/path/path.rv"
 char* path_slice(char* value, int32_t start, int32_t end);
-#line 66 "core/path/path.rv"
+#line 64 "core/path/path.rv"
 char* path_duplicate(char* value);
-#line 71 "core/path/path.rv"
+#line 69 "core/path/path.rv"
 int32_t path_trimmed_end(char* value);
-#line 80 "core/path/path.rv"
+#line 78 "core/path/path.rv"
 int32_t path_component_start(char* value, int32_t end);
-#line 90 "core/path/path.rv"
+#line 88 "core/path/path.rv"
 int32_t path_dot_index(char* name);
-#line 110 "core/path/path.rv"
+#line 108 "core/path/path.rv"
 bool path_is_absolute(char* value);
-#line 114 "core/path/path.rv"
+#line 112 "core/path/path.rv"
 bool path_is_relative(char* value);
-#line 119 "core/path/path.rv"
+#line 117 "core/path/path.rv"
 char* path_basename(char* value);
-#line 130 "core/path/path.rv"
+#line 128 "core/path/path.rv"
 char* path_dirname(char* value);
-#line 153 "core/path/path.rv"
+#line 151 "core/path/path.rv"
 char* path_extension(char* value);
-#line 165 "core/path/path.rv"
+#line 163 "core/path/path.rv"
 char* path_stem(char* value);
-#line 180 "core/path/path.rv"
+#line 178 "core/path/path.rv"
 bool path_has_extension(char* value);
-#line 193 "core/path/path.rv"
+#line 191 "core/path/path.rv"
 char* path_join(char* left, char* right);
-#line 233 "core/path/path.rv"
+#line 231 "core/path/path.rv"
 char* path_normalize(char* value);
 
-#line 38 "core/path/path.rv"
+#line 36 "core/path/path.rv"
 const char path_separator = '/';
 
 void path_initializer(void);
 
-#line 9 "core/path/path.rv"
+#line 24 "core/path/path.rv"
 char* path_absolute(char* path) {
-#line 10 "core/path/path.rv"
+#line 25 "core/path/path.rv"
     return crowc_absolute_path(path);
 }
 
-#line 13 "core/path/path.rv"
+#line 28 "core/path/path.rv"
 bool path_create_parent_directories(char* path) {
-#line 14 "core/path/path.rv"
+#line 29 "core/path/path.rv"
     return crowc_create_parent_directories(path) != 0;
 }
 
-#line 17 "core/path/path.rv"
+#line 32 "core/path/path.rv"
 char* path_runtime_rpath_option(void) {
-#line 18 "core/path/path.rv"
+#line 33 "core/path/path.rv"
     return crowc_runtime_rpath_option();
 }
 
-#line 44 "core/path/path.rv"
+#line 42 "core/path/path.rv"
 int32_t path_length_of(char* value) {
-#line 45 "core/path/path.rv"
+#line 43 "core/path/path.rv"
     return ((int32_t)(c_string_length(value)));
 }
 
-#line 48 "core/path/path.rv"
+#line 46 "core/path/path.rv"
 bool path_is_sep(char ch) {
-#line 49 "core/path/path.rv"
+#line 47 "core/path/path.rv"
     return ch == '/' || ch == '\\';
 }
 
-#line 53 "core/path/path.rv"
+#line 51 "core/path/path.rv"
 char* path_slice(char* value, int32_t start, int32_t end) {
-#line 54 "core/path/path.rv"
+#line 52 "core/path/path.rv"
     int32_t count = end > start ? end - start : 0;
-#line 55 "core/path/path.rv"
+#line 53 "core/path/path.rv"
     char* out = c_memory_alloc(((size_t)((count + 1))));
-#line 56 "core/path/path.rv"
+#line 54 "core/path/path.rv"
     if (out == NULL) {
-#line 56 "core/path/path.rv"
+#line 54 "core/path/path.rv"
         {
-#line 57 "core/path/path.rv"
+#line 55 "core/path/path.rv"
             return NULL;
         }
     }
-#line 59 "core/path/path.rv"
+#line 57 "core/path/path.rv"
     {
-#line 59 "core/path/path.rv"
+#line 57 "core/path/path.rv"
         int32_t index = 0;
     for (; index < count; index++) {
-#line 59 "core/path/path.rv"
+#line 57 "core/path/path.rv"
         {
-#line 60 "core/path/path.rv"
+#line 58 "core/path/path.rv"
             out[index] = value[start + index];
         }
     }
     }
-#line 62 "core/path/path.rv"
+#line 60 "core/path/path.rv"
     out[count] = '\000';
-#line 63 "core/path/path.rv"
+#line 61 "core/path/path.rv"
     return ((char*)(out));
 }
 
-#line 66 "core/path/path.rv"
+#line 64 "core/path/path.rv"
 char* path_duplicate(char* value) {
-#line 67 "core/path/path.rv"
+#line 65 "core/path/path.rv"
     return path_slice(value, 0, path_length_of(value));
 }
 
-#line 71 "core/path/path.rv"
+#line 69 "core/path/path.rv"
 int32_t path_trimmed_end(char* value) {
-#line 72 "core/path/path.rv"
+#line 70 "core/path/path.rv"
     int32_t end = path_length_of(value);
-#line 73 "core/path/path.rv"
+#line 71 "core/path/path.rv"
     while (end > 0 && path_is_sep(value[end - 1])) {
-#line 73 "core/path/path.rv"
+#line 71 "core/path/path.rv"
         {
-#line 74 "core/path/path.rv"
+#line 72 "core/path/path.rv"
             end--;
         }
     }
-#line 76 "core/path/path.rv"
+#line 74 "core/path/path.rv"
     return end;
 }
 
-#line 80 "core/path/path.rv"
+#line 78 "core/path/path.rv"
 int32_t path_component_start(char* value, int32_t end) {
-#line 81 "core/path/path.rv"
+#line 79 "core/path/path.rv"
     int32_t start = end;
-#line 82 "core/path/path.rv"
+#line 80 "core/path/path.rv"
     while (start > 0 && !(path_is_sep(value[start - 1]))) {
-#line 82 "core/path/path.rv"
+#line 80 "core/path/path.rv"
         {
-#line 83 "core/path/path.rv"
+#line 81 "core/path/path.rv"
             start--;
         }
     }
-#line 85 "core/path/path.rv"
+#line 83 "core/path/path.rv"
     return start;
 }
 
-#line 90 "core/path/path.rv"
+#line 88 "core/path/path.rv"
 int32_t path_dot_index(char* name) {
-#line 91 "core/path/path.rv"
+#line 89 "core/path/path.rv"
     int32_t size = path_length_of(name);
-#line 92 "core/path/path.rv"
+#line 90 "core/path/path.rv"
     if (c_string_compare(name, "..") == 0) {
-#line 92 "core/path/path.rv"
+#line 90 "core/path/path.rv"
         {
-#line 93 "core/path/path.rv"
+#line 91 "core/path/path.rv"
             return -(1);
         }
     }
-#line 95 "core/path/path.rv"
+#line 93 "core/path/path.rv"
     int32_t index = size - 1;
-#line 96 "core/path/path.rv"
+#line 94 "core/path/path.rv"
     while (index > 0) {
-#line 96 "core/path/path.rv"
+#line 94 "core/path/path.rv"
         {
-#line 97 "core/path/path.rv"
+#line 95 "core/path/path.rv"
             if (name[index] == '.') {
-#line 97 "core/path/path.rv"
+#line 95 "core/path/path.rv"
                 {
-#line 98 "core/path/path.rv"
+#line 96 "core/path/path.rv"
                     return index;
                 }
             }
-#line 100 "core/path/path.rv"
+#line 98 "core/path/path.rv"
             index--;
         }
     }
-#line 102 "core/path/path.rv"
+#line 100 "core/path/path.rv"
     return -(1);
 }
 
-#line 110 "core/path/path.rv"
+#line 108 "core/path/path.rv"
 bool path_is_absolute(char* value) {
-#line 111 "core/path/path.rv"
+#line 109 "core/path/path.rv"
     return value != NULL && path_length_of(value) > 0 && path_is_sep(value[0]);
 }
 
-#line 114 "core/path/path.rv"
+#line 112 "core/path/path.rv"
 bool path_is_relative(char* value) {
-#line 115 "core/path/path.rv"
+#line 113 "core/path/path.rv"
     return !(path_is_absolute(value));
 }
 
-#line 119 "core/path/path.rv"
+#line 117 "core/path/path.rv"
 char* path_basename(char* value) {
-#line 120 "core/path/path.rv"
+#line 118 "core/path/path.rv"
     int32_t size = path_length_of(value);
-#line 121 "core/path/path.rv"
+#line 119 "core/path/path.rv"
     int32_t end = path_trimmed_end(value);
-#line 122 "core/path/path.rv"
+#line 120 "core/path/path.rv"
     if (end == 0) {
-#line 122 "core/path/path.rv"
+#line 120 "core/path/path.rv"
         {
-#line 123 "core/path/path.rv"
+#line 121 "core/path/path.rv"
             return path_slice(value, 0, size > 0 ? 1 : 0);
         }
     }
-#line 125 "core/path/path.rv"
+#line 123 "core/path/path.rv"
     return path_slice(value, path_component_start(value, end), end);
 }
 
-#line 130 "core/path/path.rv"
+#line 128 "core/path/path.rv"
 char* path_dirname(char* value) {
-#line 131 "core/path/path.rv"
+#line 129 "core/path/path.rv"
     int32_t size = path_length_of(value);
-#line 132 "core/path/path.rv"
+#line 130 "core/path/path.rv"
     int32_t end = path_trimmed_end(value);
-#line 133 "core/path/path.rv"
+#line 131 "core/path/path.rv"
     if (end == 0) {
-#line 133 "core/path/path.rv"
+#line 131 "core/path/path.rv"
         {
-#line 134 "core/path/path.rv"
+#line 132 "core/path/path.rv"
             return size > 0 ? path_slice(value, 0, 1) : path_duplicate(".");
         }
     }
-#line 137 "core/path/path.rv"
+#line 135 "core/path/path.rv"
     int32_t start = path_component_start(value, end);
-#line 138 "core/path/path.rv"
+#line 136 "core/path/path.rv"
     if (start == 0) {
-#line 138 "core/path/path.rv"
+#line 136 "core/path/path.rv"
         {
-#line 139 "core/path/path.rv"
+#line 137 "core/path/path.rv"
             return path_duplicate(".");
         }
     }
-#line 142 "core/path/path.rv"
+#line 140 "core/path/path.rv"
     int32_t cut = start;
-#line 143 "core/path/path.rv"
+#line 141 "core/path/path.rv"
     while (cut > 0 && path_is_sep(value[cut - 1])) {
-#line 143 "core/path/path.rv"
+#line 141 "core/path/path.rv"
         {
-#line 144 "core/path/path.rv"
+#line 142 "core/path/path.rv"
             cut--;
         }
     }
-#line 146 "core/path/path.rv"
+#line 144 "core/path/path.rv"
     if (cut == 0) {
-#line 146 "core/path/path.rv"
+#line 144 "core/path/path.rv"
         {
-#line 147 "core/path/path.rv"
+#line 145 "core/path/path.rv"
             return path_slice(value, 0, 1);
         }
     }
-#line 149 "core/path/path.rv"
+#line 147 "core/path/path.rv"
     return path_slice(value, 0, cut);
 }
 
-#line 153 "core/path/path.rv"
+#line 151 "core/path/path.rv"
 char* path_extension(char* value) {
-#line 154 "core/path/path.rv"
+#line 152 "core/path/path.rv"
     char* name = path_basename(value);
-#line 155 "core/path/path.rv"
+#line 153 "core/path/path.rv"
     if (name == NULL) {
-#line 155 "core/path/path.rv"
+#line 153 "core/path/path.rv"
         {
-#line 156 "core/path/path.rv"
+#line 154 "core/path/path.rv"
             return NULL;
         }
     }
-#line 158 "core/path/path.rv"
+#line 156 "core/path/path.rv"
     int32_t dot = path_dot_index(name);
-#line 159 "core/path/path.rv"
+#line 157 "core/path/path.rv"
     char* result = dot < 0 ? path_duplicate("") : path_slice(name, dot, path_length_of(name));
-#line 160 "core/path/path.rv"
+#line 158 "core/path/path.rv"
     c_memory_free(name);
-#line 161 "core/path/path.rv"
+#line 159 "core/path/path.rv"
     return result;
 }
 
-#line 165 "core/path/path.rv"
+#line 163 "core/path/path.rv"
 char* path_stem(char* value) {
-#line 166 "core/path/path.rv"
+#line 164 "core/path/path.rv"
     char* name = path_basename(value);
-#line 167 "core/path/path.rv"
+#line 165 "core/path/path.rv"
     if (name == NULL) {
-#line 167 "core/path/path.rv"
+#line 165 "core/path/path.rv"
         {
-#line 168 "core/path/path.rv"
+#line 166 "core/path/path.rv"
             return NULL;
         }
     }
-#line 170 "core/path/path.rv"
+#line 168 "core/path/path.rv"
     int32_t dot = path_dot_index(name);
-#line 171 "core/path/path.rv"
+#line 169 "core/path/path.rv"
     if (dot < 0) {
-#line 171 "core/path/path.rv"
+#line 169 "core/path/path.rv"
         {
-#line 172 "core/path/path.rv"
+#line 170 "core/path/path.rv"
             return name;
         }
     }
-#line 174 "core/path/path.rv"
+#line 172 "core/path/path.rv"
     char* result = path_slice(name, 0, dot);
-#line 175 "core/path/path.rv"
+#line 173 "core/path/path.rv"
     c_memory_free(name);
-#line 176 "core/path/path.rv"
+#line 174 "core/path/path.rv"
     return result;
 }
 
-#line 180 "core/path/path.rv"
+#line 178 "core/path/path.rv"
 bool path_has_extension(char* value) {
-#line 181 "core/path/path.rv"
+#line 179 "core/path/path.rv"
     char* name = path_basename(value);
-#line 182 "core/path/path.rv"
+#line 180 "core/path/path.rv"
     if (name == NULL) {
-#line 182 "core/path/path.rv"
+#line 180 "core/path/path.rv"
         {
-#line 183 "core/path/path.rv"
+#line 181 "core/path/path.rv"
             return false;
         }
     }
-#line 185 "core/path/path.rv"
+#line 183 "core/path/path.rv"
     bool found = path_dot_index(name) >= 0;
-#line 186 "core/path/path.rv"
+#line 184 "core/path/path.rv"
     c_memory_free(name);
-#line 187 "core/path/path.rv"
+#line 185 "core/path/path.rv"
     return found;
 }
 
-#line 193 "core/path/path.rv"
+#line 191 "core/path/path.rv"
 char* path_join(char* left, char* right) {
-#line 194 "core/path/path.rv"
+#line 192 "core/path/path.rv"
     int32_t left_size = path_length_of(left);
-#line 195 "core/path/path.rv"
+#line 193 "core/path/path.rv"
     int32_t right_size = path_length_of(right);
-#line 197 "core/path/path.rv"
+#line 195 "core/path/path.rv"
     if (left_size == 0 || path_is_absolute(right)) {
-#line 197 "core/path/path.rv"
+#line 195 "core/path/path.rv"
         {
-#line 198 "core/path/path.rv"
+#line 196 "core/path/path.rv"
             return path_duplicate(right);
         }
     }
-#line 200 "core/path/path.rv"
+#line 198 "core/path/path.rv"
     if (right_size == 0) {
-#line 200 "core/path/path.rv"
+#line 198 "core/path/path.rv"
         {
-#line 201 "core/path/path.rv"
+#line 199 "core/path/path.rv"
             return path_duplicate(left);
         }
     }
-#line 204 "core/path/path.rv"
+#line 202 "core/path/path.rv"
     bool need_sep = !(path_is_sep(left[left_size - 1]));
-#line 205 "core/path/path.rv"
+#line 203 "core/path/path.rv"
     int32_t total = left_size + right_size + (need_sep ? 1 : 0);
-#line 207 "core/path/path.rv"
+#line 205 "core/path/path.rv"
     char* out = c_memory_alloc(((size_t)((total + 1))));
-#line 208 "core/path/path.rv"
+#line 206 "core/path/path.rv"
     if (out == NULL) {
-#line 208 "core/path/path.rv"
+#line 206 "core/path/path.rv"
         {
-#line 209 "core/path/path.rv"
+#line 207 "core/path/path.rv"
             return NULL;
         }
     }
-#line 212 "core/path/path.rv"
+#line 210 "core/path/path.rv"
     int32_t cursor = 0;
-#line 213 "core/path/path.rv"
+#line 211 "core/path/path.rv"
     {
-#line 213 "core/path/path.rv"
+#line 211 "core/path/path.rv"
         int32_t index = 0;
     for (; index < left_size; index++) {
-#line 213 "core/path/path.rv"
+#line 211 "core/path/path.rv"
         {
-#line 214 "core/path/path.rv"
+#line 212 "core/path/path.rv"
             out[cursor] = left[index];
+#line 213 "core/path/path.rv"
+            cursor++;
+        }
+    }
+    }
 #line 215 "core/path/path.rv"
-            cursor++;
-        }
-    }
-    }
-#line 217 "core/path/path.rv"
     if (need_sep) {
-#line 217 "core/path/path.rv"
+#line 215 "core/path/path.rv"
         {
-#line 218 "core/path/path.rv"
+#line 216 "core/path/path.rv"
             out[cursor] = '/';
-#line 219 "core/path/path.rv"
+#line 217 "core/path/path.rv"
             cursor++;
         }
     }
-#line 221 "core/path/path.rv"
+#line 219 "core/path/path.rv"
     {
-#line 221 "core/path/path.rv"
+#line 219 "core/path/path.rv"
         int32_t index = 0;
     for (; index < right_size; index++) {
-#line 221 "core/path/path.rv"
+#line 219 "core/path/path.rv"
         {
-#line 222 "core/path/path.rv"
+#line 220 "core/path/path.rv"
             out[cursor] = right[index];
-#line 223 "core/path/path.rv"
+#line 221 "core/path/path.rv"
             cursor++;
         }
     }
     }
-#line 225 "core/path/path.rv"
+#line 223 "core/path/path.rv"
     out[cursor] = '\000';
-#line 226 "core/path/path.rv"
+#line 224 "core/path/path.rv"
     return ((char*)(out));
 }
 
-#line 233 "core/path/path.rv"
+#line 231 "core/path/path.rv"
 char* path_normalize(char* value) {
-#line 234 "core/path/path.rv"
+#line 232 "core/path/path.rv"
     int32_t size = path_length_of(value);
-#line 235 "core/path/path.rv"
+#line 233 "core/path/path.rv"
     char* out = c_memory_alloc(((size_t)((size + 2))));
-#line 236 "core/path/path.rv"
+#line 234 "core/path/path.rv"
     if (out == NULL) {
-#line 236 "core/path/path.rv"
+#line 234 "core/path/path.rv"
         {
-#line 237 "core/path/path.rv"
+#line 235 "core/path/path.rv"
             return NULL;
         }
     }
-#line 240 "core/path/path.rv"
+#line 238 "core/path/path.rv"
     bool absolute = size > 0 && path_is_sep(value[0]);
-#line 241 "core/path/path.rv"
+#line 239 "core/path/path.rv"
     int32_t floor = 0;
-#line 242 "core/path/path.rv"
+#line 240 "core/path/path.rv"
     int32_t used = 0;
-#line 243 "core/path/path.rv"
+#line 241 "core/path/path.rv"
     if (absolute) {
-#line 243 "core/path/path.rv"
+#line 241 "core/path/path.rv"
         {
-#line 244 "core/path/path.rv"
+#line 242 "core/path/path.rv"
             out[0] = '/';
-#line 245 "core/path/path.rv"
+#line 243 "core/path/path.rv"
             used = 1;
-#line 246 "core/path/path.rv"
+#line 244 "core/path/path.rv"
             floor = 1;
         }
     }
-#line 249 "core/path/path.rv"
+#line 247 "core/path/path.rv"
     int32_t index = 0;
-#line 250 "core/path/path.rv"
+#line 248 "core/path/path.rv"
     while (index < size) {
-#line 250 "core/path/path.rv"
+#line 248 "core/path/path.rv"
         {
-#line 251 "core/path/path.rv"
+#line 249 "core/path/path.rv"
             while (index < size && path_is_sep(value[index])) {
-#line 251 "core/path/path.rv"
+#line 249 "core/path/path.rv"
                 {
-#line 252 "core/path/path.rv"
+#line 250 "core/path/path.rv"
                     index++;
                 }
             }
-#line 254 "core/path/path.rv"
+#line 252 "core/path/path.rv"
             if (index >= size) {
-#line 254 "core/path/path.rv"
+#line 252 "core/path/path.rv"
                 {
-#line 255 "core/path/path.rv"
+#line 253 "core/path/path.rv"
                     break;
                 }
             }
-#line 258 "core/path/path.rv"
+#line 256 "core/path/path.rv"
             int32_t start = index;
-#line 259 "core/path/path.rv"
+#line 257 "core/path/path.rv"
             while (index < size && !(path_is_sep(value[index]))) {
-#line 259 "core/path/path.rv"
+#line 257 "core/path/path.rv"
                 {
-#line 260 "core/path/path.rv"
+#line 258 "core/path/path.rv"
                     index++;
                 }
             }
-#line 262 "core/path/path.rv"
+#line 260 "core/path/path.rv"
             int32_t end = index;
-#line 263 "core/path/path.rv"
+#line 261 "core/path/path.rv"
             int32_t width = end - start;
-#line 266 "core/path/path.rv"
+#line 264 "core/path/path.rv"
             if (width == 1 && value[start] == '.') {
-#line 266 "core/path/path.rv"
+#line 264 "core/path/path.rv"
                 {
-#line 267 "core/path/path.rv"
+#line 265 "core/path/path.rv"
                     continue;
                 }
             }
-#line 271 "core/path/path.rv"
+#line 269 "core/path/path.rv"
             if (width == 2 && value[start] == '.' && value[start + 1] == '.') {
-#line 271 "core/path/path.rv"
+#line 269 "core/path/path.rv"
                 {
-#line 272 "core/path/path.rv"
+#line 270 "core/path/path.rv"
                     int32_t last = used;
-#line 273 "core/path/path.rv"
+#line 271 "core/path/path.rv"
                     while (last > floor && out[last - 1] != '/') {
-#line 273 "core/path/path.rv"
+#line 271 "core/path/path.rv"
                         {
-#line 274 "core/path/path.rv"
+#line 272 "core/path/path.rv"
                             last--;
                         }
                     }
-#line 276 "core/path/path.rv"
+#line 274 "core/path/path.rv"
                     bool has_component = used > floor;
-#line 277 "core/path/path.rv"
+#line 275 "core/path/path.rv"
                     bool last_is_parent = has_component && (used - last) == 2 && out[last] == '.' && out[last + 1] == '.';
-#line 282 "core/path/path.rv"
+#line 280 "core/path/path.rv"
                     if (has_component && !(last_is_parent)) {
-#line 282 "core/path/path.rv"
+#line 280 "core/path/path.rv"
                         {
-#line 283 "core/path/path.rv"
+#line 281 "core/path/path.rv"
                             used = last > floor ? last - 1 : floor;
                         }
                     } else {
-#line 284 "core/path/path.rv"
+#line 282 "core/path/path.rv"
                         if (!(absolute)) {
-#line 284 "core/path/path.rv"
+#line 282 "core/path/path.rv"
                             {
-#line 285 "core/path/path.rv"
+#line 283 "core/path/path.rv"
                                 if (used > floor) {
-#line 285 "core/path/path.rv"
+#line 283 "core/path/path.rv"
                                     {
-#line 286 "core/path/path.rv"
+#line 284 "core/path/path.rv"
                                         out[used] = '/';
-#line 287 "core/path/path.rv"
+#line 285 "core/path/path.rv"
                                         used++;
                                     }
                                 }
-#line 289 "core/path/path.rv"
+#line 287 "core/path/path.rv"
                                 out[used] = '.';
-#line 290 "core/path/path.rv"
+#line 288 "core/path/path.rv"
                                 out[used + 1] = '.';
-#line 291 "core/path/path.rv"
+#line 289 "core/path/path.rv"
                                 used += 2;
                             }
                         }
                     }
-#line 293 "core/path/path.rv"
+#line 291 "core/path/path.rv"
                     continue;
                 }
             }
-#line 297 "core/path/path.rv"
+#line 295 "core/path/path.rv"
             if (used > floor) {
-#line 297 "core/path/path.rv"
+#line 295 "core/path/path.rv"
                 {
-#line 298 "core/path/path.rv"
+#line 296 "core/path/path.rv"
                     out[used] = '/';
-#line 299 "core/path/path.rv"
+#line 297 "core/path/path.rv"
                     used++;
                 }
             }
-#line 301 "core/path/path.rv"
+#line 299 "core/path/path.rv"
             {
-#line 301 "core/path/path.rv"
+#line 299 "core/path/path.rv"
                 int32_t k = start;
             for (; k < end; k++) {
-#line 301 "core/path/path.rv"
+#line 299 "core/path/path.rv"
                 {
-#line 302 "core/path/path.rv"
+#line 300 "core/path/path.rv"
                     out[used] = value[k];
-#line 303 "core/path/path.rv"
+#line 301 "core/path/path.rv"
                     used++;
                 }
             }
             }
         }
     }
-#line 307 "core/path/path.rv"
+#line 305 "core/path/path.rv"
     if (used == 0) {
-#line 307 "core/path/path.rv"
+#line 305 "core/path/path.rv"
         {
-#line 308 "core/path/path.rv"
+#line 306 "core/path/path.rv"
             out[0] = '.';
-#line 309 "core/path/path.rv"
+#line 307 "core/path/path.rv"
             used = 1;
         }
     }
-#line 311 "core/path/path.rv"
+#line 309 "core/path/path.rv"
     out[used] = '\000';
-#line 312 "core/path/path.rv"
+#line 310 "core/path/path.rv"
     return ((char*)(out));
 }
 
@@ -18192,6 +19563,93 @@ void libtcc_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct tinyc_AddedFile tinyc_AddedFile;
 typedef struct tinyc_TinyC tinyc_TinyC;
@@ -18266,7 +19724,7 @@ tinyc_AddedFile tinyc_AddedFile__create(tinyc_AddedFile i) {
 }
 
 tinyc_AddedFile* tinyc_AddedFile__new(tinyc_AddedFile i) {
-    tinyc_AddedFile* instance = (tinyc_AddedFile*)malloc(sizeof(tinyc_AddedFile));
+    tinyc_AddedFile* instance = (tinyc_AddedFile*)crow_gpa_alloc(&crowc_gpa, sizeof(tinyc_AddedFile));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -18277,7 +19735,7 @@ tinyc_AddedFile* tinyc_AddedFile__new(tinyc_AddedFile i) {
 }
 
 void tinyc_AddedFile_free(tinyc_AddedFile* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -18291,7 +19749,7 @@ tinyc_TinyC tinyc_TinyC__create(tinyc_TinyC i) {
 }
 
 tinyc_TinyC* tinyc_TinyC__new(tinyc_TinyC i) {
-    tinyc_TinyC* instance = (tinyc_TinyC*)malloc(sizeof(tinyc_TinyC));
+    tinyc_TinyC* instance = (tinyc_TinyC*)crow_gpa_alloc(&crowc_gpa, sizeof(tinyc_TinyC));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -18302,7 +19760,7 @@ tinyc_TinyC* tinyc_TinyC__new(tinyc_TinyC i) {
 }
 
 void tinyc_TinyC_free(tinyc_TinyC* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -18990,6 +20448,93 @@ void tinyc_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 
 typedef struct lsp_Span lsp_Span;
 typedef struct lsp_ParsedString lsp_ParsedString;
@@ -19107,7 +20652,7 @@ lsp_Span lsp_Span__create(lsp_Span i) {
 }
 
 lsp_Span* lsp_Span__new(lsp_Span i) {
-    lsp_Span* instance = (lsp_Span*)malloc(sizeof(lsp_Span));
+    lsp_Span* instance = (lsp_Span*)crow_gpa_alloc(&crowc_gpa, sizeof(lsp_Span));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -19118,7 +20663,7 @@ lsp_Span* lsp_Span__new(lsp_Span i) {
 }
 
 void lsp_Span_free(lsp_Span* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -19132,7 +20677,7 @@ lsp_ParsedString lsp_ParsedString__create(lsp_ParsedString i) {
 }
 
 lsp_ParsedString* lsp_ParsedString__new(lsp_ParsedString i) {
-    lsp_ParsedString* instance = (lsp_ParsedString*)malloc(sizeof(lsp_ParsedString));
+    lsp_ParsedString* instance = (lsp_ParsedString*)crow_gpa_alloc(&crowc_gpa, sizeof(lsp_ParsedString));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -19143,7 +20688,7 @@ lsp_ParsedString* lsp_ParsedString__new(lsp_ParsedString i) {
 }
 
 void lsp_ParsedString_free(lsp_ParsedString* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -19157,7 +20702,7 @@ lsp_ParsedInteger lsp_ParsedInteger__create(lsp_ParsedInteger i) {
 }
 
 lsp_ParsedInteger* lsp_ParsedInteger__new(lsp_ParsedInteger i) {
-    lsp_ParsedInteger* instance = (lsp_ParsedInteger*)malloc(sizeof(lsp_ParsedInteger));
+    lsp_ParsedInteger* instance = (lsp_ParsedInteger*)crow_gpa_alloc(&crowc_gpa, sizeof(lsp_ParsedInteger));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -19168,7 +20713,7 @@ lsp_ParsedInteger* lsp_ParsedInteger__new(lsp_ParsedInteger i) {
 }
 
 void lsp_ParsedInteger_free(lsp_ParsedInteger* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -19182,7 +20727,7 @@ lsp_ChangedText lsp_ChangedText__create(lsp_ChangedText i) {
 }
 
 lsp_ChangedText* lsp_ChangedText__new(lsp_ChangedText i) {
-    lsp_ChangedText* instance = (lsp_ChangedText*)malloc(sizeof(lsp_ChangedText));
+    lsp_ChangedText* instance = (lsp_ChangedText*)crow_gpa_alloc(&crowc_gpa, sizeof(lsp_ChangedText));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -19193,7 +20738,7 @@ lsp_ChangedText* lsp_ChangedText__new(lsp_ChangedText i) {
 }
 
 void lsp_ChangedText_free(lsp_ChangedText* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -19207,7 +20752,7 @@ lsp_Document lsp_Document__create(lsp_Document i) {
 }
 
 lsp_Document* lsp_Document__new(lsp_Document i) {
-    lsp_Document* instance = (lsp_Document*)malloc(sizeof(lsp_Document));
+    lsp_Document* instance = (lsp_Document*)crow_gpa_alloc(&crowc_gpa, sizeof(lsp_Document));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -19218,7 +20763,7 @@ lsp_Document* lsp_Document__new(lsp_Document i) {
 }
 
 void lsp_Document_free(lsp_Document* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -19232,7 +20777,7 @@ lsp_Server lsp_Server__create(lsp_Server i) {
 }
 
 lsp_Server* lsp_Server__new(lsp_Server i) {
-    lsp_Server* instance = (lsp_Server*)malloc(sizeof(lsp_Server));
+    lsp_Server* instance = (lsp_Server*)crow_gpa_alloc(&crowc_gpa, sizeof(lsp_Server));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -19243,7 +20788,7 @@ lsp_Server* lsp_Server__new(lsp_Server i) {
 }
 
 void lsp_Server_free(lsp_Server* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -20301,7 +21846,7 @@ void lsp_remove_document(lsp_Server* server, char* uri) {
 #line 437 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
                     c_memory_free(document->text);
 #line 438 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
-                    c_memory_free(document);
+                    lsp_Document_free(document);
 #line 439 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
                     return;
                 }
@@ -20990,7 +22535,7 @@ int32_t lsp_serve(void) {
 #line 703 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
             c_memory_free(document->text);
 #line 704 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
-            c_memory_free(document);
+            lsp_Document_free(document);
 #line 705 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
             document = next;
         }
@@ -20998,7 +22543,7 @@ int32_t lsp_serve(void) {
 #line 707 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
     const int32_t result = server->shutdown_requested ? 0 : 1;
 #line 708 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
-    c_memory_free(server);
+    lsp_Server_free(server);
 #line 709 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
     if (result == 0) {
 #line 709 "/home/andydevs69420/Documents/crowc/bootstrap/lsp.rv"
@@ -21201,6 +22746,93 @@ void process_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+extern GeneralPurposeAllocator crowc_gpa;
 #include "./core/glob/glob.h"
 
 typedef struct glob_GlobPath glob_GlobPath;
@@ -21236,7 +22868,7 @@ glob_GlobPath glob_GlobPath__create(glob_GlobPath i) {
 }
 
 glob_GlobPath* glob_GlobPath__new(glob_GlobPath i) {
-    glob_GlobPath* instance = (glob_GlobPath*)malloc(sizeof(glob_GlobPath));
+    glob_GlobPath* instance = (glob_GlobPath*)crow_gpa_alloc(&crowc_gpa, sizeof(glob_GlobPath));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -21247,7 +22879,7 @@ glob_GlobPath* glob_GlobPath__new(glob_GlobPath i) {
 }
 
 void glob_GlobPath_free(glob_GlobPath* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -21261,7 +22893,7 @@ glob_GlobResult glob_GlobResult__create(glob_GlobResult i) {
 }
 
 glob_GlobResult* glob_GlobResult__new(glob_GlobResult i) {
-    glob_GlobResult* instance = (glob_GlobResult*)malloc(sizeof(glob_GlobResult));
+    glob_GlobResult* instance = (glob_GlobResult*)crow_gpa_alloc(&crowc_gpa, sizeof(glob_GlobResult));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -21272,7 +22904,7 @@ glob_GlobResult* glob_GlobResult__new(glob_GlobResult i) {
 }
 
 void glob_GlobResult_free(glob_GlobResult* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -21331,6 +22963,344 @@ void glob_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef GPA_H
+#define GPA_H
+
+#include <stddef.h>
+
+/*
+ * A simplified general purpose allocator, modeled after Zig's
+ * std.heap.GeneralPurposeAllocator.
+ *
+ * Small/medium allocations are served from fixed-size "buckets"
+ * (size classes). Each bucket owns a list of malloc'd slabs that are
+ * carved into equal-size slots; free slots are threaded together
+ * into an intrusive singly linked free list (the freed slot's own
+ * payload bytes store the "next" pointer -- no extra memory needed).
+ * Large allocations bypass the buckets and go straight to malloc.
+ *
+ * Every live allocation carries a small header used to:
+ *   - remember which bucket (or "large") it came from, for free()
+ *   - detect double-free / corruption via a magic value
+ *   - track all live allocations in a doubly linked list, so leaks
+ *     can be reported at crow_gpa_deinit() time (like Zig's leak checker)
+ */
+
+#define GPA_NUM_BUCKETS 9 /* payload sizes: 16,32,64,...,4096 */
+
+typedef struct FreeNode {
+	struct FreeNode* next;
+} FreeNode;
+
+typedef struct Slab {
+	struct Slab* next;
+	void*		 base; /* pointer returned by malloc, for freeing the slab */
+} Slab;
+
+typedef struct Bucket {
+	size_t	  slot_payload_size; /* usable bytes per slot in this bucket */
+	FreeNode* free_list;
+	Slab*	  slabs;
+	size_t	  slots_per_slab;
+} Bucket;
+
+typedef struct AllocHeader {
+	struct AllocHeader* prev;
+	struct AllocHeader* next;
+	size_t				size; /* bytes actually requested by the caller */
+	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
+	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+} AllocHeader;
+
+typedef struct GeneralPurposeAllocator {
+	Bucket		 buckets[GPA_NUM_BUCKETS];
+	AllocHeader* live_list; /* doubly linked list of all live allocations */
+
+	/* stats */
+	size_t live_allocations;
+	size_t total_bytes_requested; /* currently live, requested bytes */
+	size_t total_bytes_from_os;	  /* malloc'd for slabs + large allocs */
+	size_t alloc_count;			  /* lifetime count of crow_gpa_alloc calls */
+	size_t free_count;			  /* lifetime count of crow_gpa_free calls */
+} GeneralPurposeAllocator;
+
+GeneralPurposeAllocator* crow_gpa_create(void);
+size_t crow_gpa_destroy(GeneralPurposeAllocator* gpa);
+
+void crow_gpa_init(GeneralPurposeAllocator* gpa);
+
+/* Allocate `size` bytes. Returns NULL on OOM. */
+void* crow_gpa_alloc(GeneralPurposeAllocator* gpa, size_t size);
+
+/* Free a pointer previously returned by crow_gpa_alloc/crow_gpa_realloc.
+ * Aborts the process with a diagnostic message on double-free or
+ * corruption (matches Zig GPA's safety-checked behavior in debug). */
+void crow_gpa_free(GeneralPurposeAllocator* gpa, void* ptr);
+
+/* Resize an allocation, preserving contents up to min(old,new) size.
+ * NULL ptr behaves like crow_gpa_alloc; new_size 0 behaves like crow_gpa_free
+ * and returns NULL. */
+void* crow_gpa_realloc(GeneralPurposeAllocator* gpa, void* ptr, size_t new_size);
+
+/* Tear down the allocator. Reports any still-live allocations as
+ * leaks (prints file? -- we only have size/callsite-free info here,
+ * so it prints pointer + size + bucket), then frees all backing
+ * memory. Returns the number of leaks found. */
+size_t crow_gpa_deinit(GeneralPurposeAllocator* gpa);
+
+#endif /* GPA_H */
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdint.h>
+
+#define GPA_MAGIC_ALIVE 0xA110C001u
+#define GPA_MAGIC_FREED 0xDEADBEEFu
+#define GPA_SLOTS_PER_SLAB 64
+#define GPA_POISON_ALLOC 0xAA
+#define GPA_POISON_FREE 0xDD
+
+/* header size, rounded so the payload right after it stays well
+ * aligned for any type */
+#define GPA_HEADER_SIZE (sizeof(AllocHeader))
+
+static const size_t BUCKET_SIZES[GPA_NUM_BUCKETS] = {
+    16, 32, 64, 128, 256, 512, 1024, 2048, 4096
+};
+
+GeneralPurposeAllocator *crow_gpa_create(void) {
+    GeneralPurposeAllocator *gpa = malloc(sizeof(*gpa));
+    if (!gpa) return NULL;
+    crow_gpa_init(gpa);
+    return gpa;
+}
+
+size_t crow_gpa_destroy(GeneralPurposeAllocator *gpa) {
+    if (!gpa) return 0;
+    size_t leaks = crow_gpa_deinit(gpa);
+    free(gpa);
+    return leaks;
+}
+
+void crow_gpa_init(GeneralPurposeAllocator *gpa) {
+    memset(gpa, 0, sizeof(*gpa));
+    for (int i = 0; i < GPA_NUM_BUCKETS; i++) {
+        gpa->buckets[i].slot_payload_size = BUCKET_SIZES[i];
+        gpa->buckets[i].free_list = NULL;
+        gpa->buckets[i].slabs = NULL;
+        gpa->buckets[i].slots_per_slab = GPA_SLOTS_PER_SLAB;
+    }
+}
+
+static int bucket_index_for_size(size_t size) {
+    for (int i = 0; i < GPA_NUM_BUCKETS; i++) {
+        if (size <= BUCKET_SIZES[i]) return i;
+    }
+    return -1; /* too big: goes to large-allocation path */
+}
+
+static void live_list_push(GeneralPurposeAllocator *gpa, AllocHeader *h) {
+    h->prev = NULL;
+    h->next = gpa->live_list;
+    if (gpa->live_list) gpa->live_list->prev = h;
+    gpa->live_list = h;
+}
+
+static void live_list_remove(GeneralPurposeAllocator *gpa, AllocHeader *h) {
+    if (h->prev) h->prev->next = h->next;
+    else gpa->live_list = h->next;
+    if (h->next) h->next->prev = h->prev;
+}
+
+/* Grow a bucket by malloc'ing one new slab and threading all of its
+ * slots onto the bucket's free list. */
+static int bucket_grow(Bucket *b, size_t *bytes_from_os) {
+    size_t slot_total = GPA_HEADER_SIZE + b->slot_payload_size;
+    size_t slab_bytes = slot_total * b->slots_per_slab;
+
+    void *mem = malloc(slab_bytes);
+    if (!mem) return 0;
+
+    Slab *slab = malloc(sizeof(Slab));
+    if (!slab) {
+        free(mem);
+        return 0;
+    }
+    slab->base = mem;
+    slab->next = b->slabs;
+    b->slabs = slab;
+
+    for (size_t i = 0; i < b->slots_per_slab; i++) {
+        unsigned char *slot = (unsigned char *) mem + i * slot_total;
+        AllocHeader *h = (AllocHeader *) slot;
+        h->magic = GPA_MAGIC_FREED;
+        h->bucket_index = -2; /* -2 == "never used yet", harmless placeholder */
+        void *payload = slot + GPA_HEADER_SIZE;
+        FreeNode *node = (FreeNode *) payload;
+        node->next = b->free_list;
+        b->free_list = node;
+    }
+
+    *bytes_from_os += slab_bytes + sizeof(Slab);
+    return 1;
+}
+
+void *crow_gpa_alloc(GeneralPurposeAllocator *gpa, size_t size) {
+    if (size == 0) size = 1;
+    gpa->alloc_count++;
+
+    int idx = bucket_index_for_size(size);
+
+    if (idx == -1) {
+        /* Large allocation: direct malloc, header glued on front. */
+        void *mem = malloc(GPA_HEADER_SIZE + size);
+        if (!mem) return NULL;
+        AllocHeader *h = (AllocHeader *) mem;
+        h->size = size;
+        h->bucket_index = -1;
+        h->magic = GPA_MAGIC_ALIVE;
+        live_list_push(gpa, h);
+
+        gpa->live_allocations++;
+        gpa->total_bytes_requested += size;
+        gpa->total_bytes_from_os += GPA_HEADER_SIZE + size;
+
+        void *payload = (unsigned char *) mem + GPA_HEADER_SIZE;
+        memset(payload, GPA_POISON_ALLOC, size);
+        return payload;
+    }
+
+    Bucket *b = &gpa->buckets[idx];
+    if (!b->free_list) {
+        if (!bucket_grow(b, &gpa->total_bytes_from_os)) return NULL;
+    }
+
+    FreeNode *node = b->free_list;
+    b->free_list = node->next;
+
+    void *payload = (void *) node;
+    AllocHeader *h = (AllocHeader *) ((unsigned char *) payload - GPA_HEADER_SIZE);
+    h->size = size;
+    h->bucket_index = idx;
+    h->magic = GPA_MAGIC_ALIVE;
+    live_list_push(gpa, h);
+
+    gpa->live_allocations++;
+    gpa->total_bytes_requested += size;
+
+    memset(payload, GPA_POISON_ALLOC, b->slot_payload_size);
+    return payload;
+}
+
+void crow_gpa_free(GeneralPurposeAllocator *gpa, void *ptr) {
+    if (!ptr) return;
+    gpa->free_count++;
+
+    AllocHeader *h = (AllocHeader *) ((unsigned char *) ptr - GPA_HEADER_SIZE);
+
+    if (h->magic == GPA_MAGIC_FREED) {
+        fprintf(stderr,
+                "[gpa] FATAL: double free detected at %p (size=%zu)\n",
+                ptr, h->size);
+        abort();
+    }
+    if (h->magic != GPA_MAGIC_ALIVE) {
+        fprintf(stderr,
+                "[gpa] FATAL: free() on invalid/corrupted pointer %p "
+                "(bad header magic 0x%x)\n", ptr, h->magic);
+        abort();
+    }
+
+    live_list_remove(gpa, h);
+    gpa->live_allocations--;
+    gpa->total_bytes_requested -= h->size;
+
+    if (h->bucket_index == -1) {
+        h->magic = GPA_MAGIC_FREED;
+        free(h); /* frees header + payload together */
+        return;
+    }
+
+    Bucket *b = &gpa->buckets[h->bucket_index];
+    memset(ptr, GPA_POISON_FREE, b->slot_payload_size);
+    h->magic = GPA_MAGIC_FREED;
+
+    FreeNode *node = (FreeNode *) ptr;
+    node->next = b->free_list;
+    b->free_list = node;
+}
+
+void *crow_gpa_realloc(GeneralPurposeAllocator *gpa, void *ptr, size_t new_size) {
+    if (!ptr) return crow_gpa_alloc(gpa, new_size);
+    if (new_size == 0) {
+        crow_gpa_free(gpa, ptr);
+        return NULL;
+    }
+
+    AllocHeader *h = (AllocHeader *) ((unsigned char *) ptr - GPA_HEADER_SIZE);
+    if (h->magic != GPA_MAGIC_ALIVE) {
+        fprintf(stderr, "[gpa] FATAL: realloc() on invalid pointer %p\n", ptr);
+        abort();
+    }
+
+    /* If it still fits in the same bucket's slot, just update size. */
+    if (h->bucket_index >= 0) {
+        size_t cap = gpa->buckets[h->bucket_index].slot_payload_size;
+        if (new_size <= cap) {
+            gpa->total_bytes_requested += (new_size - h->size);
+            h->size = new_size;
+            return ptr;
+        }
+    }
+
+    void *new_ptr = crow_gpa_alloc(gpa, new_size);
+    if (!new_ptr) return NULL;
+    size_t copy = h->size < new_size ? h->size : new_size;
+    memcpy(new_ptr, ptr, copy);
+    crow_gpa_free(gpa, ptr);
+    return new_ptr;
+}
+
+size_t crow_gpa_deinit(GeneralPurposeAllocator *gpa) {
+    size_t leaks = 0;
+    for (AllocHeader *h = gpa->live_list; h; h = h->next) {
+        leaks++;
+        void *payload = (unsigned char *) h + GPA_HEADER_SIZE;
+        if (h->bucket_index == -1) {
+            fprintf(stderr,
+                    "[gpa] LEAK: %p, %zu bytes (large allocation)\n",
+                    payload, h->size);
+        } else {
+            fprintf(stderr,
+                    "[gpa] LEAK: %p, %zu bytes (bucket class %zu)\n",
+                    payload, h->size,
+                    gpa->buckets[h->bucket_index].slot_payload_size);
+        }
+    }
+
+    /* Free large allocations still on the live list (their backing
+     * memory is just malloc(header+payload), one free() each). */
+    AllocHeader *h = gpa->live_list;
+    while (h) {
+        AllocHeader *next = h->next;
+        if (h->bucket_index == -1) free(h);
+        h = next;
+    }
+
+    for (int i = 0; i < GPA_NUM_BUCKETS; i++) {
+        Slab *s = gpa->buckets[i].slabs;
+        while (s) {
+            Slab *next = s->next;
+            free(s->base);
+            free(s);
+            s = next;
+        }
+    }
+
+    memset(gpa, 0, sizeof(*gpa));
+    return leaks;
+}
+GeneralPurposeAllocator crowc_gpa;
 
 typedef struct crowc_StringNode crowc_StringNode;
 typedef struct crowc_StringList crowc_StringList;
@@ -21375,7 +23345,7 @@ bool crowc_compile_file(char* input_path, char* output_path);
 #line 479 "/home/andydevs69420/Documents/crowc/bootstrap/crowc.rv"
 int32_t crowc_run_cli(int32_t argc, char** argv);
 #line 514 "/home/andydevs69420/Documents/crowc/bootstrap/crowc.rv"
-int32_t crowc_main(int32_t argc, char** argv);
+void crowc_main(int32_t argc, char** argv);
 
 #line 17 "/home/andydevs69420/Documents/crowc/bootstrap/crowc.rv"
 struct crowc_StringNode {
@@ -21414,7 +23384,7 @@ crowc_StringNode crowc_StringNode__create(crowc_StringNode i) {
 }
 
 crowc_StringNode* crowc_StringNode__new(crowc_StringNode i) {
-    crowc_StringNode* instance = (crowc_StringNode*)malloc(sizeof(crowc_StringNode));
+    crowc_StringNode* instance = (crowc_StringNode*)crow_gpa_alloc(&crowc_gpa, sizeof(crowc_StringNode));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -21425,7 +23395,7 @@ crowc_StringNode* crowc_StringNode__new(crowc_StringNode i) {
 }
 
 void crowc_StringNode_free(crowc_StringNode* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -21439,7 +23409,7 @@ crowc_StringList crowc_StringList__create(crowc_StringList i) {
 }
 
 crowc_StringList* crowc_StringList__new(crowc_StringList i) {
-    crowc_StringList* instance = (crowc_StringList*)malloc(sizeof(crowc_StringList));
+    crowc_StringList* instance = (crowc_StringList*)crow_gpa_alloc(&crowc_gpa, sizeof(crowc_StringList));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -21450,7 +23420,7 @@ crowc_StringList* crowc_StringList__new(crowc_StringList i) {
 }
 
 void crowc_StringList_free(crowc_StringList* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -21464,7 +23434,7 @@ crowc_Options crowc_Options__create(crowc_Options i) {
 }
 
 crowc_Options* crowc_Options__new(crowc_Options i) {
-    crowc_Options* instance = (crowc_Options*)malloc(sizeof(crowc_Options));
+    crowc_Options* instance = (crowc_Options*)crow_gpa_alloc(&crowc_gpa, sizeof(crowc_Options));
     if (instance == NULL) {
         fprintf(stderr, "%s:%d::OOM\n", __FILE__, __LINE__);
         exit(EXIT_FAILURE);
@@ -21475,7 +23445,7 @@ crowc_Options* crowc_Options__new(crowc_Options i) {
 }
 
 void crowc_Options_free(crowc_Options* self) {
-    if (self != NULL && self->dynamic) free(self);
+    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);
 }
 
 #endif
@@ -22554,9 +24524,9 @@ int32_t crowc_run_cli(int32_t argc, char** argv) {
 }
 
 #line 514 "/home/andydevs69420/Documents/crowc/bootstrap/crowc.rv"
-int32_t crowc_main(int32_t argc, char** argv) {
+void crowc_main(int32_t argc, char** argv) {
 #line 515 "/home/andydevs69420/Documents/crowc/bootstrap/crowc.rv"
-    return crowc_run_cli(argc, argv);
+    crowc_run_cli(argc, argv);
 }
 
 void crowc_initializer(void) {
@@ -22566,6 +24536,7 @@ void crowc_initializer(void) {
 }
 
 int main(int argc, char **argv) {
+    crow_gpa_init(&crowc_gpa);
     c_initializer();
     stringbuilder_initializer();
     type_initializer();
@@ -22589,7 +24560,9 @@ int main(int argc, char **argv) {
     process_initializer();
     glob_initializer();
     crowc_initializer();
-    return crowc_main(argc, argv);
+    crowc_main(argc, argv);
+    crow_gpa_deinit(&crowc_gpa);
+    return 0;
 }
 
 #endif

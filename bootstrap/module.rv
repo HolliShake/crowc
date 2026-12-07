@@ -55,7 +55,7 @@ fn remove_last_path_part(parts: *PathList): void {
     if (parts.tail == null) parts.head = null;
     else parts.tail.next = null;
     c.memory_free(removed.value);
-    c.memory_free(removed);
+    removed.free();
 }
 
 fn normalize_path(path: str): str {
