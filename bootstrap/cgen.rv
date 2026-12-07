@@ -1830,7 +1830,7 @@ fn generate_program_internal(
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
         if (actual.kind == ast.ast_include_declaration) {
             const path: str = actual.a.value;
-            if (!(state.gpa_runtime_required
+            if (!(state.gpa_header_include
                 && type.string_equal(decode_string_literal(path), "gpa.h"))) {
                 const length: usize = c.string_length(path);
                 append(body, "#include ");

@@ -27,6 +27,7 @@ struct StringList {
 struct Options {
     pub file: str;
     pub output: str;
+    pub pexe_path: str;
     pub transpile: bool;
     pub run: bool;
     pub lsp_serve: bool;
@@ -312,6 +313,7 @@ fn compile_with_options(options: *Options): i32 {
     }
 
     const state: *transformer.Transformer = transformer.create_transformer();
+    transformer.set_pexe_path(state, options.pexe_path);
     transformer.set_source_file(state, source);
     const module_name: str = modules.module_name_from_path(options.file);
     const generated: str = cgen.generate(state, program, module_name, true);
@@ -468,6 +470,7 @@ pub fn compile_file(input_path: str, output_path: str): bool {
     const options: *Options = new Options {
         file = input_path,
         output = output_path,
+        pexe_path = null,
         library_paths = new StringList {},
         libraries = new StringList {},
         c_sources = new StringList {},
@@ -478,6 +481,7 @@ pub fn compile_file(input_path: str, output_path: str): bool {
 
 pub fn run_cli(argc: i32, argv: **char): i32 {
     const options: *Options = new Options {
+        pexe_path = null,
         library_paths = new StringList {},
         libraries = new StringList {},
         c_sources = new StringList {},
@@ -507,6 +511,12 @@ pub fn run_cli(argc: i32, argv: **char): i32 {
     if (options.file == null) {
         print_help();
         return 0;
+    }
+    if (argc > 0 && argv[0] != null) {
+        const executable_path: str = path.absolute(argv[0]);
+        if (executable_path != null) {
+            options.pexe_path = path.dirname(executable_path);
+        }
     }
     return compile_with_options(options);
 }

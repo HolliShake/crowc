@@ -7,6 +7,7 @@ import "./parser.rv" as parser;
 import "./module.rv" as modules;
 import "core:file/fileio" as fileio;
 import "core:c" as c;
+import "core:path/path" as path;
 import "core:stringbuilder" as stringbuilder;
 
 pub struct LinkLibrary {
@@ -18,6 +19,7 @@ pub struct Transformer {
     pub global_scope: *scope.Scope;
     pub require_main: bool;
     pub source_file: *sourcefile.SourceFile;
+    pub pexe_path: str;
     pub module_name: str;
     pub return_type: *type.TypeTag;
     pub current_method_owner: *type.TypeTag;
@@ -34,6 +36,7 @@ pub struct Transformer {
     pub link_libraries: *LinkLibrary;
     pub link_libraries_tail: *LinkLibrary;
     pub gpa_runtime_required: bool;
+    pub gpa_header_include: bool;
     pub gpa_runtime_header: str;
     pub gpa_runtime_source: str;
 }
@@ -82,6 +85,10 @@ pub fn create_scope(parent: *scope.Scope): *scope.Scope {
 
 pub fn set_source_file(state: *Transformer, file: *sourcefile.SourceFile): void {
     if (state != null) state.source_file = file;
+}
+
+pub fn set_pexe_path(state: *Transformer, path: str): void {
+    if (state != null) state.pexe_path = path;
 }
 
 pub fn add_link_library(state: *Transformer, name: str): void {
@@ -151,6 +158,20 @@ fn append_module(state: *Transformer, module: *modules.Module): void {
 
 fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
     if (state == null || state.source_file == null) return null;
+    if (state.pexe_path != null) {
+        const builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        if (!builder.append(state.pexe_path)
+            || !builder.append("/core/gpa/")
+            || !builder.append(filename)) {
+            builder.free();
+            return null;
+        }
+        const path: str = builder.to_string();
+        builder.free();
+        return path;
+    }
+
     const module_path: str = modules.resolve_module_path(
         state.source_file.file_path, "core:gpa/gpa.rv"
     );
@@ -184,6 +205,89 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
     return path;
 }
 
+fn is_gpa_module_source(state: *Transformer): bool {
+    if (state == null || state.source_file == null) return false;
+    return type.string_equal(
+        state.source_file.file_path, "core/gpa/gpa.rv"
+    ) || type.string_equal(
+        state.source_file.file_path, gpa_runtime_file_path(state, "gpa.rv")
+    );
+}
+
+fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
+    if (state == null || state.source_file == null
+        || include_node == null || include_node.a == null) {
+        return false;
+    }
+    const header: str = modules.decode_string(include_node.a.value);
+    if (type.string_equal(header, "gpa.h")
+        && is_gpa_module_source(state)) return true;
+    if (header == null || c.string_find(header, "gpa.h") == null) {
+        return false;
+    }
+
+    const source_directory: str = path.dirname(state.source_file.file_path);
+    if (source_directory == null) {
+        set_error(state, include_node, "unable to resolve GPA header include path");
+        return false;
+    }
+    const joined_header: str = path.join(source_directory, header);
+    if (joined_header == null) {
+        c.memory_free(source_directory as *void);
+        set_error(state, include_node, "unable to resolve GPA header include path");
+        return false;
+    }
+    const include_path: str = path.absolute(joined_header);
+    if (include_path == null) {
+        c.memory_free(source_directory as *void);
+        c.memory_free(joined_header as *void);
+        set_error(state, include_node, "unable to resolve GPA header include path");
+        return false;
+    }
+    const runtime_header: str = gpa_runtime_file_path(state, "gpa.h");
+    if (runtime_header == null) {
+        c.memory_free(source_directory as *void);
+        c.memory_free(joined_header as *void);
+        c.memory_free(include_path as *void);
+        set_error(state, include_node, "unable to resolve GPA header include path");
+        return false;
+    }
+    const expected_path: str = path.absolute(runtime_header);
+    if (expected_path == null) {
+        set_error(state, include_node, "unable to resolve GPA header include path");
+        c.memory_free(source_directory as *void);
+        c.memory_free(joined_header as *void);
+        c.memory_free(include_path as *void);
+        c.memory_free(runtime_header as *void);
+        return false;
+    }
+    const matches: bool = type.string_equal(include_path, expected_path);
+    c.memory_free(source_directory as *void);
+    c.memory_free(joined_header as *void);
+    c.memory_free(include_path as *void);
+    c.memory_free(runtime_header as *void);
+    c.memory_free(expected_path as *void);
+    return matches;
+}
+
+fn set_gpa_runtime_missing_error(
+    state: *Transformer,
+    node: *ast.Ast,
+    path: str
+): void {
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!builder.append("required GPA runtime file not found: ")
+        || !builder.append(path)) {
+        builder.free();
+        set_error(state, node, "required GPA runtime file not found");
+        return;
+    }
+    const message: str = builder.to_string();
+    builder.free();
+    set_error(state, node, message);
+}
+
 fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     if (state == null) return false;
     if (state.gpa_runtime_required) return true;
@@ -199,19 +303,13 @@ fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     let header_file: fileio.File = fileio.file(header_path);
     header_file.read();
     if (header_file.file_data == null) {
-        set_error(
-            state, node,
-            "required GPA runtime file not found: Pexe_path/core/gpa/gpa.h"
-        );
+        set_gpa_runtime_missing_error(state, node, header_path);
         return false;
     }
     let source_file: fileio.File = fileio.file(source_path);
     source_file.read();
     if (source_file.file_data == null) {
-        set_error(
-            state, node,
-            "required GPA runtime file not found: Pexe_path/core/gpa/gpa.c"
-        );
+        set_gpa_runtime_missing_error(state, node, source_path);
         return false;
     }
 
@@ -282,6 +380,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             }
             const module_state: *Transformer = create_transformer();
             module_state.require_main = false;
+            module_state.pexe_path = state.pexe_path;
             const module_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
                 file_path = path,
                 file_data = module_file.file_data
@@ -1411,9 +1510,12 @@ fn register_c_include(
     state: *Transformer,
     include_node: *ast.Ast
 ): bool {
-    const header: str = modules.decode_string(include_node.a.value);
-    if (type.string_equal(header, "gpa.h")
-        && !load_gpa_runtime(state, include_node)) return false;
+    const gpa_header: bool = is_gpa_header_include(state, include_node);
+    if (state.error_message != null) return false;
+    if (gpa_header) {
+        if (!load_gpa_runtime(state, include_node)) return false;
+        state.gpa_header_include = true;
+    }
     let declaration: *ast.Ast = include_node.b;
     while (declaration != null) {
         if (declaration.kind == ast.ast_c_function_prototype) {
