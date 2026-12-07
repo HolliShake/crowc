@@ -95,6 +95,8 @@ from compiler.typetag import (
     Void,
     can_cast,
     can_store,
+    dereference_type,
+    pointer_type,
     same_type,
 )
 
@@ -1299,6 +1301,21 @@ def _integer_range(data_type: TypeTag) -> tuple[int, int]:
 def _unary_type(p: Parser, ast: Ast) -> TypeTag:
     operand = ast.a.data_type
 
+    if ast.ast_type == AstType.UNARYADDRESS:
+        if not is_assignable(ast.a):
+            _type_error(p, ast.a, "cannot take the address of this expression")
+        return pointer_type(operand)
+
+    if ast.ast_type == AstType.UNARYDEREFERENCE:
+        if isinstance(operand, Str):
+            ast.is_const = True
+            return Char()
+        if not isinstance(operand, PointerType) or isinstance(
+            operand.element_type, Void
+        ):
+            _type_error(p, ast, "dereference requires a pointer to an object")
+        return dereference_type(operand)
+
     if ast.ast_type == AstType.UNARYNOT:
         _require(p, ast, _is_scalar(operand))
         return Bool()
@@ -1864,7 +1881,7 @@ def _lower_array_set(
     )
     method_type.method_name = "set"
     _check_arguments(p, method_type, call)
-    if not _is_assignable(receiver):
+    if not is_assignable(receiver):
         _type_error(p, member, "cannot call 'set': the array is not assignable")
 
     t.array_set_types[array_type.C()] = array_type
@@ -2247,7 +2264,7 @@ def _visit_method_call(
 
     if not is_pointer:
         # The method gets `self` by address, so it needs changeable storage.
-        if not _is_assignable(receiver):
+        if not is_assignable(receiver):
             _type_error(
                 p,
                 receiver,
@@ -2406,32 +2423,40 @@ def _visit_expression_list(
     )
 
 
-def _is_assignable(node: Ast) -> bool:
+def is_assignable(node: Ast) -> bool:
     """Return True if `node` names storage that may be changed."""
+    if node is None:
+        return False
+
     if node.ast_type == AstType.PARENTHESIZED:
-        return _is_assignable(node.a)
+        return is_assignable(node.a)
 
     if node.ast_type == AstType.IDN:
-        return not node.is_const  # functions are registered as constants
+        return not node.is_const and not isinstance(node.data_type, FunctionType)
 
     if node.ast_type == AstType.MEMBER:
         if isinstance(node.data_type, FunctionType):
             return False
         # Through a pointer, a constant pointer does not make the field constant.
-        return isinstance(node.a.data_type, PointerType) or _is_assignable(node.a)
+        return isinstance(node.a.data_type, PointerType) or is_assignable(node.a)
 
     if node.ast_type == AstType.INDEX:
         container = node.a.data_type
         if isinstance(container, ArrayType):
-            return _is_assignable(node.a)  # items are part of the array
+            return is_assignable(node.a)  # items are part of the array
         # Text is read-only; a pointer's target may be changed.
         return isinstance(container, PointerType)
+
+    if node.ast_type == AstType.UNARYDEREFERENCE:
+        return isinstance(node.a.data_type, PointerType) and not isinstance(
+            node.a.data_type.element_type, Void
+        )
 
     return False
 
 
 def _require_assignable(p: Parser, node: Ast) -> None:
-    if not _is_assignable(node):
+    if not is_assignable(node):
         _type_error(p, node, "cannot assign to this expression")
 
 

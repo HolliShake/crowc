@@ -16,6 +16,7 @@ import "core:path/path" as path;
 
 struct StringNode {
     pub value: str;
+    pub owns_value: bool;
     pub next: *StringNode;
 }
 
@@ -28,6 +29,8 @@ struct Options {
     pub file: str;
     pub output: str;
     pub pexe_path: str;
+    pub file_owned: bool;
+    pub output_owned: bool;
     pub transpile: bool;
     pub run: bool;
     pub lsp_serve: bool;
@@ -37,12 +40,46 @@ struct Options {
     pub resolved_c_sources: *StringList;
 }
 
-fn append_string(list: *StringList, value: str): void {
-    if (contains_string(list, value)) return;
-    const node: *StringNode = new StringNode { value = value };
+fn append_string(list: *StringList, value: str, owns_value: bool): void {
+    if (contains_string(list, value)) {
+        if (owns_value) c.memory_free(value as *void);
+        return;
+    }
+    const node: *StringNode = new StringNode {
+        value = value,
+        owns_value = owns_value
+    };
+    if (node == null) {
+        if (owns_value) c.memory_free(value as *void);
+        return;
+    }
     if (list.tail == null) list.head = node;
     else list.tail.next = node;
     list.tail = node;
+}
+
+fn destroy_string_list(list: *StringList): void {
+    if (list == null) return;
+    let node: *StringNode = list.head;
+    while (node != null) {
+        const next: *StringNode = node.next;
+        if (node.owns_value) c.memory_free(node.value as *void);
+        node.free();
+        node = next;
+    }
+    list.free();
+}
+
+fn destroy_options(options: *Options): void {
+    if (options == null) return;
+    destroy_string_list(options.library_paths);
+    destroy_string_list(options.libraries);
+    destroy_string_list(options.c_sources);
+    destroy_string_list(options.resolved_c_sources);
+    if (options.file_owned) c.memory_free(options.file as *void);
+    if (options.output_owned) c.memory_free(options.output as *void);
+    c.memory_free(options.pexe_path as *void);
+    options.free();
 }
 
 fn equal(left: str, right: str): bool {
@@ -130,6 +167,7 @@ fn parse_options(argc: i32, argv: **char, options: *Options): i32 {
         const argument: str = argv[index];
         let option: str = argument;
         let value: str = null;
+        let value_owned: bool = false;
         if (equal(argument, "-f") || equal(argument, "--file")) {
             option = "-f";
         } else if (equal(argument, "-o") || equal(argument, "--out")) {
@@ -142,21 +180,36 @@ fn parse_options(argc: i32, argv: **char, options: *Options): i32 {
             option = "-s";
         } else {
             value = inline_option_value(argument, "-f", "--file");
-            if (value != null) option = "-f";
+            if (value != null) {
+                option = "-f";
+                value_owned = true;
+            }
             else {
                 value = inline_option_value(argument, "-o", "--out");
-                if (value != null) option = "-o";
+                if (value != null) {
+                    option = "-o";
+                    value_owned = true;
+                }
                 else {
                     value = short_option_value(argument, "-L");
-                    if (value != null) option = "-L";
+                    if (value != null) {
+                        option = "-L";
+                        value_owned = true;
+                    }
                     else {
                         value = short_option_value(argument, "-l");
-                        if (value != null) option = "-l";
+                        if (value != null) {
+                            option = "-l";
+                            value_owned = true;
+                        }
                         else {
                             value = inline_option_value(
                                 argument, "-s", "--source"
                             );
-                            if (value != null) option = "-s";
+                            if (value != null) {
+                                option = "-s";
+                                value_owned = true;
+                            }
                         }
                     }
                 }
@@ -183,15 +236,24 @@ fn parse_options(argc: i32, argv: **char, options: *Options): i32 {
                 value = argv[index];
             }
             if (equal(option, "-f")) {
+                if (options.file_owned) c.memory_free(options.file as *void);
                 options.file = value;
+                options.file_owned = value_owned;
+                value_owned = false;
             } else if (equal(option, "-o")) {
+                if (options.output_owned) c.memory_free(options.output as *void);
                 options.output = value;
+                options.output_owned = value_owned;
+                value_owned = false;
             } else if (equal(option, "-L")) {
-                append_string(options.library_paths, value);
+                append_string(options.library_paths, value, value_owned);
+                value_owned = false;
             } else if (equal(option, "-l")) {
-                append_string(options.libraries, value);
+                append_string(options.libraries, value, value_owned);
+                value_owned = false;
             } else {
-                append_string(options.c_sources, value);
+                append_string(options.c_sources, value, value_owned);
+                value_owned = false;
             }
         } else {
             c.console_write_error_string("error: unrecognized argument: ");
@@ -240,6 +302,20 @@ fn write_text(path: str, text: str): bool {
     return written == length && closed == 0;
 }
 
+fn destroy_compilation(
+    state: *transformer.Transformer,
+    parsed: *parser.Parser,
+    source: *sourcefile.SourceFile,
+    input: *fileio.File,
+    module_name: str
+): void {
+    transformer.destroy(state);
+    parser.destroy(parsed);
+    if (source != null) source.free();
+    if (input != null) input.destroy();
+    c.memory_free(module_name as *void);
+}
+
 fn contains_string(list: *StringList, value: str): bool {
     let node: *StringNode = list.head;
     while (node != null) {
@@ -274,7 +350,7 @@ fn resolve_c_sources(options: *Options): bool {
                 c.console_write_error_string("error: unable to resolve C source path\n");
                 return false;
             }
-            append_string(options.resolved_c_sources, absolute_match);
+            append_string(options.resolved_c_sources, absolute_match, true);
             match = match.next;
         }
         source_globs.free_sources(result.paths);
@@ -286,10 +362,14 @@ fn resolve_c_sources(options: *Options): bool {
 fn compile_with_options(options: *Options): i32 {
     if (options.file == null) return report_cli_error("--file is required");
 
-    options.file = path.absolute(options.file);
-    if (options.file == null) {
+    const resolved_file: str = path.absolute(options.file);
+    if (resolved_file == null) {
         return report_cli_error("unable to resolve source file path");
     }
+    if (options.file_owned) c.memory_free(options.file as *void);
+    options.file = resolved_file;
+    options.file_owned = true;
+
     let input: fileio.File = fileio.file(options.file);
     input.read();
     if (input.file_data == null) {
@@ -308,7 +388,7 @@ fn compile_with_options(options: *Options): i32 {
         error.raise_compile_error(
             source, parsed.error, parsed.error_line, parsed.error_column
         );
-        input.destroy();
+        destroy_compilation(null, parsed, source, &input, null);
         return 1;
     }
 
@@ -318,12 +398,12 @@ fn compile_with_options(options: *Options): i32 {
     const module_name: str = modules.module_name_from_path(options.file);
     const generated: str = cgen.generate(state, program, module_name, true);
     if (generated == null) {
-        input.destroy();
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
     if (!resolve_c_sources(options)) {
         c.memory_free(generated);
-        input.destroy();
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
 
@@ -337,13 +417,15 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string("error: failed to write output: ");
             if (output_path != null) c.console_write_error_string(output_path);
             c.console_write_error_string("\n");
+            c.memory_free(output_path as *void);
             c.memory_free(generated);
-            input.destroy();
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
         io.println(output_path);
+        c.memory_free(output_path as *void);
         c.memory_free(generated);
-        input.destroy();
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 0;
     }
 
@@ -466,51 +548,68 @@ fn compile_with_options(options: *Options): i32 {
     return 0;
 }
 
+fn finish_cli(options: *Options, status: i32): i32 {
+    destroy_options(options);
+    return status;
+}
+
 pub fn compile_file(input_path: str, output_path: str): bool {
     const options: *Options = new Options {
         file = input_path,
         output = output_path,
         pexe_path = null,
+        file_owned = false,
+        output_owned = false,
         library_paths = new StringList {},
         libraries = new StringList {},
         c_sources = new StringList {},
         resolved_c_sources = new StringList {}
     };
-    return compile_with_options(options) == 0;
+    const status: i32 = compile_with_options(options);
+    destroy_options(options);
+    return status == 0;
 }
 
 pub fn run_cli(argc: i32, argv: **char): i32 {
     const options: *Options = new Options {
         pexe_path = null,
+        file_owned = false,
+        output_owned = false,
         library_paths = new StringList {},
         libraries = new StringList {},
         c_sources = new StringList {},
         resolved_c_sources = new StringList {}
     };
     const parsed: i32 = parse_options(argc, argv, options);
-    if (parsed >= 0) return parsed;
+    if (parsed >= 0) return finish_cli(options, parsed);
     if (options.lsp_serve) {
         if (options.file != null || options.output != null
             || options.transpile || options.run
             || options.library_paths.head != null
             || options.libraries.head != null
             || options.c_sources.head != null) {
-            return report_cli_error("--lsp-serve cannot be used with compilation options");
+            return finish_cli(
+                options,
+                report_cli_error("--lsp-serve cannot be used with compilation options")
+            );
         }
+        destroy_options(options);
         return lsp.serve();
     }
     if (options.transpile && options.file == null) {
-        return report_cli_error("--transpile requires --file");
+        return finish_cli(options, report_cli_error("--transpile requires --file"));
     }
     if (options.run && options.file == null) {
-        return report_cli_error("--run requires --file");
+        return finish_cli(options, report_cli_error("--run requires --file"));
     }
     if (options.transpile && options.run) {
-        return report_cli_error("--run cannot be used with --transpile");
+        return finish_cli(
+            options, report_cli_error("--run cannot be used with --transpile")
+        );
     }
     if (options.file == null) {
         print_help();
-        return 0;
+        return finish_cli(options, 0);
     }
     if (argc > 0 && argv[0] != null) {
         const executable_path: str = path.absolute(argv[0]);
@@ -518,7 +617,7 @@ pub fn run_cli(argc: i32, argv: **char): i32 {
             options.pexe_path = path.dirname(executable_path);
         }
     }
-    return compile_with_options(options);
+    return finish_cli(options, compile_with_options(options));
 }
 
 fn main(argc: i32, argv: **char): void {

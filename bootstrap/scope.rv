@@ -23,12 +23,39 @@ pub struct Variable {
 pub struct Scope {
     pub kind: i32;
     pub parent: *Scope;
+    pub children: *Scope;
+    pub next_sibling: *Scope;
     pub variables: *Variable;
     pub variables_tail: *Variable;
 }
 
 pub fn create_scope(kind: i32, parent: *Scope): *Scope {
-    return new Scope { kind = kind, parent = parent };
+    const child: *Scope = new Scope { kind = kind, parent = parent };
+    if (parent != null) {
+        child.next_sibling = parent.children;
+        parent.children = child;
+    }
+    return child;
+}
+
+pub fn destroy(scope: *Scope, destroyer: *type.TypeDestroyer): void {
+    if (scope == null) return;
+
+    let child: *Scope = scope.children;
+    while (child != null) {
+        const next: *Scope = child.next_sibling;
+        destroy(child, destroyer);
+        child = next;
+    }
+
+    let variable: *Variable = scope.variables;
+    while (variable != null) {
+        const next: *Variable = variable.next;
+        type.add_to_destroyer(destroyer, variable.data_type);
+        variable.free();
+        variable = next;
+    }
+    scope.free();
 }
 
 pub fn find_local(scope: *Scope, name: str): *Variable {

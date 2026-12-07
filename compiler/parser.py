@@ -436,6 +436,8 @@ _UNARY_AST_TYPES: dict[str, AstType] = {
     "++": AstType.UNARYPLUS2,
     "-": AstType.UNARYMINUS,
     "--": AstType.UNARYMINUS2,
+    "&": AstType.UNARYADDRESS,
+    "*": AstType.UNARYDEREFERENCE,
 }
 
 _UNARY_OPERATORS = tuple(_UNARY_AST_TYPES)

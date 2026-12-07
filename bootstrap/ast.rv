@@ -87,6 +87,8 @@ pub const ast_return_statement: i32 = 84;
 pub const ast_empty_statement: i32 = 85;
 pub const ast_expression_statement: i32 = 86;
 pub const ast_program: i32 = 87;
+pub const ast_unaryaddress: i32 = 88;
+pub const ast_unarydereference: i32 = 89;
 
 pub struct Ast {
     pub kind: i32;
@@ -116,4 +118,5 @@ pub struct Ast {
     pub c_type_override: str;
     pub generic_type_guard: str;
     pub generic_function_guard: str;
+    pub allocation_next: *Ast;
 }

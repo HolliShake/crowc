@@ -39,6 +39,12 @@ pub struct TypeTag {
     pub method_name: str;
     pub has_dynamic: bool;
     pub next: *TypeTag;
+    pub destroyed: bool;
+    pub destroy_next: *TypeTag;
+}
+
+pub struct TypeDestroyer {
+    pub types: *TypeTag;
 }
 
 pub struct TypeField {
@@ -156,6 +162,11 @@ pub fn pointer_type(element_type: *TypeTag): *TypeTag {
     return result;
 }
 
+pub fn dereference_type(pointer: *TypeTag): *TypeTag {
+    if (pointer == null || pointer.kind != type_pointer) return null;
+    return pointer.element_type;
+}
+
 pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
     if (element_type == null || length == 0 || length > 2147483647) return null;
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
@@ -219,6 +230,59 @@ pub fn error_type(): *TypeTag {
     append_field(result, create_field("line", named_type("i32"), true));
     append_field(result, create_field("column", named_type("i32"), true));
     return result;
+}
+
+pub fn add_to_destroyer(
+    destroyer: *TypeDestroyer,
+    data_type: *TypeTag
+): void {
+    if (destroyer == null || data_type == null || data_type.destroyed) return;
+    data_type.destroyed = true;
+    data_type.destroy_next = destroyer.types;
+    destroyer.types = data_type;
+
+    add_to_destroyer(destroyer, data_type.element_type);
+    add_to_destroyer(destroyer, data_type.return_type);
+    add_to_destroyer(destroyer, data_type.wrapped_type);
+
+    let field: *TypeField = data_type.fields as *TypeField;
+    while (field != null) {
+        add_to_destroyer(destroyer, field.data_type);
+        field = field.next as *TypeField;
+    }
+
+    let parameter: *FunctionParameter =
+        data_type.parameters as *FunctionParameter;
+    while (parameter != null) {
+        add_to_destroyer(destroyer, parameter.data_type);
+        parameter = parameter.next as *FunctionParameter;
+    }
+    add_to_destroyer(destroyer, data_type.next);
+}
+
+pub fn finish_destroyer(destroyer: *TypeDestroyer): void {
+    if (destroyer == null) return;
+    let data_type: *TypeTag = destroyer.types;
+    while (data_type != null) {
+        const next: *TypeTag = data_type.destroy_next;
+        let field: *TypeField = data_type.fields as *TypeField;
+        while (field != null) {
+            const next_field: *TypeField = field.next as *TypeField;
+            field.free();
+            field = next_field;
+        }
+        let parameter: *FunctionParameter =
+            data_type.parameters as *FunctionParameter;
+        while (parameter != null) {
+            const next_parameter: *FunctionParameter =
+                parameter.next as *FunctionParameter;
+            parameter.free();
+            parameter = next_parameter;
+        }
+        data_type.free();
+        data_type = next;
+    }
+    destroyer.types = null;
 }
 
 fn append_hex6(builder: *stringbuilder.StringBuilder, value: i32): bool {

@@ -34,6 +34,8 @@ class AstType(enum.Enum):
     UNARYMINUS           = enum.auto()
     UNARYPLUS2           = enum.auto()
     UNARYMINUS2          = enum.auto()
+    UNARYADDRESS         = enum.auto()
+    UNARYDEREFERENCE     = enum.auto()
     # Binary
     BINMUL               = enum.auto()
     BINDIV               = enum.auto()
@@ -127,6 +129,8 @@ def is_unary_expression(ast_type: AstType) -> bool:
         AstType.UNARYMINUS,
         AstType.UNARYPLUS2,
         AstType.UNARYMINUS2,
+        AstType.UNARYADDRESS,
+        AstType.UNARYDEREFERENCE,
     }
 
 def is_binary_expression(ast_type: AstType) -> bool:
@@ -181,6 +185,8 @@ def get_operator_by_type(ast_type: AstType) -> str:
         AstType.UNARYMINUS: "-",
         AstType.UNARYPLUS2: "++",
         AstType.UNARYMINUS2: "--",
+        AstType.UNARYADDRESS: "&",
+        AstType.UNARYDEREFERENCE: "*",
         AstType.BINMUL: "*",
         AstType.BINDIV: "/",
         AstType.BINMOD: "%",

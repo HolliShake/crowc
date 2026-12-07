@@ -83,6 +83,8 @@ def executable_directories() -> list[str]:
 
 
 def executable_directory() -> str:
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
     return executable_directories()[0]
 
 

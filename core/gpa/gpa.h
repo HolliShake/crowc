@@ -45,6 +45,10 @@ typedef struct AllocHeader {
 	size_t				size; /* bytes actually requested by the caller */
 	int bucket_index; /* -1 if this is a large (direct malloc) allocation */
 	unsigned magic;	  /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+#ifdef GPA_CAPTURE_STACKS
+	void* allocation_stack[16];
+	int allocation_stack_count;
+#endif
 } AllocHeader;
 
 typedef struct GeneralPurposeAllocator {

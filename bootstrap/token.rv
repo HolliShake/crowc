@@ -14,4 +14,6 @@ pub struct ParserToken {
     pub line: i32;
     pub column: i32;
     pub position: *position.Position;
+    pub owns_value: bool;
+    pub next: *ParserToken;
 }

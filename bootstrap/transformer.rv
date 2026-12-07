@@ -19,6 +19,7 @@ pub struct Transformer {
     pub global_scope: *scope.Scope;
     pub require_main: bool;
     pub source_file: *sourcefile.SourceFile;
+    pub program: *ast.Ast;
     pub pexe_path: str;
     pub module_name: str;
     pub return_type: *type.TypeTag;
@@ -39,6 +40,7 @@ pub struct Transformer {
     pub gpa_header_include: bool;
     pub gpa_runtime_header: str;
     pub gpa_runtime_source: str;
+    pub destroyed: bool;
 }
 
 pub fn create_transformer(): *Transformer {
@@ -89,6 +91,32 @@ pub fn set_source_file(state: *Transformer, file: *sourcefile.SourceFile): void 
 
 pub fn set_pexe_path(state: *Transformer, path: str): void {
     if (state != null) state.pexe_path = path;
+}
+
+pub fn destroy(state: *Transformer): void {
+    if (state == null || state.destroyed) return;
+    state.destroyed = true;
+
+    let destroyer: type.TypeDestroyer = type.TypeDestroyer {};
+    scope.destroy(state.global_scope, &destroyer);
+    type.add_to_destroyer(&destroyer, state.error_type);
+    type.add_to_destroyer(&destroyer, state.result_types);
+    let node: *ast.Ast = state.program;
+    while (node != null) {
+        type.add_to_destroyer(&destroyer, node.data_type);
+        node = node.allocation_next;
+    }
+    type.finish_destroyer(&destroyer);
+
+    let library: *LinkLibrary = state.link_libraries;
+    while (library != null) {
+        const next: *LinkLibrary = library.next;
+        library.free();
+        library = next;
+    }
+    c.memory_free(state.gpa_runtime_header as *void);
+    c.memory_free(state.gpa_runtime_source as *void);
+    state.free();
 }
 
 pub fn add_link_library(state: *Transformer, name: str): void {
@@ -396,7 +424,11 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             };
             append_module(state, module);
             if (!load_imports(module_state, module_ast)) {
-                set_error(state, import_node, "unable to load imported module imports");
+                if (module_state.error_message != null) {
+                    set_error(state, import_node, module_state.error_message);
+                } else {
+                    set_error(state, import_node, "unable to load imported module imports");
+                }
                 return false;
             }
             if (!register_program_declarations(
@@ -1208,6 +1240,27 @@ fn transform_struct_literal(
     return node;
 }
 
+fn is_assignable(node: *ast.Ast): bool {
+    if (node == null) return false;
+    if (node.kind == ast.ast_parenthesized) return is_assignable(node.a);
+    if (node.kind == ast.ast_idn) {
+        return !node.is_const && node.data_type.kind != type.type_function;
+    }
+    if (node.kind == ast.ast_member) {
+        if (node.data_type.kind == type.type_function) return false;
+        return node.a.data_type.kind == type.type_pointer || is_assignable(node.a);
+    }
+    if (node.kind == ast.ast_index) {
+        if (node.a.data_type.kind == type.type_array) return is_assignable(node.a);
+        return node.a.data_type.kind == type.type_pointer;
+    }
+    if (node.kind == ast.ast_unarydereference) {
+        return node.a.data_type.kind == type.type_pointer
+            && node.a.data_type.element_type.kind != type.type_void;
+    }
+    return false;
+}
+
 pub fn transform_expression(
     state: *Transformer,
     current_scope: *scope.Scope,
@@ -1323,12 +1376,30 @@ pub fn transform_expression(
         node.data_type = node.a.data_type;
         return node;
     }
-    if (node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
+    if (node.kind == ast.ast_unaryaddress || node.kind == ast.ast_unarydereference
+        || node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
         || node.kind == ast.ast_unaryminus || node.kind == ast.ast_unaryplus2
         || node.kind == ast.ast_unaryminus2 || node.kind == ast.ast_postinc
         || node.kind == ast.ast_postdec) {
         if (transform_expression(state, current_scope, node.a) == null) return null;
-        if (node.kind == ast.ast_unarynot) {
+        if (node.kind == ast.ast_unaryaddress) {
+            if (!is_assignable(node.a)) {
+                set_error(state, node.a, "cannot take the address of this expression");
+                return null;
+            }
+            node.data_type = type.pointer_type(node.a.data_type);
+        } else if (node.kind == ast.ast_unarydereference) {
+            if (node.a.data_type.kind == type.type_str) {
+                node.data_type = type.named_type("char");
+                node.is_const = true;
+            } else if (node.a.data_type.kind == type.type_pointer
+                && node.a.data_type.element_type.kind != type.type_void) {
+                node.data_type = type.dereference_type(node.a.data_type);
+            } else {
+                set_error(state, node, "dereference requires a pointer to an object");
+                return null;
+            }
+        } else if (node.kind == ast.ast_unarynot) {
             if (!is_scalar(node.a.data_type)) {
                 set_error(state, node, "logical negation requires a scalar operand");
                 return null;
@@ -1953,6 +2024,7 @@ pub fn transform_program(
     program: *ast.Ast,
     module_name: str
 ): bool {
+    state.program = program;
     if (!load_imports(state, program)) return false;
     if (!register_program_declarations(state, program, module_name)) {
         if (state.error_message == null) {

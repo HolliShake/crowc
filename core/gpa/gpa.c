@@ -3,6 +3,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
+#ifdef GPA_CAPTURE_STACKS
+#include <execinfo.h>
+#endif
 
 #define GPA_MAGIC_ALIVE 0xA110C001u
 #define GPA_MAGIC_FREED 0xDEADBEEFu
@@ -17,6 +20,24 @@
 static const size_t BUCKET_SIZES[GPA_NUM_BUCKETS] = {
     16, 32, 64, 128, 256, 512, 1024, 2048, 4096
 };
+
+#ifdef GPA_CAPTURE_STACKS
+static void capture_allocation_stack(AllocHeader *header) {
+    header->allocation_stack_count =
+        backtrace(header->allocation_stack, 16);
+}
+
+static void print_allocation_stack(AllocHeader *header) {
+    char **symbols = backtrace_symbols(
+        header->allocation_stack, header->allocation_stack_count
+    );
+    if (!symbols) return;
+    for (int i = 1; i < header->allocation_stack_count; i++) {
+        fprintf(stderr, "    %s\n", symbols[i]);
+    }
+    free(symbols);
+}
+#endif
 
 GeneralPurposeAllocator *crow_gpa_create(void) {
     GeneralPurposeAllocator *gpa = malloc(sizeof(*gpa));
@@ -109,6 +130,9 @@ void *crow_gpa_alloc(GeneralPurposeAllocator *gpa, size_t size) {
         h->size = size;
         h->bucket_index = -1;
         h->magic = GPA_MAGIC_ALIVE;
+#ifdef GPA_CAPTURE_STACKS
+        capture_allocation_stack(h);
+#endif
         live_list_push(gpa, h);
 
         gpa->live_allocations++;
@@ -133,6 +157,9 @@ void *crow_gpa_alloc(GeneralPurposeAllocator *gpa, size_t size) {
     h->size = size;
     h->bucket_index = idx;
     h->magic = GPA_MAGIC_ALIVE;
+#ifdef GPA_CAPTURE_STACKS
+    capture_allocation_stack(h);
+#endif
     live_list_push(gpa, h);
 
     gpa->live_allocations++;
@@ -226,6 +253,9 @@ size_t crow_gpa_deinit(GeneralPurposeAllocator *gpa) {
                     payload, h->size,
                     gpa->buckets[h->bucket_index].slot_payload_size);
         }
+#ifdef GPA_CAPTURE_STACKS
+        print_allocation_stack(h);
+#endif
     }
 
     /* Free large allocations still on the live list (their backing

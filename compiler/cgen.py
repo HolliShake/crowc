@@ -113,6 +113,8 @@ _PREFIX_OPERATORS = {
     **_UNARY_OPERATORS,
     AstType.UNARYPLUS2: "++",
     AstType.UNARYMINUS2: "--",
+    AstType.UNARYADDRESS: "&",
+    AstType.UNARYDEREFERENCE: "*",
 }
 
 _POSTFIX_OPERATORS = {

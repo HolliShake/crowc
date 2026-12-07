@@ -37,6 +37,23 @@ pub struct Generator {
     pub panic_used: bool;
 }
 
+fn destroy_generator(generator: *Generator): void {
+    if (generator == null) return;
+    let array: *GeneratedArray = generator.arrays;
+    while (array != null) {
+        const next: *GeneratedArray = array.next;
+        array.free();
+        array = next;
+    }
+    let data_type: *GeneratedType = generator.types;
+    while (data_type != null) {
+        const next: *GeneratedType = data_type.next;
+        data_type.free();
+        data_type = next;
+    }
+    generator.free();
+}
+
 fn append(builder: *stringbuilder.StringBuilder, text: str): void {
     if (text != null && !builder.append(text)) {
         c.console_write_error_string("code generation failed: out of memory\n");
@@ -934,10 +951,13 @@ fn append_expression(
         if (wrap) append_char(builder, ')');
         return;
     }
-    if (node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
+    if (node.kind == ast.ast_unaryaddress || node.kind == ast.ast_unarydereference
+        || node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
         || node.kind == ast.ast_unaryminus || node.kind == ast.ast_unaryplus2
         || node.kind == ast.ast_unaryminus2) {
-        if (node.kind == ast.ast_unarynot) append_char(builder, '!');
+        if (node.kind == ast.ast_unaryaddress) append_char(builder, '&');
+        else if (node.kind == ast.ast_unarydereference) append_char(builder, '*');
+        else if (node.kind == ast.ast_unarynot) append_char(builder, '!');
         else if (node.kind == ast.ast_unaryplus) append_char(builder, '+');
         else if (node.kind == ast.ast_unaryminus) append_char(builder, '-');
         else if (node.kind == ast.ast_unaryplus2) append(builder, "++");
@@ -1390,6 +1410,7 @@ fn emit_function_signature(
     append_char(builder, ' ');
     const name: str = function_name(generator, node, owner);
     append_name(generator, builder, name, node.a);
+    c.memory_free(name as *void);
     append_char(builder, '(');
     if (owner != null) {
         append(builder, owner);
@@ -1830,8 +1851,11 @@ fn generate_program_internal(
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
         if (actual.kind == ast.ast_include_declaration) {
             const path: str = actual.a.value;
-            if (!(state.gpa_header_include
-                && type.string_equal(decode_string_literal(path), "gpa.h"))) {
+            const decoded_header: str = decode_string_literal(path);
+            const skip_gpa_header: bool = state.gpa_header_include
+                && type.string_equal(decoded_header, "gpa.h");
+            c.memory_free(decoded_header as *void);
+            if (!skip_gpa_header) {
                 const length: usize = c.string_length(path);
                 append(body, "#include ");
                 if (length > 2 && path[0] == '"' && path[1] == '<') {
@@ -1990,21 +2014,33 @@ fn generate_program_internal(
         declaration = declaration.next;
     }
 
-    append(body, typedefs.to_string());
-    append(body, prototypes.to_string());
-    append(body, definitions.to_string());
-    append(body, variables.to_string());
+    const typedefs_text: str = typedefs.to_string();
+    append(body, typedefs_text);
+    c.memory_free(typedefs_text as *void);
+    const prototypes_text: str = prototypes.to_string();
+    append(body, prototypes_text);
+    c.memory_free(prototypes_text as *void);
+    const definitions_text: str = definitions.to_string();
+    append(body, definitions_text);
+    c.memory_free(definitions_text as *void);
+    const variables_text: str = variables.to_string();
+    append(body, variables_text);
+    c.memory_free(variables_text as *void);
     append(body, "void ");
     append(body, state.module_name);
     append(body, "_initializer(void);\n\n");
-    append(body, functions.to_string());
+    const functions_text: str = functions.to_string();
+    append(body, functions_text);
+    c.memory_free(functions_text as *void);
     append(body, "void ");
     append(body, state.module_name);
     append(body, "_initializer(void) {\n");
     append(body, "    static bool initialized = false;\n");
     append(body, "    if (initialized) return;\n");
     append(body, "    initialized = true;\n");
-    append(body, runtime.to_string());
+    const runtime_text: str = runtime.to_string();
+    append(body, runtime_text);
+    c.memory_free(runtime_text as *void);
     append(body, "}\n");
     if (is_main) {
         let main_function: *ast.Ast = null;
@@ -2052,7 +2088,9 @@ fn generate_program_internal(
         }
         append(body, "}\n");
     }
-    append_guarded_body(output, state.module_name, body.to_string());
+    const body_text: str = body.to_string();
+    append_guarded_body(output, state.module_name, body_text);
+    c.memory_free(body_text as *void);
     const result: str = output.to_string();
     output.free();
     body.free();
@@ -2062,6 +2100,7 @@ fn generate_program_internal(
     definitions.free();
     variables.free();
     runtime.free();
+    destroy_generator(generator);
     return result;
 }
 
@@ -2136,6 +2175,7 @@ fn generate_module_dependencies(
     merge_link_libraries(root_state, module_state);
     append(output, generated);
     append(output, "\n");
+    c.memory_free(generated as *void);
     append(initializers, "    ");
     append(initializers, module.module_name);
     append(initializers, "_initializer();\n");
@@ -2163,12 +2203,21 @@ pub fn generate(
         );
         module = module.next;
     }
+    const initializer_text: str = initializers.to_string();
     const root: str = generate_program_internal(
-        state, program, is_main, initializers.to_string()
+        state, program, is_main, initializer_text
     );
+    c.memory_free(initializer_text as *void);
     append(output, root);
+    c.memory_free(root as *void);
     const generated: str = output.to_string();
     output.free();
     initializers.free();
+    let path: *GeneratedPath = visited;
+    while (path != null) {
+        const next: *GeneratedPath = path.next;
+        path.free();
+        path = next;
+    }
     return generated;
 }
