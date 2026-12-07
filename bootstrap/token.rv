@@ -1,0 +1,14 @@
+pub const token_idn: i32 = 1;
+pub const token_key: i32 = 2;
+pub const token_int: i32 = 3;
+pub const token_num: i32 = 4;
+pub const token_str: i32 = 5;
+pub const token_sym: i32 = 6;
+pub const token_eof: i32 = 7;
+
+pub struct ParserToken {
+    pub kind: i32;
+    pub value: str;
+    pub line: i32;
+    pub column: i32;
+}

@@ -1,0 +1,9 @@
+import "../../bootstrap/token.rv" as tokens;
+
+pub struct TokenBox {
+    pub token: *tokens.ParserToken;
+}
+
+pub union TokenValue {
+    pub token: *tokens.ParserToken;
+}

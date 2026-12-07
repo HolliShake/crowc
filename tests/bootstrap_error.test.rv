@@ -1,0 +1,30 @@
+import "../bootstrap/error.rv" as error;
+import "../bootstrap/sourcefile.rv" as sourcefile;
+import "core:c" as c;
+
+fn main(): i32 {
+    const file: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "sample.rv",
+        file_data = "first\n\tbad\r\nthird\n"
+    };
+    const diagnostic: str = error.format_error(file, "broken", 1, 1);
+    if (diagnostic == null) return 1;
+    if (c.string_compare(
+        diagnostic,
+        "[sample.rv:2:2]::error: broken\n1 | first\n2 |         bad\n  |         ^~~\n3 | third\n4 | \n"
+    ) != 0) {
+        c.memory_free(diagnostic);
+        return 2;
+    }
+
+    c.memory_free(diagnostic);
+    const warning: str = error.format_warning(file, "careful", 0, 0);
+    if (warning == null) return 3;
+    if (c.string_compare(warning, "[sample.rv:1:1]::warning: careful\n1 | first\n  | ^~~~~\n2 |         bad\n3 | third\n4 | \n") != 0) {
+        c.memory_free(warning);
+        return 4;
+    }
+
+    c.memory_free(warning);
+    return 0;
+}

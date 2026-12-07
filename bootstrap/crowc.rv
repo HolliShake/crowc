@@ -4,7 +4,7 @@ import "./parser.rv" as parser;
 
 fn main(): i32 {
     io.println("Hello!");
-    parser.parse();
+    parser.parse(parser.parser(""));
     return 0;
 }
 

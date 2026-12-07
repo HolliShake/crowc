@@ -1,0 +1,245 @@
+import "core:c" as c;
+import "core:stringbuilder" as stringbuilder;
+import "./sourcefile.rv" as sourcefile;
+
+const diagnostic_padding: i32 = 4;
+
+fn formatting_failed(output: *stringbuilder.StringBuilder): void {
+    output.free();
+    c.console_write_error_string("compiler error: unable to format diagnostic\n");
+    c.process_exit(1);
+}
+
+fn append_text(output: *stringbuilder.StringBuilder, text: const str): void {
+    if (!output.append(text)) formatting_failed(output);
+}
+
+fn append_char(output: *stringbuilder.StringBuilder, character: char): void {
+    if (!output.append_char(character)) formatting_failed(output);
+}
+
+fn append_int(output: *stringbuilder.StringBuilder, value: i32): void {
+    if (!output.append_int(value)) formatting_failed(output);
+}
+
+fn decimal_width(value: i32): i32 {
+    let remaining: i32 = value;
+    let width: i32 = 1;
+    while (remaining >= 10) {
+        remaining = remaining / 10;
+        width++;
+    }
+    return width;
+}
+
+fn line_count(content: str, length: usize): i32 {
+    let count: i32 = 1;
+    let index: usize = 0;
+    while (index < length) {
+        if (content[index] == '\n') count++;
+        index++;
+    }
+    return count;
+}
+
+fn line_start(content: str, length: usize, target: i32): usize {
+    let line: i32 = 0;
+    let start: usize = 0;
+    let index: usize = 0;
+    while (index < length && line < target) {
+        if (content[index] == '\n') {
+            line++;
+            start = index + 1;
+        }
+        index++;
+    }
+    return start;
+}
+
+fn line_end(content: str, length: usize, start: usize): usize {
+    let end: usize = start;
+    while (end < length && content[end] != '\n') end++;
+    return end;
+}
+
+fn line_display_end(content: str, start: usize, end: usize): usize {
+    if (end > start && content[end - 1] == '\r') return end - 1;
+    return end;
+}
+
+fn expanded_width(content: str, start: usize, end: usize): i32 {
+    let width: i32 = 0;
+    let index: usize = start;
+    while (index < end) {
+        if (content[index] == '\t') {
+            width += 8 - (width % 8);
+        } else {
+            width++;
+        }
+        index++;
+    }
+    return width;
+}
+
+fn append_expanded_line(
+    output: *stringbuilder.StringBuilder,
+    content: str,
+    start: usize,
+    end: usize
+): void {
+    let width: i32 = 0;
+    let index: usize = start;
+    while (index < end) {
+        if (content[index] == '\t') {
+            let spaces: i32 = 8 - (width % 8);
+            while (spaces > 0) {
+                append_char(output, ' ');
+                width++;
+                spaces--;
+            }
+        } else {
+            append_char(output, content[index]);
+            width++;
+        }
+        index++;
+    }
+}
+
+fn invalid_position(): void {
+    c.console_write_error_string("compiler error: diagnostic position is outside the source file\n");
+    c.process_exit(1);
+}
+
+pub fn format_diagnostic(
+    file: *sourcefile.SourceFile,
+    message: str,
+    line: i32,
+    column: i32,
+    severity: str
+): str {
+    if (file == null || file.file_path == null || file.file_data == null || message == null) {
+        c.console_write_error_string("compiler error: missing diagnostic input\n");
+        c.process_exit(1);
+        return null;
+    }
+
+    const content: str = file.file_data;
+    const content_length: usize = c.string_length(content);
+    const total_lines: i32 = line_count(content, content_length);
+    if (line < 0 || line >= total_lines || column < 0) invalid_position();
+
+    const source_start: usize = line_start(content, content_length, line);
+    const source_end: usize = line_end(content, content_length, source_start);
+    if (column as usize > source_end - source_start) invalid_position();
+
+    let start_line: i32 = line - diagnostic_padding;
+    if (start_line < 0) start_line = 0;
+    let end_line: i32 = line + diagnostic_padding + 1;
+    if (end_line > total_lines) end_line = total_lines;
+    const line_width: i32 = decimal_width(end_line);
+
+    let output: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    append_text(output, "[");
+    append_text(output, file.file_path);
+    append_char(output, ':');
+    append_int(output, line + 1);
+    append_char(output, ':');
+    append_int(output, column + 1);
+    append_text(output, "]::");
+    append_text(output, severity);
+    append_text(output, ": ");
+    append_text(output, message);
+    append_char(output, '\n');
+
+    let line_index: i32 = start_line;
+    while (line_index < end_line) {
+        const line_begin: usize = line_start(content, content_length, line_index);
+        const raw_end: usize = line_end(content, content_length, line_begin);
+        const display_line_end: usize = line_display_end(content, line_begin, raw_end);
+        const line_number: i32 = line_index + 1;
+        let padding: i32 = line_width - decimal_width(line_number);
+        while (padding > 0) {
+            append_char(output, ' ');
+            padding--;
+        }
+        append_int(output, line_number);
+        append_text(output, " | ");
+        append_expanded_line(output, content, line_begin, display_line_end);
+        append_char(output, '\n');
+
+        if (line_index == line) {
+            const prefix_end: usize = line_begin + column as usize;
+            let caret_column: i32 = expanded_width(content, line_begin, prefix_end);
+            const display_width: i32 = expanded_width(content, line_begin, display_line_end);
+            if (caret_column > display_width) caret_column = display_width;
+            padding = line_width;
+            while (padding > 0) {
+                append_char(output, ' ');
+                padding--;
+            }
+            append_text(output, " | ");
+            let spaces: i32 = caret_column;
+            let space_index: i32 = 0;
+            while (space_index < spaces) {
+                append_char(output, ' ');
+                space_index++;
+            }
+            append_char(output, '^');
+            let remaining: i32 = display_width - caret_column - 1;
+            let marker_index: i32 = 0;
+            while (marker_index < remaining) {
+                append_char(output, '~');
+                marker_index++;
+            }
+            append_char(output, '\n');
+        }
+
+        line_index++;
+    }
+
+    const result: str = output.to_string();
+    if (result == null) formatting_failed(output);
+    output.free();
+    return result;
+}
+
+pub fn format_error(
+    file: *sourcefile.SourceFile,
+    message: str,
+    line: i32,
+    column: i32
+): str {
+    return format_diagnostic(file, message, line, column, "error");
+}
+
+pub fn format_warning(
+    file: *sourcefile.SourceFile,
+    message: str,
+    line: i32,
+    column: i32
+): str {
+    return format_diagnostic(file, message, line, column, "warning");
+}
+
+pub fn raise_compile_error(
+    file: *sourcefile.SourceFile,
+    message: str,
+    line: i32,
+    column: i32
+): void {
+    const diagnostic: str = format_error(file, message, line, column);
+    c.console_write_error_string(diagnostic);
+    c.memory_free(diagnostic);
+    c.process_exit(1);
+}
+
+pub fn emit_warning(
+    file: *sourcefile.SourceFile,
+    message: str,
+    line: i32,
+    column: i32
+): void {
+    const diagnostic: str = format_warning(file, message, line, column);
+    c.console_write_error_string(diagnostic);
+    c.memory_free(diagnostic);
+}

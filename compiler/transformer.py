@@ -612,9 +612,21 @@ def _get_module_type(
     declaration.b = _link_nodes(_unwrap_public(declaration.b))
     temporary_scope = Scope(ScopeType.GLOBAL, s)
     if declaration.ast_type == AstType.STRUCT_DECLARATION:
-        _forward_struct_declaration(module.parser, t, temporary_scope, declaration)
+        _forward_struct_declaration(
+            module.parser,
+            t,
+            temporary_scope,
+            declaration,
+            module_context=module,
+        )
     else:
-        _forward_union_declaration(module.parser, t, temporary_scope, declaration)
+        _forward_union_declaration(
+            module.parser,
+            t,
+            temporary_scope,
+            declaration,
+            module_context=module,
+        )
 
     variable = temporary_scope.retrieve(export_name)
     if variable is None or type(variable.type_tag) is not TypeDef:
@@ -3222,8 +3234,16 @@ def _forward_struct_declaration(
             )
 
 
-def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+def _forward_union_declaration(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    module_context: Module | None = None,
+) -> None:
     """Register a union type in scope before the transform pass."""
+    _register_module_include_prototypes(p, t, s, module_context)
+
     _check_type_name(p, ast.a)
     union_name = ast.a.value
     if s.exists(union_name, recurse=False):
@@ -3238,7 +3258,9 @@ def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) ->
 
     for member in _iter_nodes(ast.b):
         _check_member_name(p, member.a)
-        field_type = _get_datatype(p, t, union_scope, member.b)
+        field_type = _get_datatype(
+            p, t, union_scope, member.b, module_context
+        )
         fields.append(
             UnionType.UnionField(member.a.value, field_type, member.is_public)
         )
@@ -3701,6 +3723,68 @@ def _prototype_type(
     return function_type
 
 
+def _register_c_include_declaration(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    declaration: Ast,
+    module: Module | None = None,
+    allow_existing: bool = False,
+) -> None:
+    if declaration.ast_type == AstType.C_FUNCTION_PROTOTYPE:
+        name_node = declaration.a
+        name = name_node.value
+        _check_user_name(p, name, name_node.position)
+        _check_snake_case(p, name, name_node, "C function")
+        symbol_type = _prototype_type(p, t, s, declaration, module)
+        existing = s.variables.get(name)
+        if existing is not None:
+            if (
+                allow_existing
+                and isinstance(existing.type_tag, FunctionType)
+                and existing.type_tag.variadic == symbol_type.variadic
+                and same_type(existing.type_tag, symbol_type)
+            ):
+                return
+            _type_error(p, name_node, f"'{name}' already exists in scope")
+
+        _declare_constant(s, name, symbol_type, declaration.position)
+        return
+
+    if declaration.ast_type not in (
+        AstType.VAR_DECLARATION,
+        AstType.CONST_DECLARATION,
+    ):
+        _type_error(p, declaration, "include expects a C function or variable")
+
+    is_const = declaration.ast_type == AstType.CONST_DECLARATION
+    for variable in _iter_nodes(declaration.a):
+        name_node = variable.a
+        name = name_node.value
+        _check_user_name(p, name, name_node.position)
+        _check_snake_case(p, name, name_node, "C variable")
+        symbol_type = _get_datatype(p, t, s, variable.b, module)
+        existing = s.variables.get(name)
+        if existing is not None:
+            if (
+                allow_existing
+                and existing.is_const == is_const
+                and same_type(existing.type_tag, symbol_type)
+            ):
+                continue
+            _type_error(p, name_node, f"'{name}' already exists in scope")
+
+        s.add_variable(
+            Variable(
+                file_name="",
+                name=name,
+                type_tag=symbol_type,
+                is_const=is_const,
+                position=variable.position,
+            )
+        )
+
+
 def _register_module_include_prototypes(
     p: Parser, t: Transformer, s: Scope, module: Module | None
 ) -> None:
@@ -3709,24 +3793,10 @@ def _register_module_include_prototypes(
         return
 
     for include in module.include_declarations:
-        for prototype in _iter_nodes(include.b):
-            name = prototype.a.value
-            _check_user_name(p, name, prototype.a.position)
-            _check_snake_case(p, name, prototype.a, "C function")
-            function_type = _prototype_type(p, t, s, prototype, module)
-
-            existing = s.variables.get(name)
-            if existing is not None:
-                # Two modules may declare the same C function, if they agree.
-                if (
-                    not isinstance(existing.type_tag, FunctionType)
-                    or existing.type_tag.variadic != function_type.variadic
-                    or not same_type(existing.type_tag, function_type)
-                ):
-                    _type_error(p, prototype.a, f"'{name}' already exists in scope")
-                continue
-
-            _declare_constant(s, name, function_type, prototype.position)
+        for declaration in _iter_nodes(include.b):
+            _register_c_include_declaration(
+                p, t, s, declaration, module, allow_existing=True
+            )
 
     t.registered_module_includes.add(module.path)
 
@@ -3757,16 +3827,8 @@ def _process_includes(
             if library not in t.include_libraries:
                 t.include_libraries.append(library)
 
-        for prototype in _iter_nodes(node.b):
-            name = prototype.a.value
-            _check_user_name(p, name, prototype.a.position)
-            _check_snake_case(p, name, prototype.a, "C function")
-            if scope.exists(name, recurse=False):
-                _type_error(p, prototype.a, f"'{name}' already exists in scope")
-
-            _declare_constant(
-                scope, name, _prototype_type(p, t, scope, prototype), prototype.position
-            )
+        for declaration in _iter_nodes(node.b):
+            _register_c_include_declaration(p, t, scope, declaration)
 
     return remaining
 

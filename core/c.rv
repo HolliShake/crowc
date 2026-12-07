@@ -66,6 +66,7 @@ include "<ctype.h>" {
 }
 
 include "<stdio.h>" {
+    const stderr: *void;
     fn fopen(path: *char, mode: *char): *void;
     fn fclose(stream: *void): i32;
     fn fread(buffer: *void, size: usize, count: usize, stream: *void): usize;
@@ -829,6 +830,16 @@ pub fn console_read_char(): i32 {
  */
 pub fn console_print_error(prefix: *char): void {
     perror(prefix);
+}
+
+/**
+ * @brief Writes a string without its terminator to standard error.
+ *
+ * @param value (*char) Null-terminated string.
+ * @return (i32) A non-negative value on success, EOF on error.
+ */
+pub fn console_write_error_string(value: *char): i32 {
+    return fputs(value, stderr);
 }
 
 /*************************
