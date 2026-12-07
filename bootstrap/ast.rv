@@ -98,6 +98,7 @@ pub struct Ast {
     pub is_const: bool;
     pub address_of: bool;
     pub value: str;
+    pub owns_value: bool;
     pub number: i64;
     pub a: *Ast;
     pub b: *Ast;
@@ -129,6 +130,7 @@ pub struct Ast {
         self.generic_parameters = null;
         self.generic_arguments = null;
         self.value = "";
+        self.owns_value = false;
         self.number = 0;
         self.data_type = null;
         self.is_const = false;
@@ -142,9 +144,9 @@ pub struct Ast {
         self.error_call = false;
         self.panic_call = false;
         self.array_helper = "";
-        self.c_type_override = "";
-        self.generic_type_guard = "";
-        self.generic_function_guard = "";
+        self.c_type_override = null;
+        self.generic_type_guard = null;
+        self.generic_function_guard = null;
         self.allocation_next = null;
     }
 }

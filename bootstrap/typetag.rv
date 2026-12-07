@@ -21,6 +21,8 @@ pub struct TypeTag {
     pub kind: i32;
     pub name: str;
     pub c_name: str;
+    pub owns_name: bool;
+    pub owns_c_name: bool;
     pub byte_size: usize;
     pub is_signed: bool;
     pub precision_bits: usize;
@@ -39,6 +41,7 @@ pub struct TypeTag {
     pub method_name: str;
     pub has_dynamic: bool;
     pub next: *TypeTag;
+    pub allocation_next: *TypeTag;
     pub destroyed: bool;
     pub destroy_next: *TypeTag;
 }
@@ -157,7 +160,8 @@ pub fn pointer_type(element_type: *TypeTag): *TypeTag {
         name = "ptr",
         c_name = c_name,
         byte_size = 8,
-        element_type = element_type
+        element_type = element_type,
+        owns_c_name = true
     };
     return result;
 }
@@ -210,7 +214,9 @@ pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
         c_name = c_name,
         byte_size = element_type.byte_size * length + 16,
         element_type = element_type,
-        array_length = length
+        array_length = length,
+        owns_name = true,
+        owns_c_name = true
     };
     return result;
 }
@@ -278,6 +284,12 @@ pub fn finish_destroyer(destroyer: *TypeDestroyer): void {
                 parameter.next as *FunctionParameter;
             parameter.free();
             parameter = next_parameter;
+        }
+        if (data_type.owns_name && data_type.name != null) {
+            c.memory_free(data_type.name as *void);
+        }
+        if (data_type.owns_c_name && data_type.c_name != null) {
+            c.memory_free(data_type.c_name as *void);
         }
         data_type.free();
         data_type = next;
@@ -352,6 +364,8 @@ pub fn result_type(wrapped_type: *TypeTag, error: *TypeTag): *TypeTag {
     c_name_builder.free();
     if (name == null || c_name == null) return null;
     const result: *TypeTag = create_type(type_result, name, c_name, 0);
+    result.owns_name = true;
+    result.owns_c_name = true;
     result.wrapped_type = wrapped_type;
     append_field(result, create_field("result", wrapped_type, true));
     append_field(result, create_field("is_error", named_type("bool"), true));

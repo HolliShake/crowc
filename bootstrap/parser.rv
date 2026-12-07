@@ -1303,6 +1303,9 @@ pub fn destroy(p: *Parser): void {
     let node: *ast.Ast = p.allocated_asts;
     while (node != null) {
         const next: *ast.Ast = node.allocation_next;
+        if (node.owns_value && node.value != null) {
+            c.memory_free(node.value as *void);
+        }
         node.free();
         node = next;
     }

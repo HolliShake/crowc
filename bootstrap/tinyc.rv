@@ -28,6 +28,20 @@ fn set_failure(context: *TinyC, message: str): bool {
     return false;
 }
 
+fn copy_string(value: str): str {
+    if (value == null) return null;
+    const length: usize = c.string_length(value);
+    const copy: *char = c.memory_alloc(length + 1) as *char;
+    if (copy == null) return null;
+    let index: usize = 0;
+    while (index < length) {
+        copy[index] = value[index];
+        index++;
+    }
+    copy[length] = '\0';
+    return copy;
+}
+
 pub fn create(source_file: *source_file.SourceFile): *TinyC {
     const state: *void = libtcc.create();
     if (state == null) return null;
@@ -49,16 +63,20 @@ pub fn create(source_file: *source_file.SourceFile): *TinyC {
 }
 
 pub fn close(context: *TinyC): void {
-    if (context == null || context.state == null) return;
-    libtcc.destroy(context.state);
-    context.state = null;
+    if (context == null) return;
+    if (context.state != null) {
+        libtcc.destroy(context.state);
+        context.state = null;
+    }
     let file: *AddedFile = context.added_files;
     while (file != null) {
         const next: *AddedFile = file.next;
-        c.memory_free(file);
+        c.memory_free(file.path as *void);
+        file.free();
         file = next;
     }
     context.added_files = null;
+    context.free();
 }
 
 pub fn error_text(context: *TinyC): str {
@@ -115,7 +133,11 @@ pub fn add_file(context: *TinyC, path: str): bool {
     if (libtcc.add_file(context.state, path) < 0) {
         return set_failure(context, "TinyCC failed to add a file");
     }
-    const item: *AddedFile = new AddedFile { path = path };
+    const path_copy: str = copy_string(path);
+    if (path_copy == null) {
+        return set_failure(context, "unable to copy C source path");
+    }
+    const item: *AddedFile = new AddedFile { path = path_copy };
     item.next = context.added_files;
     context.added_files = item;
     return true;
@@ -183,6 +205,7 @@ fn append_matching_source(
     let source: fileio.File = fileio.file(source_path);
     source.read();
     if (source.file_data == null) {
+        c.memory_free(source_path as *void);
         const cwd_builder: *stringbuilder.StringBuilder =
             new stringbuilder.StringBuilder {};
         let copied: usize = 0;
@@ -207,14 +230,21 @@ fn append_matching_source(
         }
         source = fileio.file(cwd_source_path);
         source.read();
-        if (source.file_data == null) return true;
+        if (source.file_data == null) {
+            c.memory_free(cwd_source_path as *void);
+            return true;
+        }
         c.memory_free(source.file_data);
         source.file_data = null;
-        return add_file(context, cwd_source_path);
+        const added: bool = add_file(context, cwd_source_path);
+        c.memory_free(cwd_source_path as *void);
+        return added;
     }
     c.memory_free(source.file_data);
     source.file_data = null;
-    return add_file(context, source_path);
+    const added: bool = add_file(context, source_path);
+    c.memory_free(source_path as *void);
+    return added;
 }
 
 fn add_matching_c_sources(context: *TinyC, source: str): bool {

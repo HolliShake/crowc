@@ -430,18 +430,33 @@ fn compile_with_options(options: *Options): i32 {
     }
 
     let output_path: str = options.output;
-    if (output_path == null) output_path = file_stem(options.file);
-    output_path = path.absolute(output_path);
+    let owns_output_path: bool = false;
+    if (output_path == null) {
+        output_path = file_stem(options.file);
+        owns_output_path = true;
+    }
     if (output_path == null) {
         c.console_write_error_string("error: unable to determine output path\n");
         c.memory_free(generated);
-        input.destroy();
+        destroy_compilation(state, parsed, source, &input, module_name);
+        return 1;
+    }
+    const resolved_output_path: str = path.absolute(output_path);
+    if (owns_output_path) c.memory_free(output_path as *void);
+    output_path = resolved_output_path;
+    if (output_path == null) {
+        c.console_write_error_string("error: unable to determine output path\n");
+        c.memory_free(generated);
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
     let compiler: *tinyc.TinyC = tinyc.create(source);
     if (compiler == null || compiler.state == null) {
         c.console_write_error_string("error: unable to initialize TinyCC\n");
-        input.destroy();
+        if (compiler != null) tinyc.close(compiler);
+        c.memory_free(output_path as *void);
+        c.memory_free(generated);
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
 
@@ -453,8 +468,10 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string(library_path.value);
             c.console_write_error_string("\n");
             tinyc.close(compiler);
+            c.memory_free(absolute_library_path as *void);
+            c.memory_free(output_path as *void);
             c.memory_free(generated);
-            input.destroy();
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
         if (!tinyc.add_library_path(compiler, absolute_library_path)) {
@@ -462,10 +479,13 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string(tinyc.error_text(compiler));
             c.console_write_error_string("\n");
             tinyc.close(compiler);
+            c.memory_free(absolute_library_path as *void);
+            c.memory_free(output_path as *void);
             c.memory_free(generated);
-            input.destroy();
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
+        c.memory_free(absolute_library_path as *void);
         library_path = library_path.next;
     }
 
@@ -474,8 +494,9 @@ fn compile_with_options(options: *Options): i32 {
         c.console_write_error_string(tinyc.error_text(compiler));
         c.console_write_error_string("\n");
         tinyc.close(compiler);
+        c.memory_free(output_path as *void);
         c.memory_free(generated);
-        input.destroy();
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
 
@@ -486,8 +507,9 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string(tinyc.error_text(compiler));
             c.console_write_error_string("\n");
             tinyc.close(compiler);
+            c.memory_free(output_path as *void);
             c.memory_free(generated);
-            input.destroy();
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
         c_source = c_source.next;
@@ -500,8 +522,9 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string(tinyc.error_text(compiler));
             c.console_write_error_string("\n");
             tinyc.close(compiler);
+            c.memory_free(output_path as *void);
             c.memory_free(generated);
-            input.destroy();
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
         requested_library = requested_library.next;
@@ -514,8 +537,9 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string(tinyc.error_text(compiler));
             c.console_write_error_string("\n");
             tinyc.close(compiler);
+            c.memory_free(output_path as *void);
             c.memory_free(generated);
-            input.destroy();
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
         library = library.next;
@@ -526,13 +550,13 @@ fn compile_with_options(options: *Options): i32 {
         c.console_write_error_string(tinyc.error_text(compiler));
         c.console_write_error_string("\n");
         tinyc.close(compiler);
+        c.memory_free(output_path as *void);
         c.memory_free(generated);
-        input.destroy();
+        destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
     tinyc.close(compiler);
     c.memory_free(generated);
-    input.destroy();
 
     if (options.run) {
         const status: i32 = process.run(output_path);
@@ -540,11 +564,17 @@ fn compile_with_options(options: *Options): i32 {
             c.console_write_error_string("error: failed to run ");
             c.console_write_error_string(output_path);
             c.console_write_error_string("\n");
+            c.memory_free(output_path as *void);
+            destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
+        c.memory_free(output_path as *void);
+        destroy_compilation(state, parsed, source, &input, module_name);
         return status;
     }
     io.println(output_path);
+    c.memory_free(output_path as *void);
+    destroy_compilation(state, parsed, source, &input, module_name);
     return 0;
 }
 
@@ -615,6 +645,7 @@ pub fn run_cli(argc: i32, argv: **char): i32 {
         const executable_path: str = path.absolute(argv[0]);
         if (executable_path != null) {
             options.pexe_path = path.dirname(executable_path);
+            c.memory_free(executable_path as *void);
         }
     }
     return finish_cli(options, compile_with_options(options));

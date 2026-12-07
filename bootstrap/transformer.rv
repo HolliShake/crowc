@@ -20,6 +20,7 @@ pub struct Transformer {
     pub require_main: bool;
     pub source_file: *source_file.SourceFile;
     pub program: *ast.Ast;
+    pub generated_asts: *ast.Ast;
     pub pexe_path: str;
     pub module_name: str;
     pub return_type: *typetag.TypeTag;
@@ -33,14 +34,63 @@ pub struct Transformer {
     pub imports: *modules.Module;
     pub error_type: *typetag.TypeTag;
     pub result_types: *typetag.TypeTag;
+    pub owned_types: *typetag.TypeTag;
     pub panic_used: bool;
     pub link_libraries: *LinkLibrary;
     pub link_libraries_tail: *LinkLibrary;
     pub gpa_runtime_required: bool;
+    pub owns_gpa_runtime_data: bool;
     pub gpa_header_include: bool;
     pub gpa_runtime_header: str;
     pub gpa_runtime_source: str;
     pub destroyed: bool;
+}
+
+fn copy_string(value: str): str {
+    if (value == null) return null;
+    const length: usize = c.string_length(value);
+    const result: *char = c.memory_alloc(length + 1) as *char;
+    if (result == null) return null;
+    let index: usize = 0;
+    while (index < length) {
+        result[index] = value[index];
+        index++;
+    }
+    result[length] = '\0';
+    return result;
+}
+
+fn track_type(state: *Transformer, data_type: *typetag.TypeTag): *typetag.TypeTag {
+    if (state == null || data_type == null) return data_type;
+    data_type.allocation_next = state.owned_types;
+    state.owned_types = data_type;
+    return data_type;
+}
+
+fn tracked_named_type(state: *Transformer, name: str): *typetag.TypeTag {
+    return track_type(state, typetag.named_type(name));
+}
+
+fn tracked_pointer_type(
+    state: *Transformer,
+    element_type: *typetag.TypeTag
+): *typetag.TypeTag {
+    return track_type(state, typetag.pointer_type(element_type));
+}
+
+fn tracked_array_type(
+    state: *Transformer,
+    element_type: *typetag.TypeTag,
+    length: usize
+): *typetag.TypeTag {
+    return track_type(state, typetag.array_type(element_type, length));
+}
+
+fn tracked_function_type(
+    state: *Transformer,
+    return_type: *typetag.TypeTag
+): *typetag.TypeTag {
+    return track_type(state, typetag.function_type(return_type));
 }
 
 pub fn create_transformer(): *Transformer {
@@ -48,7 +98,7 @@ pub fn create_transformer(): *Transformer {
         global_scope = scope.create_scope(scope.scope_global, null),
         require_main = true
     };
-    state.error_type = typetag.error_type();
+    state.error_type = track_type(state, typetag.error_type());
     register_builtin_types(state);
     return state;
 }
@@ -74,7 +124,7 @@ fn register_builtin_types(state: *Transformer): void {
 }
 
 fn register_builtin_type(state: *Transformer, name: str): void {
-    const data_type: *typetag.TypeTag = typetag.named_type(name);
+    const data_type: *typetag.TypeTag = tracked_named_type(state, name);
     if (data_type != null
         && scope.define(state.global_scope, name, data_type, true, false)) {
         scope.find_local(state.global_scope, name).is_type = true;
@@ -85,6 +135,13 @@ pub fn create_scope(parent: *scope.Scope): *scope.Scope {
     return scope.create_scope(scope.scope_local, parent);
 }
 
+fn track_generated_ast(state: *Transformer, node: *ast.Ast): *ast.Ast {
+    if (state == null || node == null) return node;
+    node.allocation_next = state.generated_asts;
+    state.generated_asts = node;
+    return node;
+}
+
 pub fn set_source_file(state: *Transformer, file: *source_file.SourceFile): void {
     if (state != null) state.source_file = file;
 }
@@ -93,30 +150,81 @@ pub fn set_pexe_path(state: *Transformer, path: str): void {
     if (state != null) state.pexe_path = path;
 }
 
-pub fn destroy(state: *Transformer): void {
+fn collect_destroy(
+    state: *Transformer,
+    destroyer: *typetag.TypeDestroyer
+): void {
     if (state == null || state.destroyed) return;
     state.destroyed = true;
 
-    let destroyer: typetag.TypeDestroyer = typetag.TypeDestroyer {};
-    scope.destroy(state.global_scope, &destroyer);
-    typetag.add_to_destroyer(&destroyer, state.error_type);
-    typetag.add_to_destroyer(&destroyer, state.result_types);
+    scope.destroy(state.global_scope, destroyer);
+    typetag.add_to_destroyer(destroyer, state.error_type);
+    typetag.add_to_destroyer(destroyer, state.result_types);
+    let owned_type: *typetag.TypeTag = state.owned_types;
+    while (owned_type != null) {
+        typetag.add_to_destroyer(destroyer, owned_type);
+        owned_type = owned_type.allocation_next;
+    }
     let node: *ast.Ast = state.program;
     while (node != null) {
-        typetag.add_to_destroyer(&destroyer, node.data_type);
+        typetag.add_to_destroyer(destroyer, node.data_type);
         node = node.allocation_next;
     }
-    typetag.finish_destroyer(&destroyer);
+    node = state.generated_asts;
+    while (node != null) {
+        const next: *ast.Ast = node.allocation_next;
+        typetag.add_to_destroyer(destroyer, node.data_type);
+        if (node.owns_value && node.value != null) {
+            c.memory_free(node.value as *void);
+        }
+        node.free();
+        node = next;
+    }
+
+    let module: *modules.Module = state.imports;
+    while (module != null) {
+        const next: *modules.Module = module.next;
+        if (module.owns_contents) {
+            collect_destroy(
+                module.module_transformer as *Transformer,
+                destroyer
+            );
+            if (module.parser != null) parser.destroy(module.parser);
+            if (module.source_file != null) {
+                c.memory_free(module.source_file.file_data as *void);
+                module.source_file.free();
+            }
+            if (module.module_name != null) {
+                c.memory_free(module.module_name as *void);
+            }
+        }
+        if (module.path != null) c.memory_free(module.path as *void);
+        if (module.owns_alias && module.alias != null) {
+            c.memory_free(module.alias as *void);
+        }
+        module.free();
+        module = next;
+    }
 
     let library: *LinkLibrary = state.link_libraries;
     while (library != null) {
         const next: *LinkLibrary = library.next;
+        c.memory_free(library.name as *void);
         library.free();
         library = next;
     }
-    c.memory_free(state.gpa_runtime_header as *void);
-    c.memory_free(state.gpa_runtime_source as *void);
+    if (state.owns_gpa_runtime_data) {
+        c.memory_free(state.gpa_runtime_header as *void);
+        c.memory_free(state.gpa_runtime_source as *void);
+    }
     state.free();
+}
+
+pub fn destroy(state: *Transformer): void {
+    if (state == null || state.destroyed) return;
+    let destroyer: typetag.TypeDestroyer = typetag.TypeDestroyer {};
+    collect_destroy(state, &destroyer);
+    typetag.finish_destroyer(&destroyer);
 }
 
 pub fn add_link_library(state: *Transformer, name: str): void {
@@ -126,7 +234,12 @@ pub fn add_link_library(state: *Transformer, name: str): void {
         if (typetag.string_equal(library.name, name)) return;
         library = library.next;
     }
-    const added: *LinkLibrary = new LinkLibrary { name = name };
+    const name_copy: str = copy_string(name);
+    if (name_copy == null) {
+        set_error(state, null, "unable to copy link library name");
+        return;
+    }
+    const added: *LinkLibrary = new LinkLibrary { name = name_copy };
     if (state.link_libraries_tail == null) state.link_libraries = added;
     else state.link_libraries_tail.next = added;
     state.link_libraries_tail = added;
@@ -220,26 +333,33 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
     while (index < directory_end) {
         if (!builder.append_char(module_path[index])) {
             builder.free();
+            c.memory_free(module_path as *void);
             return null;
         }
         index++;
     }
     if (!builder.append(filename)) {
         builder.free();
+        c.memory_free(module_path as *void);
         return null;
     }
     const path: str = builder.to_string();
     builder.free();
+    c.memory_free(module_path as *void);
     return path;
 }
 
 fn is_gpa_module_source(state: *Transformer): bool {
     if (state == null || state.source_file == null) return false;
-    return typetag.string_equal(
-        state.source_file.file_path, "core/gpa/gpa.rv"
-    ) || typetag.string_equal(
-        state.source_file.file_path, gpa_runtime_file_path(state, "gpa.rv")
+    if (typetag.string_equal(state.source_file.file_path, "core/gpa/gpa.rv")) {
+        return true;
+    }
+    const runtime_path: str = gpa_runtime_file_path(state, "gpa.rv");
+    const matches: bool = typetag.string_equal(
+        state.source_file.file_path, runtime_path
     );
+    c.memory_free(runtime_path as *void);
+    return matches;
 }
 
 fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
@@ -249,17 +369,23 @@ fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
     }
     const header: str = modules.decode_string(include_node.a.value);
     if (typetag.string_equal(header, "gpa.h")
-        && is_gpa_module_source(state)) return true;
+        && is_gpa_module_source(state)) {
+        c.memory_free(header as *void);
+        return true;
+    }
     if (header == null || c.string_find(header, "gpa.h") == null) {
+        c.memory_free(header as *void);
         return false;
     }
 
     const source_directory: str = path.dirname(state.source_file.file_path);
     if (source_directory == null) {
+        c.memory_free(header as *void);
         set_error(state, include_node, "unable to resolve GPA header include path");
         return false;
     }
     const joined_header: str = path.join(source_directory, header);
+    c.memory_free(header as *void);
     if (joined_header == null) {
         c.memory_free(source_directory as *void);
         set_error(state, include_node, "unable to resolve GPA header include path");
@@ -324,6 +450,8 @@ fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     const header_path: str = gpa_runtime_file_path(state, "gpa.h");
     const source_path: str = gpa_runtime_file_path(state, "gpa.c");
     if (header_path == null || source_path == null) {
+        c.memory_free(header_path as *void);
+        c.memory_free(source_path as *void);
         set_error(state, node, "unable to resolve Pexe_path/core/gpa runtime files");
         return false;
     }
@@ -332,17 +460,25 @@ fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     header_file.read();
     if (header_file.file_data == null) {
         set_gpa_runtime_missing_error(state, node, header_path);
+        c.memory_free(header_path as *void);
+        c.memory_free(source_path as *void);
         return false;
     }
     let runtime_source: fileio.File = fileio.file(source_path);
     runtime_source.read();
     if (runtime_source.file_data == null) {
         set_gpa_runtime_missing_error(state, node, source_path);
+        header_file.destroy();
+        c.memory_free(header_path as *void);
+        c.memory_free(source_path as *void);
         return false;
     }
 
     state.gpa_runtime_header = header_file.file_data;
     state.gpa_runtime_source = runtime_source.file_data;
+    state.owns_gpa_runtime_data = true;
+    c.memory_free(header_path as *void);
+    c.memory_free(source_path as *void);
     state.gpa_runtime_required = true;
     return true;
 }
@@ -362,13 +498,21 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 return false;
             }
             let alias: str = null;
-            if (import_node.b != null) alias = import_node.b.value;
-            else alias = modules.default_alias(import_path);
+            let owns_alias: bool = false;
+            if (import_node.b != null) {
+                alias = import_node.b.value;
+            } else {
+                alias = modules.default_alias(import_path);
+                owns_alias = true;
+            }
             if (alias == null) {
+                c.memory_free(import_path as *void);
                 set_error(state, import_node, "unable to determine imported module alias");
                 return false;
             }
             if (find_module(state, alias) != null) {
+                c.memory_free(import_path as *void);
+                if (owns_alias) c.memory_free(alias as *void);
                 declaration = declaration.next;
                 continue;
             }
@@ -376,6 +520,8 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 state.source_file.file_path, import_path
             );
             if (path == null) {
+                c.memory_free(import_path as *void);
+                if (owns_alias) c.memory_free(alias as *void);
                 set_error(state, import_node, "unable to resolve import path");
                 return false;
             }
@@ -387,23 +533,51 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                     module_name = existing_path.module_name,
                     program = existing_path.program,
                     source_file = existing_path.source_file,
-                    module_transformer = existing_path.module_transformer
+                    module_transformer = existing_path.module_transformer,
+                    owns_contents = false,
+                    owns_alias = owns_alias
                 };
                 append_module(state, alias_module);
+                c.memory_free(import_path as *void);
                 declaration = declaration.next;
                 continue;
             }
             let module_file: fileio.File = fileio.file(path);
             module_file.read();
             if (module_file.file_data == null) {
+                c.memory_free(path as *void);
+                c.memory_free(import_path as *void);
+                if (owns_alias) c.memory_free(alias as *void);
                 set_error(state, import_node, "unable to read imported module");
                 return false;
             }
-            const module_ast: *ast.Ast = parser.parse(
-                parser.parser(module_file.file_data)
-            );
+            const module_parser: *parser.Parser = parser.parser(module_file.file_data);
+            if (module_parser == null) {
+                module_file.destroy();
+                c.memory_free(path as *void);
+                c.memory_free(import_path as *void);
+                if (owns_alias) c.memory_free(alias as *void);
+                set_error(state, import_node, "unable to create imported module parser");
+                return false;
+            }
+            const module_ast: *ast.Ast = parser.parse(module_parser);
             if (module_ast == null) {
+                parser.destroy(module_parser);
+                module_file.destroy();
+                c.memory_free(path as *void);
+                c.memory_free(import_path as *void);
+                if (owns_alias) c.memory_free(alias as *void);
                 set_error(state, import_node, "unable to parse imported module");
+                return false;
+            }
+            const module_name: str = modules.module_name_from_path(path);
+            if (module_name == null) {
+                parser.destroy(module_parser);
+                module_file.destroy();
+                c.memory_free(path as *void);
+                c.memory_free(import_path as *void);
+                if (owns_alias) c.memory_free(alias as *void);
+                set_error(state, import_node, "unable to determine imported module name");
                 return false;
             }
             const module_state: *Transformer = create_transformer();
@@ -413,16 +587,23 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 file_path = path,
                 file_data = module_file.file_data
             };
+            module_file.file_data = null;
+            module_file.destroy();
             set_source_file(module_state, module_source);
+            module_state.program = module_ast;
             const module: *modules.Module = new modules.Module {
                 alias = alias,
                 path = path,
-                module_name = modules.module_name_from_path(path),
+                module_name = module_name,
                 program = module_ast,
+                parser = module_parser,
                 source_file = module_source,
-                module_transformer = module_state
+                module_transformer = module_state,
+                owns_contents = true,
+                owns_alias = owns_alias
             };
             append_module(state, module);
+            c.memory_free(import_path as *void);
             if (!load_imports(module_state, module_ast)) {
                 if (module_state.error_message != null) {
                     set_error(state, import_node, module_state.error_message);
@@ -456,7 +637,9 @@ pub fn define_type(
     is_public: bool
 ): *typetag.TypeTag {
     if (state == null || current_scope == null || name == null) return null;
-    const data_type: *typetag.TypeTag = typetag.create_type(kind, name, c_name, 0);
+    const data_type: *typetag.TypeTag = track_type(
+        state, typetag.create_type(kind, name, c_name, 0)
+    );
     data_type.is_public = is_public;
     if (!scope.define(current_scope, name, data_type, true, is_public)) return null;
     scope.find_local(current_scope, name).is_type = true;
@@ -475,7 +658,7 @@ pub fn resolve_type(
         if (pointed_type == null || node.number <= 0) return null;
         let depth: i32 = 0;
         while (depth < node.number as i32) {
-            pointed_type = typetag.pointer_type(pointed_type);
+            pointed_type = tracked_pointer_type(state, pointed_type);
             depth++;
         }
         node.data_type = pointed_type;
@@ -488,7 +671,7 @@ pub fn resolve_type(
         if (length <= 0) return null;
         const element_type: *typetag.TypeTag = resolve_type(state, current_scope, node.b);
         if (element_type == null) return null;
-        node.data_type = typetag.array_type(element_type, length as usize);
+        node.data_type = tracked_array_type(state, element_type, length as usize);
         return node.data_type;
     }
 
@@ -503,7 +686,9 @@ pub fn resolve_type(
             }
             result_type = result_type.next;
         }
-        node.data_type = typetag.result_type(wrapped_type, state.error_type);
+        node.data_type = track_type(
+            state, typetag.result_type(wrapped_type, state.error_type)
+        );
         if (node.data_type == null) return null;
         node.data_type.next = state.result_types;
         state.result_types = node.data_type;
@@ -536,7 +721,7 @@ pub fn resolve_type(
         || node.kind == ast.ast_float || node.kind == ast.ast_double
         || node.kind == ast.ast_bool || node.kind == ast.ast_char
         || node.kind == ast.ast_str || node.kind == ast.ast_void) {
-        node.data_type = typetag.named_type(node.value);
+        node.data_type = tracked_named_type(state, node.value);
         return node.data_type;
     }
 
@@ -559,12 +744,14 @@ pub fn register_struct(
     const c_name: str = builder.to_string();
     builder.free();
     if (c_name == null) return null;
-    const data_type: *typetag.TypeTag = typetag.create_type(typetag.type_struct, name, c_name, 0);
+    const data_type: *typetag.TypeTag = track_type(
+        state, typetag.create_type(typetag.type_struct, name, c_name, 0)
+    );
+    data_type.owns_c_name = true;
     data_type.has_dynamic = true;
     data_type.module_name = module_name;
     data_type.is_public = is_public;
     if (!scope.define(current_scope, name, data_type, true, is_public)) {
-        c.memory_free(c_name);
         return null;
     }
     scope.find_local(current_scope, name).is_type = true;
@@ -587,12 +774,14 @@ pub fn register_union(
     const c_name: str = builder.to_string();
     builder.free();
     if (c_name == null) return null;
-    const data_type: *typetag.TypeTag = typetag.create_type(typetag.type_union, name, c_name, 0);
+    const data_type: *typetag.TypeTag = track_type(
+        state, typetag.create_type(typetag.type_union, name, c_name, 0)
+    );
+    data_type.owns_c_name = true;
     data_type.has_dynamic = true;
     data_type.module_name = module_name;
     data_type.is_public = is_public;
     if (!scope.define(current_scope, name, data_type, true, is_public)) {
-        c.memory_free(c_name);
         return null;
     }
     scope.find_local(current_scope, name).is_type = true;
@@ -623,13 +812,15 @@ fn register_members(
                 state, current_scope, field.c
             );
             if (method_return_type == null) return false;
-            const method: *typetag.TypeTag = typetag.function_type(method_return_type);
+            const method: *typetag.TypeTag = tracked_function_type(
+                state, method_return_type
+            );
             method.method_name = field.a.value;
             method.is_public = declaration_is_public(member);
             typetag.append_parameter(
                 method,
                 "self",
-                typetag.pointer_type(data_type)
+                tracked_pointer_type(state, data_type)
             );
             let parameter: *ast.Ast = field.b;
             while (parameter != null) {
@@ -661,6 +852,7 @@ fn register_members(
         const field_type: *typetag.TypeTag = resolve_type(state, current_scope, field.b);
         if (field_type == null) return false;
         field.data_type = field_type;
+        field.b.data_type = field_type;
         typetag.append_field(
             data_type,
             typetag.create_field(name, field_type, declaration_is_public(member))
@@ -712,25 +904,29 @@ fn is_integer_operator(kind: i32): bool {
         || kind == ast.ast_assor || kind == ast.ast_assxor;
 }
 
-fn promoted_type(data_type: *typetag.TypeTag): *typetag.TypeTag {
+fn promoted_type(
+    state: *Transformer,
+    data_type: *typetag.TypeTag
+): *typetag.TypeTag {
     if (is_integer(data_type) && data_type.byte_size < 4) {
-        return typetag.named_type("i32");
+        return tracked_named_type(state, "i32");
     }
     return data_type;
 }
 
 fn common_number_type(
+    state: *Transformer,
     left: *typetag.TypeTag,
     right: *typetag.TypeTag
 ): *typetag.TypeTag {
     if (left.kind == typetag.type_double || right.kind == typetag.type_double) {
-        return typetag.named_type("f64");
+        return tracked_named_type(state, "f64");
     }
     if (left.kind == typetag.type_float || right.kind == typetag.type_float) {
-        return typetag.named_type("f32");
+        return tracked_named_type(state, "f32");
     }
-    left = promoted_type(left);
-    right = promoted_type(right);
+    left = promoted_type(state, left);
+    right = promoted_type(state, right);
     if (left.is_signed == right.is_signed) {
         if (left.byte_size >= right.byte_size) return left;
         return right;
@@ -747,9 +943,9 @@ fn common_number_type(
 
 fn integer_literal_type(state: *Transformer, node: *ast.Ast): *typetag.TypeTag {
     const number: u64 = c.parse_u64_ex(node.value, null, 0);
-    if (number <= 2147483647) return typetag.named_type("i32");
-    if (number <= 9223372036854775807) return typetag.named_type("i64");
-    return typetag.named_type("u64");
+    if (number <= 2147483647) return tracked_named_type(state, "i32");
+    if (number <= 9223372036854775807) return tracked_named_type(state, "i64");
+    return tracked_named_type(state, "u64");
 }
 
 fn adapt_literal(
@@ -840,17 +1036,17 @@ fn visit_binary_expression(
 
     if (node.kind == ast.ast_logand || node.kind == ast.ast_logor) {
         if (is_scalar(left) && is_scalar(right)) {
-            node.data_type = typetag.named_type("bool");
+            node.data_type = tracked_named_type(state, "bool");
             return node;
         }
     } else if (node.kind == ast.ast_bineq || node.kind == ast.ast_binneq) {
         if (numbers || pointers || chars || bools) {
-            node.data_type = typetag.named_type("bool");
+            node.data_type = tracked_named_type(state, "bool");
             return node;
         }
     } else if (is_comparison(node.kind)) {
         if (numbers || pointers || chars) {
-            node.data_type = typetag.named_type("bool");
+            node.data_type = tracked_named_type(state, "bool");
             return node;
         }
     } else if (node.kind == ast.ast_binadd || node.kind == ast.ast_binsub) {
@@ -863,19 +1059,19 @@ fn visit_binary_expression(
             return node;
         }
         if (node.kind == ast.ast_binsub && pointers && typetag.same_type(left, right)) {
-            node.data_type = typetag.named_type("i64");
+            node.data_type = tracked_named_type(state, "i64");
             return node;
         }
     }
     if (is_integer_operator(node.kind)) {
         if (is_integer(left) && is_integer(right)) {
             node.data_type = (node.kind == ast.ast_binlshft || node.kind == ast.ast_binrshft)
-                ? promoted_type(left)
-                : common_number_type(left, right);
+                ? promoted_type(state, left)
+                : common_number_type(state, left, right);
             return node;
         }
     } else if (numbers) {
-        node.data_type = common_number_type(left, right);
+        node.data_type = common_number_type(state, left, right);
         return node;
     }
     set_error(state, node, "invalid operand types for operator");
@@ -938,6 +1134,7 @@ fn imported_member(
     }
     node.kind = ast.ast_idn;
     node.value = c_identifier;
+    node.owns_value = true;
     node.a = null;
     node.b = null;
     node.data_type = variable.data_type;
@@ -986,14 +1183,15 @@ fn transform_imported_call(
     }
     const name: str = builder.to_string();
     builder.free();
-    call.a = new ast.Ast {
+    call.a = track_generated_ast(state, new ast.Ast {
         kind = ast.ast_idn,
         line = member.b.line,
         column = member.b.column,
         value = name,
+        owns_value = true,
         data_type = variable.data_type,
         is_const = true
-    };
+    });
     call.data_type = variable.data_type.return_type;
     return call;
 }
@@ -1037,7 +1235,9 @@ fn get_result_type(
         }
         result_type = result_type.next;
     }
-    const result: *typetag.TypeTag = typetag.result_type(wrapped_type, state.error_type);
+    const result: *typetag.TypeTag = track_type(
+        state, typetag.result_type(wrapped_type, state.error_type)
+    );
     if (result == null) return null;
     if (!load_gpa_runtime(state, null)) return null;
     result.next = state.result_types;
@@ -1063,7 +1263,7 @@ fn transform_intrinsic_call(
     }
     if (is_error) {
         if (!load_gpa_runtime(state, call)) return null;
-        if (!typetag.can_store(typetag.named_type("str"), call.b.data_type)) {
+        if (!typetag.can_store(tracked_named_type(state, "str"), call.b.data_type)) {
             set_error(state, call.b, "error message must be a string");
             return null;
         }
@@ -1076,7 +1276,7 @@ fn transform_intrinsic_call(
             return null;
         }
         call.panic_call = true;
-        call.data_type = typetag.named_type("void");
+        call.data_type = tracked_named_type(state, "void");
         state.panic_used = true;
     }
     return call;
@@ -1098,7 +1298,7 @@ fn transform_method_call(
             set_error(state, call, "array.length takes no arguments");
             return null;
         }
-        call.data_type = typetag.named_type("usize");
+        call.data_type = tracked_named_type(state, "usize");
         return call;
     }
     if (owner.kind == typetag.type_array
@@ -1134,7 +1334,7 @@ fn transform_method_call(
         }
         member.a = receiver;
         call.array_helper = "set";
-        call.data_type = typetag.named_type("bool");
+        call.data_type = tracked_named_type(state, "bool");
         return call;
     }
     const receiver_is_pointer: bool = owner.kind == typetag.type_pointer;
@@ -1148,9 +1348,9 @@ fn transform_method_call(
     const intrinsic_free: bool = method_field == null
         && typetag.string_equal(member.b.value, "free");
     if (intrinsic_free) {
-        method = typetag.function_type(typetag.named_type("void"));
+        method = tracked_function_type(state, tracked_named_type(state, "void"));
         method.method_name = "free";
-        typetag.append_parameter(method, "self", typetag.pointer_type(owner));
+        typetag.append_parameter(method, "self", tracked_pointer_type(state, owner));
     } else if (method_field != null) method = method_field.data_type;
     if (method == null || method.kind != typetag.type_function
         || (!intrinsic_free && !method_field.is_public
@@ -1178,7 +1378,7 @@ fn transform_method_call(
             return null;
         }
         receiver.address_of = true;
-        receiver.data_type = typetag.pointer_type(owner);
+        receiver.data_type = tracked_pointer_type(state, owner);
     }
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append(owner.c_name) || !builder.append_char('_')
@@ -1193,13 +1393,14 @@ fn transform_method_call(
         set_error(state, call, "unable to lower method name");
         return null;
     }
-    const callee: *ast.Ast = new ast.Ast {
+    const callee: *ast.Ast = track_generated_ast(state, new ast.Ast {
         kind = ast.ast_idn,
         line = member.b.line,
         column = member.b.column,
         value = callee_name,
+        owns_value = true,
         data_type = method
-    };
+    });
     receiver.next = call.b;
     call.a = callee;
     call.b = receiver;
@@ -1273,31 +1474,33 @@ pub fn transform_expression(
         return node;
     }
     if (node.kind == ast.ast_num) {
-        node.data_type = typetag.named_type("f64");
+        node.data_type = tracked_named_type(state, "f64");
         return node;
     }
     if (node.kind == ast.ast_str) {
         if (node.value != null && node.value[0] == '\'') {
-            node.data_type = typetag.named_type("char");
-        } else node.data_type = typetag.named_type("str");
+            node.data_type = tracked_named_type(state, "char");
+        } else node.data_type = tracked_named_type(state, "str");
         return node;
     }
     if (node.kind == ast.ast_bool) {
-        node.data_type = typetag.named_type("bool");
+        node.data_type = tracked_named_type(state, "bool");
         return node;
     }
     if (node.kind == ast.ast_char) {
-        node.data_type = typetag.named_type("char");
+        node.data_type = tracked_named_type(state, "char");
         return node;
     }
     if (node.kind == ast.ast_null) {
-        node.data_type = typetag.pointer_type(typetag.named_type("void"));
+        node.data_type = tracked_pointer_type(state, tracked_named_type(state, "void"));
         return node;
     }
     if (node.kind == ast.ast_array) {
         if (!visit_expression_list(state, current_scope, node.a)) return null;
-        node.data_type = typetag.create_type(
-            typetag.type_array_literal, "array literal", "array literal", 0
+        node.data_type = track_type(
+            state, typetag.create_type(
+                typetag.type_array_literal, "array literal", "array literal", 0
+            )
         );
         return node;
     }
@@ -1306,7 +1509,7 @@ pub fn transform_expression(
             set_error(state, node.a, "sizeof requires a valid type");
             return null;
         }
-        node.data_type = typetag.named_type("usize");
+        node.data_type = tracked_named_type(state, "usize");
         return node;
     }
     if (node.kind == ast.ast_struct_literal) {
@@ -1314,7 +1517,7 @@ pub fn transform_expression(
     }
     if (node.kind == ast.ast_new) {
         if (transform_expression(state, current_scope, node.a) == null) return null;
-        node.data_type = typetag.pointer_type(node.a.data_type);
+        node.data_type = tracked_pointer_type(state, node.a.data_type);
         return node;
     }
     if (node.kind == ast.ast_member) {
@@ -1338,7 +1541,7 @@ pub fn transform_expression(
             return node;
         }
         if (container.kind == typetag.type_str) {
-            node.data_type = typetag.named_type("char");
+            node.data_type = tracked_named_type(state, "char");
             node.is_const = true;
             return node;
         }
@@ -1366,6 +1569,7 @@ pub fn transform_expression(
                 return null;
             }
             node.value = builder.to_string();
+            node.owns_value = true;
             builder.free();
         }
         variable.is_used = true;
@@ -1387,10 +1591,10 @@ pub fn transform_expression(
                 set_error(state, node.a, "cannot take the address of this expression");
                 return null;
             }
-            node.data_type = typetag.pointer_type(node.a.data_type);
+            node.data_type = tracked_pointer_type(state, node.a.data_type);
         } else if (node.kind == ast.ast_unarydereference) {
             if (node.a.data_type.kind == typetag.type_str) {
-                node.data_type = typetag.named_type("char");
+                node.data_type = tracked_named_type(state, "char");
                 node.is_const = true;
             } else if (node.a.data_type.kind == typetag.type_pointer
                 && node.a.data_type.element_type.kind != typetag.type_void) {
@@ -1404,13 +1608,13 @@ pub fn transform_expression(
                 set_error(state, node, "logical negation requires a scalar operand");
                 return null;
             }
-            node.data_type = typetag.named_type("bool");
+            node.data_type = tracked_named_type(state, "bool");
         } else if (node.kind == ast.ast_unaryplus || node.kind == ast.ast_unaryminus) {
             if (!is_number(node.a.data_type)) {
                 set_error(state, node, "numeric unary operator requires a number");
                 return null;
             }
-            node.data_type = promoted_type(node.a.data_type);
+            node.data_type = promoted_type(state, node.a.data_type);
         } else {
             if (!is_number(node.a.data_type)
                 && !(node.a.data_type.kind == typetag.type_pointer
@@ -1522,7 +1726,7 @@ fn register_function_signature(
         state, current_scope, declaration.c
     );
     if (result_type == null) return false;
-    const function: *typetag.TypeTag = typetag.function_type(result_type);
+    const function: *typetag.TypeTag = tracked_function_type(state, result_type);
     if (function == null) return false;
     function.is_public = is_public;
     function.variadic = declaration.variadic;
@@ -1590,8 +1794,8 @@ fn register_c_include(
     let declaration: *ast.Ast = include_node.b;
     while (declaration != null) {
         if (declaration.kind == ast.ast_c_function_prototype) {
-            const function: *typetag.TypeTag = typetag.function_type(
-                resolve_type(state, state.global_scope, declaration.c)
+            const function: *typetag.TypeTag = tracked_function_type(
+                state, resolve_type(state, state.global_scope, declaration.c)
             );
             if (function == null || function.return_type == null) return false;
             function.variadic = declaration.variadic;

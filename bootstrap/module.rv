@@ -1,6 +1,7 @@
 import "./ast.rv" as ast;
 import "./keyword.rv" as keyword;
 import "./source_file.rv" as source_file;
+import "./parser.rv" as parser;
 import "core:c" as c;
 import "core:stringbuilder" as stringbuilder;
 
@@ -9,8 +10,11 @@ pub struct Module {
     pub path: str;
     pub module_name: str;
     pub program: *ast.Ast;
+    pub parser: *parser.Parser;
     pub source_file: *source_file.SourceFile;
     pub module_transformer: *void;
+    pub owns_contents: bool;
+    pub owns_alias: bool;
     pub next: *Module;
 }
 
@@ -58,6 +62,12 @@ fn remove_last_path_part(parts: *PathList): void {
     removed.free();
 }
 
+fn destroy_path_parts(parts: *PathList): void {
+    if (parts == null) return;
+    while (parts.head != null) remove_last_path_part(parts);
+    parts.free();
+}
+
 fn normalize_path(path: str): str {
     if (path == null) return null;
     const length: usize = c.string_length(path);
@@ -87,11 +97,13 @@ fn normalize_path(path: str): str {
                 remove_last_path_part(parts);
             } else if (!absolute
                 && !append_path_part(parts, path, start, index)) {
+                destroy_path_parts(parts);
                 return null;
             }
             continue;
         }
         if (!append_path_part(parts, path, start, index)) {
+            destroy_path_parts(parts);
             return null;
         }
     }
@@ -103,12 +115,14 @@ fn normalize_path(path: str): str {
     if (has_drive) {
         if (!builder.append_char(path[0]) || !builder.append_char(':')) {
             builder.free();
+            destroy_path_parts(parts);
             return null;
         }
         has_output = true;
         if (absolute) {
             if (!builder.append_char('/')) {
                 builder.free();
+                destroy_path_parts(parts);
                 return null;
             }
             root_only = true;
@@ -116,6 +130,7 @@ fn normalize_path(path: str): str {
     } else if (absolute) {
         if (!builder.append_char('/')) {
             builder.free();
+            destroy_path_parts(parts);
             return null;
         }
         has_output = true;
@@ -126,10 +141,12 @@ fn normalize_path(path: str): str {
     while (part != null) {
         if (has_output && !root_only && !builder.append_char('/')) {
             builder.free();
+            destroy_path_parts(parts);
             return null;
         }
         if (!builder.append(part.value)) {
             builder.free();
+            destroy_path_parts(parts);
             return null;
         }
         has_output = true;
@@ -138,11 +155,12 @@ fn normalize_path(path: str): str {
     }
     if (!has_output && !builder.append_char('.')) {
         builder.free();
+        destroy_path_parts(parts);
         return null;
     }
     const result: str = builder.to_string();
     builder.free();
-    while (parts.head != null) remove_last_path_part(parts);
+    destroy_path_parts(parts);
     return result;
 }
 
@@ -334,11 +352,18 @@ pub fn resolve_module_path(importer_path: str, spec: str): str {
         if (!result_builder.append(source_path)
             || !result_builder.append(".rv")) {
             result_builder.free();
+            c.memory_free(path as *void);
             return null;
         }
         source_path = result_builder.to_string();
         result_builder.free();
-        if (source_path == null) return null;
+        if (source_path == null) {
+            c.memory_free(path as *void);
+            return null;
+        }
     }
-    return normalize_path(source_path);
+    const normalized_path: str = normalize_path(source_path);
+    if (source_path != path) c.memory_free(source_path as *void);
+    c.memory_free(path as *void);
+    return normalized_path;
 }
