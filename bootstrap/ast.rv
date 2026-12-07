@@ -1,3 +1,5 @@
+import "./type.rv" as type;
+
 pub const ast_idn: i32 = 1;
 pub const ast_int: i32 = 2;
 pub const ast_num: i32 = 3;
@@ -90,6 +92,9 @@ pub struct Ast {
     pub kind: i32;
     pub line: i32;
     pub column: i32;
+    pub data_type: *type.TypeTag;
+    pub is_const: bool;
+    pub address_of: bool;
     pub value: str;
     pub number: i64;
     pub a: *Ast;
@@ -100,4 +105,15 @@ pub struct Ast {
     pub generic_parameters: *Ast;
     pub generic_arguments: *Ast;
     pub variadic: bool;
+    pub helper: str;
+    pub has_construct: bool;
+    pub has_dynamic: bool;
+    pub result_wrap: bool;
+    pub result_is_error: bool;
+    pub error_call: bool;
+    pub panic_call: bool;
+    pub array_helper: str;
+    pub c_type_override: str;
+    pub generic_type_guard: str;
+    pub generic_function_guard: str;
 }

@@ -1,0 +1,258 @@
+import "../bootstrap/ast.rv" as ast;
+import "../bootstrap/cgen.rv" as cgen;
+import "../bootstrap/parser.rv" as parser;
+import "../bootstrap/sourcefile.rv" as sourcefile;
+import "../bootstrap/transformer.rv" as transformer;
+import "../core/file/fileio.rv" as fileio;
+import "core:c" as c;
+
+fn main(): i32 {
+    const text: str = "fn main(): i32 { var count: i32 = 1 + 2; if (count > 0) { count += 1; } return count; }";
+    const program: *ast.Ast = parser.parse(parser.parser(text));
+    if (program == null) return 1;
+
+    const state: *transformer.Transformer = transformer.create_transformer();
+    const file: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = text
+    };
+    transformer.set_source_file(state, file);
+    if (!transformer.transform_program(state, program, "sample")) return 2;
+
+    const generated: str = cgen.generate_program(state, program, true);
+    if (generated == null) return 3;
+    if (c.string_find(generated, "int main(void)") == null) return 4;
+    if (c.string_find(generated, "sample_main") == null) return 5;
+    if (c.string_find(generated, "count += 1") == null) return 6;
+    const guarded_text: str = "struct Guarded { value: i32; } fn guarded(): i32 { return 1; } fn main(): i32 { return guarded(); }";
+    const guarded_program: *ast.Ast = parser.parse(parser.parser(guarded_text));
+    const guarded_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const guarded_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = guarded_text
+    };
+    transformer.set_source_file(guarded_state, guarded_source);
+    if (!transformer.transform_program(guarded_state, guarded_program, "guarded")) return 33;
+    guarded_program.a.generic_type_guard = "GENERIC_TYPE_GUARDED";
+    guarded_program.a.next.generic_function_guard = "GENERIC_FN_GUARDED";
+    const guarded_output: str = cgen.generate_program(
+        guarded_state, guarded_program, true
+    );
+    if (guarded_output == null
+        || c.string_find(guarded_output, "GENERIC_TYPE_GUARDED_TYPEDEF") == null
+        || c.string_find(guarded_output, "GENERIC_TYPE_GUARDED_DEFINITION") == null
+        || c.string_find(guarded_output, "GENERIC_FN_GUARDED_PROTOTYPE") == null
+        || c.string_find(guarded_output, "GENERIC_FN_GUARDED_IMPLEMENTATION") == null) return 34;
+    const control_text: str = "fn main(): i32 { var sum: i32 = 0; for (let index: i32 = 0; index < 3; index++) { sum += index; } switch (sum) { case 0b11: sum += 0o1; default: sum = 0; } return sum; }";
+    const control_program: *ast.Ast = parser.parse(parser.parser(control_text));
+    const control_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const control_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = control_text
+    };
+    transformer.set_source_file(control_state, control_source);
+    if (!transformer.transform_program(control_state, control_program, "control")) {
+        transformer.report_error(control_state);
+        return 7;
+    }
+    const control_output: str = cgen.generate_program(
+        control_state, control_program, true
+    );
+    if (control_output == null
+        || c.string_find(control_output, "for (; index < 3; index++)") == null
+        || c.string_find(control_output, "case 3:") == null
+        || c.string_find(control_output, "sum += 1") == null) return 8;
+    const type_text: str = "struct Pair { pub left: i32; pub right: i32; } fn sum(): i32 { var pair: Pair = Pair { left = 2, right = 3 }; return pair.left + pair.right; } fn main(): i32 { return sum(); }";
+    const type_program: *ast.Ast = parser.parse(parser.parser(type_text));
+    const type_state: *transformer.Transformer = transformer.create_transformer();
+    const type_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = type_text
+    };
+    transformer.set_source_file(type_state, type_source);
+    if (!transformer.transform_program(type_state, type_program, "types")) {
+        transformer.report_error(type_state);
+        return 9;
+    }
+    const type_output: str = cgen.generate_program(type_state, type_program, true);
+    if (type_output == null
+        || c.string_find(type_output, "struct types_Pair") == null
+        || c.string_find(type_output, "types_sum") == null) return 10;
+    const array_text: str = "fn main(): i32 { var values: [3]i32 = [1, 2, 3]; let checked: !i32 = values.get(1); if (checked.is_error || checked.result != 2) { return 1; } if (!values.set(1, 4)) { return 2; } if (values.length() != 3) { return 3; } return values[1]; }";
+    const array_program: *ast.Ast = parser.parse(parser.parser(array_text));
+    const array_state: *transformer.Transformer = transformer.create_transformer();
+    const array_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = array_text
+    };
+    transformer.set_source_file(array_state, array_source);
+    if (!transformer.transform_program(array_state, array_program, "arrays")) {
+        transformer.report_error(array_state);
+        return 13;
+    }
+    const array_output: str = cgen.generate_program(array_state, array_program, true);
+    if (array_output == null
+        || c.string_find(array_output, "Array_int32_t_3_length") == null
+        || c.string_find(array_output, "Array_int32_t_3_get") == null
+        || c.string_find(array_output, "Array_int32_t_3_set") == null
+        || c.string_find(array_output, "_result_i32__create") == null) return 14;
+    const method_text: str = "pub struct Box { pub value: i32; pub fn get(): i32 { return self.value; } } fn main(): i32 { var box_value: *Box = new Box { value = 5 }; return box_value.get(); }";
+    const method_program: *ast.Ast = parser.parse(parser.parser(method_text));
+    const method_state: *transformer.Transformer = transformer.create_transformer();
+    const method_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = method_text
+    };
+    transformer.set_source_file(method_state, method_source);
+    if (!transformer.transform_program(method_state, method_program, "methods")) return 17;
+    const method_output: str = cgen.generate_program(method_state, method_program, true);
+    if (method_output == null
+        || c.string_find(method_output, "methods_Box_get") == null
+        || c.string_find(method_output, "methods_Box__new") == null
+        || c.string_find(method_output, "methods_Box_free") == null) return 18;
+    const constructor_text: str = "struct Counter { pub value: i32; fn construct(): void { self.value = 2; } } fn main(): i32 { var stack: Counter = Counter { value = 5 }; var heap: *Counter = new Counter { value = 7 }; let sum: i32 = stack.value + heap.value; heap.free(); return sum; }";
+    const constructor_program: *ast.Ast =
+        parser.parse(parser.parser(constructor_text));
+    const constructor_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const constructor_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = constructor_text
+    };
+    transformer.set_source_file(constructor_state, constructor_source);
+    if (!transformer.transform_program(
+        constructor_state, constructor_program, "constructors"
+    )) {
+        transformer.report_error(constructor_state);
+        return 19;
+    }
+    const constructor_output: str = cgen.generate_program(
+        constructor_state, constructor_program, true
+    );
+    if (constructor_output == null
+        || c.string_find(constructor_output, "provided_value") == null
+        || c.string_find(constructor_output, "constructors_Counter_construct") == null
+        || c.string_find(constructor_output, "instance->dynamic = true") == null) {
+        return 20;
+    }
+    const result_text: str = "fn calculate(fail: bool): !i32 { if (fail) { return error(\"calculation failed\"); } return 42; } fn main(): i32 { let result: !i32 = calculate(false); if (result.is_error) { panic(result.error); } return result.result; }";
+    const result_program: *ast.Ast = parser.parse(parser.parser(result_text));
+    const result_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const result_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = result_text
+    };
+    transformer.set_source_file(result_state, result_source);
+    if (!transformer.transform_program(result_state, result_program, "results")) {
+        transformer.report_error(result_state);
+        return 23;
+    }
+    const result_output: str = cgen.generate_program(
+        result_state, result_program, true
+    );
+    if (result_output == null
+        || c.string_find(result_output, "Error__create") == null
+        || c.string_find(result_output, "CROW_panic") == null
+        || c.string_find(result_output, ".is_error = true") == null
+        || c.string_find(result_output, "_result_i32") == null) return 24;
+    const include_text: str = "include \"<math.h>\" link \"m\" { fn sqrt(value: f64): f64; } fn main(): i32 { return 0; }";
+    const include_program: *ast.Ast = parser.parse(parser.parser(include_text));
+    const include_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const include_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = include_text
+    };
+    transformer.set_source_file(include_state, include_source);
+    if (!transformer.transform_program(include_state, include_program, "includes")) {
+        transformer.report_error(include_state);
+        return 27;
+    }
+    const include_output: str = cgen.generate_program(
+        include_state, include_program, true
+    );
+    if (include_output == null || include_state.link_libraries == null
+        || c.string_compare(include_state.link_libraries.name, "m") != 0
+        || c.string_find(include_output, "#include <math.h>") == null) return 28;
+    const global_text: str = "var seed: i32 = 1; var computed: i32 = seed + 2; fn main(): i32 { return computed; }";
+    const global_program: *ast.Ast = parser.parse(parser.parser(global_text));
+    const global_state: *transformer.Transformer = transformer.create_transformer();
+    const global_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = global_text
+    };
+    transformer.set_source_file(global_state, global_source);
+    if (!transformer.transform_program(global_state, global_program, "globals")) return 21;
+    const global_output: str = cgen.generate_program(global_state, global_program, true);
+    if (global_output == null
+        || c.string_find(global_output, "globals_seed") == null
+        || c.string_find(global_output, "globals_computed = globals_seed + 2") == null) return 22;
+    const nested_text: str = "struct Nested { pub values: [2][3]i32; } fn main(): i32 { var nested: Nested; return nested.values[0][1]; }";
+    const nested_program: *ast.Ast = parser.parse(parser.parser(nested_text));
+    const nested_state: *transformer.Transformer = transformer.create_transformer();
+    const nested_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_cgen.test.rv",
+        file_data = nested_text
+    };
+    transformer.set_source_file(nested_state, nested_source);
+    if (!transformer.transform_program(nested_state, nested_program, "nested")) return 25;
+    const nested_output: str = cgen.generate_program(nested_state, nested_program, true);
+    if (nested_output == null
+        || c.string_find(nested_output, "nested_Nested") == null) return 26;
+    const import_text: str = "import \"../import_helper\" as helper; import \"../module/../import_helper\" as helper2; fn main(): i32 { return helper.value() + helper2.value(); }";
+    const import_program: *ast.Ast = parser.parse(parser.parser(import_text));
+    const import_state: *transformer.Transformer = transformer.create_transformer();
+    const import_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/module/file.rv",
+        file_data = import_text
+    };
+    transformer.set_source_file(import_state, import_source);
+    const import_output: str = cgen.generate(
+        import_state, import_program, "root", true
+    );
+    if (import_output == null
+        || c.string_find(import_output, "import_helper_value") == null
+        || c.string_find(import_output, "helper2_value") != null
+        || c.string_find(import_output, "root_main") == null) return 29;
+    const core_import_text: str = "import \"core:io\"; fn main(): i32 { io.println(\"ok\"); return 0; }";
+    const core_import_program: *ast.Ast = parser.parse(
+        parser.parser(core_import_text)
+    );
+    const core_import_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const core_import_source: *sourcefile.SourceFile =
+        new sourcefile.SourceFile {
+            file_path = "tests/bootstrap_cgen.test.rv",
+            file_data = core_import_text
+        };
+    transformer.set_source_file(core_import_state, core_import_source);
+    const core_import_output: str = cgen.generate(
+        core_import_state, core_import_program, "core_root", true
+    );
+    if (core_import_output == null
+        || c.string_find(core_import_output, "io_println") == null
+        || c.string_find(core_import_output, "console_write_char") == null) return 32;
+    let fixture: fileio.File = fileio.file("tests/module/file.rv");
+    fixture.read();
+    if (fixture.file_data == null) return 35;
+    const fixture_program: *ast.Ast = parser.parse(
+        parser.parser(fixture.file_data)
+    );
+    const fixture_state: *transformer.Transformer =
+        transformer.create_transformer();
+    const fixture_source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/module/file.rv",
+        file_data = fixture.file_data
+    };
+    transformer.set_source_file(fixture_state, fixture_source);
+    const fixture_output: str = cgen.generate(
+        fixture_state, fixture_program, "file", true
+    );
+    if (fixture_output == null
+        || c.string_find(fixture_output, "file_main") == null) return 36;
+    fixture.destroy();
+    return 0;
+}

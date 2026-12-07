@@ -1,6 +1,8 @@
 import "core:c" as c;
 import "./ast.rv" as ast;
 import "./token.rv" as tokens;
+import "./keyword.rv" as keyword;
+import "./position.rv" as position;
 
 struct AstList {
     pub head: *ast.Ast;
@@ -82,25 +84,8 @@ fn make_token(kind: i32, value: str, line: i32, column: i32): *tokens.ParserToke
     token.value = value;
     token.line = line;
     token.column = column;
+    token.position = position.create(line, column);
     return token;
-}
-
-fn is_keyword(value: str): bool {
-    return string_is(value, "initializer") || string_is(value, "dynamic") || string_is(value, "include")
-        || string_is(value, "link") || string_is(value, "import") || string_is(value, "as")
-        || string_is(value, "struct") || string_is(value, "union") || string_is(value, "fn")
-        || string_is(value, "pub") || string_is(value, "var") || string_is(value, "let")
-        || string_is(value, "const") || string_is(value, "if") || string_is(value, "else")
-        || string_is(value, "switch") || string_is(value, "case") || string_is(value, "default")
-        || string_is(value, "for") || string_is(value, "while") || string_is(value, "do")
-        || string_is(value, "continue") || string_is(value, "break") || string_is(value, "return")
-        || string_is(value, "true") || string_is(value, "false") || string_is(value, "null")
-        || string_is(value, "new") || string_is(value, "sizeof") || string_is(value, "i8")
-        || string_is(value, "i16") || string_is(value, "i32") || string_is(value, "i64")
-        || string_is(value, "u8") || string_is(value, "u16") || string_is(value, "u32")
-        || string_is(value, "u64") || string_is(value, "usize") || string_is(value, "f32")
-        || string_is(value, "f64") || string_is(value, "bool") || string_is(value, "char")
-        || string_is(value, "str") || string_is(value, "void");
 }
 
 fn skip_trivia(p: *Parser): void {
@@ -179,7 +164,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
         while (p.index < p.length && is_ident_part(peek(p, 0))) advance(p);
         const value: str = slice(p, start, p.index);
         let kind: i32 = tokens.token_idn;
-        if (is_keyword(value)) kind = tokens.token_key;
+        if (keyword.is_keyword(value)) kind = tokens.token_key;
         return make_token(kind, value, line, column);
     }
 
@@ -309,6 +294,9 @@ fn create_ast_node(kind: i32, line: i32, column: i32): *ast.Ast {
     node.kind = kind;
     node.line = line;
     node.column = column;
+    node.data_type = null;
+    node.is_const = false;
+    node.address_of = false;
     node.value = null;
     node.number = 0;
     node.a = null;
@@ -319,6 +307,17 @@ fn create_ast_node(kind: i32, line: i32, column: i32): *ast.Ast {
     node.generic_parameters = null;
     node.generic_arguments = null;
     node.variadic = false;
+    node.helper = null;
+    node.has_construct = false;
+    node.has_dynamic = false;
+    node.result_wrap = false;
+    node.result_is_error = false;
+    node.error_call = false;
+    node.panic_call = false;
+    node.array_helper = null;
+    node.c_type_override = null;
+    node.generic_type_guard = null;
+    node.generic_function_guard = null;
     return node;
 }
 

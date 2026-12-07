@@ -1,0 +1,76 @@
+import "./type.rv" as type;
+
+pub const scope_global: i32 = 1;
+pub const scope_local: i32 = 2;
+pub const scope_function: i32 = 3;
+pub const scope_struct: i32 = 4;
+pub const scope_union: i32 = 5;
+
+pub struct Variable {
+    pub name: str;
+    pub file_name: str;
+    pub data_type: *type.TypeTag;
+    pub is_const: bool;
+    pub is_parameter: bool;
+    pub is_public: bool;
+    pub is_type: bool;
+    pub is_external: bool;
+    pub is_used: bool;
+    pub branch_depth: i32;
+    pub next: *Variable;
+}
+
+pub struct Scope {
+    pub kind: i32;
+    pub parent: *Scope;
+    pub variables: *Variable;
+    pub variables_tail: *Variable;
+}
+
+pub fn create_scope(kind: i32, parent: *Scope): *Scope {
+    return new Scope { kind = kind, parent = parent };
+}
+
+pub fn find_local(scope: *Scope, name: str): *Variable {
+    if (scope == null) return null;
+    let variable: *Variable = scope.variables;
+    while (variable != null) {
+        if (type.string_equal(variable.name, name)) return variable;
+        variable = variable.next;
+    }
+    return null;
+}
+
+pub fn find(scope: *Scope, name: str): *Variable {
+    let current: *Scope = scope;
+    while (current != null) {
+        const variable: *Variable = find_local(current, name);
+        if (variable != null) return variable;
+        current = current.parent;
+    }
+    return null;
+}
+
+pub fn define(
+    scope: *Scope,
+    name: str,
+    data_type: *type.TypeTag,
+    is_const: bool,
+    is_public: bool
+): bool {
+    if (scope == null || name == null || data_type == null
+        || find_local(scope, name) != null) return false;
+    const variable: *Variable = new Variable {
+        name = name,
+        data_type = data_type,
+        is_const = is_const,
+        is_public = is_public
+    };
+    if (scope.variables_tail == null) {
+        scope.variables = variable;
+    } else {
+        scope.variables_tail.next = variable;
+    }
+    scope.variables_tail = variable;
+    return true;
+}

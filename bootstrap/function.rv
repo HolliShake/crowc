@@ -1,0 +1,50 @@
+import "./type.rv" as type;
+
+pub struct Parameter {
+    pub name: str;
+    pub type_tag: *type.TypeTag;
+    pub next: *Parameter;
+}
+
+pub struct CodeChunk {
+    pub value: str;
+    pub next: *CodeChunk;
+}
+
+pub struct Function {
+    pub name: str;
+    pub return_type: *type.TypeTag;
+    pub parameters: *Parameter;
+    pub parameters_tail: *Parameter;
+    pub code_buffer: *CodeChunk;
+    pub code_buffer_tail: *CodeChunk;
+}
+
+pub fn create(name: str): *Function {
+    return new Function { name = name };
+}
+
+pub fn add_parameter(
+    function: *Function,
+    name: str,
+    type_tag: *type.TypeTag
+): bool {
+    if (function == null || name == null || type_tag == null) return false;
+    const parameter: *Parameter = new Parameter {
+        name = name,
+        type_tag = type_tag
+    };
+    if (function.parameters_tail == null) function.parameters = parameter;
+    else function.parameters_tail.next = parameter;
+    function.parameters_tail = parameter;
+    return true;
+}
+
+pub fn append_code(function: *Function, value: str): bool {
+    if (function == null || value == null) return false;
+    const chunk: *CodeChunk = new CodeChunk { value = value };
+    if (function.code_buffer_tail == null) function.code_buffer = chunk;
+    else function.code_buffer_tail.next = chunk;
+    function.code_buffer_tail = chunk;
+    return true;
+}

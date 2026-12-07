@@ -1,0 +1,29 @@
+import "../bootstrap/sourcefile.rv" as sourcefile;
+import "../bootstrap/tinyc.rv" as tinyc;
+
+fn main(): i32 {
+    const source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = "tests/bootstrap_tinyc.test.rv",
+        file_data = "#include \"external.h\"\nint main(void) { greet(); return 0; }"
+    };
+    const compiler: *tinyc.TinyC = tinyc.create(source);
+    if (compiler == null || compiler.state == null) return 1;
+    if (!tinyc.add_include_path(compiler, "tests")) {
+        tinyc.close(compiler);
+        return 2;
+    }
+    if (!tinyc.compile_string(
+        compiler, source.file_data, tinyc.output_memory
+    )) {
+        tinyc.close(compiler);
+        return 3;
+    }
+    if (!tinyc.relocate(compiler)) {
+        tinyc.close(compiler);
+        return 4;
+    }
+    const symbol: *void = tinyc.get_symbol(compiler, "greet");
+    tinyc.close(compiler);
+    if (symbol == null) return 5;
+    return 0;
+}

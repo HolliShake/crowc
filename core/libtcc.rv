@@ -1,0 +1,74 @@
+
+include "core/libtcc.h" link "tcc" {
+    fn tcc_new(): *void;
+    fn tcc_delete(state: *void): void;
+    fn tcc_set_lib_path(state: *void, path: str): void;
+    fn tcc_set_output_type(state: *void, output_type: i32): i32;
+    fn tcc_compile_string(state: *void, source: str): i32;
+    fn tcc_add_file(state: *void, path: str): i32;
+    fn tcc_output_file(state: *void, path: str): i32;
+    fn tcc_run(state: *void, argc: i32, argv: **char): i32;
+    fn tcc_relocate(state: *void): i32;
+    fn tcc_get_symbol(state: *void, name: str): *void;
+    fn tcc_add_library_path(state: *void, path: str): i32;
+    fn tcc_add_include_path(state: *void, path: str): i32;
+    fn tcc_add_library(state: *void, name: str): i32;
+    fn tcc_set_options(state: *void, options: str): i32;
+}
+
+pub fn create(): *void {
+    return tcc_new();
+}
+
+pub fn destroy(state: *void): void {
+    tcc_delete(state);
+}
+
+pub fn set_lib_path(state: *void, path: str): void {
+    tcc_set_lib_path(state, path);
+}
+
+pub fn set_output_type(state: *void, output_type: i32): i32 {
+    return tcc_set_output_type(state, output_type);
+}
+
+pub fn compile_string(state: *void, source: str): i32 {
+    return tcc_compile_string(state, source);
+}
+
+pub fn add_file(state: *void, path: str): i32 {
+    return tcc_add_file(state, path);
+}
+
+pub fn output_file(state: *void, path: str): i32 {
+    return tcc_output_file(state, path);
+}
+
+pub fn run(state: *void, argc: i32, argv: **char): i32 {
+    return tcc_run(state, argc, argv);
+}
+
+pub fn relocate(state: *void): i32 {
+    return tcc_relocate(state);
+}
+
+pub fn get_symbol(state: *void, name: str): *void {
+    return tcc_get_symbol(state, name);
+}
+
+pub fn add_library_path(state: *void, path: str): i32 {
+    return tcc_add_library_path(state, path);
+}
+
+pub fn add_include_path(state: *void, path: str): i32 {
+    return tcc_add_include_path(state, path);
+}
+
+pub fn add_library(state: *void, name: str): i32 {
+    return tcc_add_library(state, name);
+}
+
+pub fn set_options(state: *void, options: str): i32 {
+    return tcc_set_options(state, options);
+}
+

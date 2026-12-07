@@ -1,15 +1,88 @@
-import "core:io" as io;
+import "./ast.rv" as ast;
 import "./parser.rv" as parser;
+import "./sourcefile.rv" as sourcefile;
+import "./transformer.rv" as transformer;
+import "./module.rv" as modules;
+import "./cgen.rv" as cgen;
+import "./tinyc.rv" as tinyc;
+import "./error.rv" as error;
+import "core:file/fileio" as fileio;
+import "core:c" as c;
+import "core:io" as io;
 
+pub fn compile_file(input_path: str, output_path: str): bool {
+    if (input_path == null || output_path == null) return false;
+    let input: fileio.File = fileio.file(input_path);
+    input.read();
+    if (input.file_data == null) {
+        c.console_write_error_string("error: unable to read input file\n");
+        return false;
+    }
 
-fn main(): i32 {
-    io.println("Hello!");
-    parser.parse(parser.parser(""));
-    return 0;
+    const source: *sourcefile.SourceFile = new sourcefile.SourceFile {
+        file_path = input_path,
+        file_data = input.file_data
+    };
+    const parsed: *parser.Parser = parser.parser(input.file_data);
+    const program: *ast.Ast = parser.parse(parsed);
+    if (program == null) {
+        error.raise_compile_error(
+            source, parsed.error, parsed.error_line, parsed.error_column
+        );
+        input.destroy();
+        return false;
+    }
+
+    const state: *transformer.Transformer = transformer.create_transformer();
+    transformer.set_source_file(state, source);
+    const module_name: str = modules.module_name_from_path(input_path);
+    const generated: str = cgen.generate(state, program, module_name, true);
+    if (generated == null) {
+        input.destroy();
+        return false;
+    }
+
+    const compiler: *tinyc.TinyC = tinyc.create(source);
+    if (compiler == null || compiler.state == null) {
+        c.console_write_error_string("error: unable to initialize TinyCC\n");
+        input.destroy();
+        return false;
+    }
+    let library: *transformer.LinkLibrary = state.link_libraries;
+    while (library != null) {
+        if (!tinyc.add_library(compiler, library.name)) {
+            c.console_write_error_string("error: ");
+            c.console_write_error_string(tinyc.error_text(compiler));
+            c.console_write_error_string("\n");
+            tinyc.close(compiler);
+            c.memory_free(generated);
+            input.destroy();
+            return false;
+        }
+        library = library.next;
+    }
+    const compiled: bool = tinyc.compile_executable(
+        compiler, generated, output_path
+    );
+    if (!compiled) {
+        c.console_write_error_string("error: ");
+        c.console_write_error_string(tinyc.error_text(compiler));
+        c.console_write_error_string("\n");
+    }
+    tinyc.close(compiler);
+    c.memory_free(generated);
+    input.destroy();
+    return compiled;
 }
 
-
-
-
-
-
+fn main(): i32 {
+    const input_path: str = c.process_get_env("CROWC_FILE");
+    if (input_path == null) {
+        io.println("Set CROWC_FILE and CROWC_OUT to compile with the bootstrap compiler.");
+        return 0;
+    }
+    let output_path: str = c.process_get_env("CROWC_OUT");
+    if (output_path == null) output_path = "out";
+    if (compile_file(input_path, output_path)) return 0;
+    return 1;
+}

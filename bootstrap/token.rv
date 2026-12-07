@@ -1,3 +1,5 @@
+import "./position.rv" as position;
+
 pub const token_idn: i32 = 1;
 pub const token_key: i32 = 2;
 pub const token_int: i32 = 3;
@@ -11,4 +13,5 @@ pub struct ParserToken {
     pub value: str;
     pub line: i32;
     pub column: i32;
+    pub position: *position.Position;
 }

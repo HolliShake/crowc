@@ -1,0 +1,401 @@
+pub const type_unknown: i32 = 0;
+pub const type_void: i32 = 1;
+pub const type_bool: i32 = 2;
+pub const type_char: i32 = 3;
+pub const type_signed_int: i32 = 4;
+pub const type_unsigned_int: i32 = 5;
+pub const type_float: i32 = 6;
+pub const type_double: i32 = 7;
+pub const type_str: i32 = 8;
+pub const type_pointer: i32 = 9;
+pub const type_array: i32 = 10;
+pub const type_struct: i32 = 11;
+pub const type_union: i32 = 12;
+pub const type_function: i32 = 13;
+pub const type_generic_parameter: i32 = 14;
+pub const type_result: i32 = 15;
+pub const type_definition: i32 = 16;
+pub const type_array_literal: i32 = 17;
+
+pub struct TypeTag {
+    pub kind: i32;
+    pub name: str;
+    pub c_name: str;
+    pub byte_size: usize;
+    pub is_signed: bool;
+    pub precision_bits: usize;
+    pub is_public: bool;
+    pub module_name: str;
+    pub element_type: *TypeTag;
+    pub array_length: usize;
+    pub fields: *void;
+    pub fields_tail: *void;
+    pub return_type: *TypeTag;
+    pub parameters: *void;
+    pub parameters_tail: *void;
+    pub parameter_count: usize;
+    pub variadic: bool;
+    pub wrapped_type: *TypeTag;
+    pub method_name: str;
+    pub has_dynamic: bool;
+    pub next: *TypeTag;
+}
+
+pub struct TypeField {
+    pub name: str;
+    pub data_type: *TypeTag;
+    pub is_public: bool;
+    pub next: *void;
+}
+
+pub struct FunctionParameter {
+    pub name: str;
+    pub data_type: *TypeTag;
+    pub next: *void;
+}
+
+pub fn string_equal(left: str, right: str): bool {
+    if (left == null || right == null) return left == right;
+    return c.string_compare(left, right) == 0;
+}
+
+pub fn create_type(kind: i32, name: str, c_name: str, byte_size: usize): *TypeTag {
+    return new TypeTag {
+        kind = kind,
+        name = name,
+        c_name = c_name,
+        byte_size = byte_size
+    };
+}
+
+fn create_integer_type(
+    kind: i32,
+    name: str,
+    c_name: str,
+    byte_size: usize,
+    is_signed: bool
+): *TypeTag {
+    const result: *TypeTag = create_type(kind, name, c_name, byte_size);
+    result.is_signed = is_signed;
+    return result;
+}
+
+pub fn create_field(name: str, data_type: *TypeTag, is_public: bool): *TypeField {
+    return new TypeField {
+        name = name,
+        data_type = data_type,
+        is_public = is_public
+    };
+}
+
+pub fn append_field(data_type: *TypeTag, field: *TypeField): void {
+    if (data_type.fields_tail == null) {
+        data_type.fields = field;
+    } else {
+        const tail: *TypeField = data_type.fields_tail as *TypeField;
+        tail.next = field;
+    }
+    data_type.fields_tail = field;
+}
+
+pub fn append_parameter(
+    function_type: *TypeTag,
+    name: str,
+    parameter_type: *TypeTag
+): void {
+    const parameter: *FunctionParameter = new FunctionParameter {
+        name = name,
+        data_type = parameter_type
+    };
+    if (function_type.parameters_tail == null) {
+        function_type.parameters = parameter;
+    } else {
+        const tail: *FunctionParameter = function_type.parameters_tail as *FunctionParameter;
+        tail.next = parameter;
+    }
+    function_type.parameters_tail = parameter;
+    function_type.parameter_count++;
+}
+
+pub fn named_type(name: str): *TypeTag {
+    if (string_equal(name, "void")) return create_type(type_void, name, name, 0);
+    if (string_equal(name, "bool")) return create_type(type_bool, name, name, 1);
+    if (string_equal(name, "char")) return create_type(type_char, name, name, 1);
+    if (string_equal(name, "str")) return create_type(type_str, name, "char*", 8);
+    if (string_equal(name, "i8")) return create_integer_type(type_signed_int, name, "int8_t", 1, true);
+    if (string_equal(name, "i16")) return create_integer_type(type_signed_int, name, "int16_t", 2, true);
+    if (string_equal(name, "i32")) return create_integer_type(type_signed_int, name, "int32_t", 4, true);
+    if (string_equal(name, "i64")) return create_integer_type(type_signed_int, name, "int64_t", 8, true);
+    if (string_equal(name, "u8")) return create_integer_type(type_unsigned_int, name, "uint8_t", 1, false);
+    if (string_equal(name, "u16")) return create_integer_type(type_unsigned_int, name, "uint16_t", 2, false);
+    if (string_equal(name, "u32")) return create_integer_type(type_unsigned_int, name, "uint32_t", 4, false);
+    if (string_equal(name, "u64")) return create_integer_type(type_unsigned_int, name, "uint64_t", 8, false);
+    if (string_equal(name, "usize")) return create_integer_type(type_unsigned_int, name, "size_t", 8, false);
+    if (string_equal(name, "f32")) return create_type(type_float, name, "float", 4);
+    if (string_equal(name, "f64")) return create_type(type_double, name, "double", 8);
+    return null;
+}
+
+pub fn pointer_type(element_type: *TypeTag): *TypeTag {
+    if (element_type == null) return null;
+    const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    if (!builder.append(element_type.c_name) || !builder.append_char('*')) {
+        builder.free();
+        return null;
+    }
+    const c_name: str = builder.to_string();
+    builder.free();
+    if (c_name == null) return null;
+    const result: *TypeTag = new TypeTag {
+        kind = type_pointer,
+        name = "ptr",
+        c_name = c_name,
+        byte_size = 8,
+        element_type = element_type
+    };
+    return result;
+}
+
+pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
+    if (element_type == null || length == 0 || length > 2147483647) return null;
+    const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    if (!builder.append("Array_")) {
+        builder.free();
+        return null;
+    }
+    let index: usize = 0;
+    const element_name_length: usize = c.string_length(element_type.c_name);
+    while (index < element_name_length) {
+        if (element_type.c_name[index] == '*') {
+            if (!builder.append("__ptr")) {
+                builder.free();
+                return null;
+            }
+        } else if (!builder.append_char(element_type.c_name[index])) {
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    if (!builder.append_char('_') || !builder.append_int(length as i32)) {
+        builder.free();
+        return null;
+    }
+    const c_name: str = builder.to_string();
+    builder.free();
+    if (c_name == null) return null;
+    const name_builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    if (!name_builder.append_char('[') || !name_builder.append_int(length as i32)
+        || !name_builder.append_char(']') || !name_builder.append(element_type.name)) {
+        name_builder.free();
+        return null;
+    }
+    const name: str = name_builder.to_string();
+    name_builder.free();
+    if (name == null) return null;
+    const result: *TypeTag = new TypeTag {
+        kind = type_array,
+        name = name,
+        c_name = c_name,
+        byte_size = element_type.byte_size * length + 16,
+        element_type = element_type,
+        array_length = length
+    };
+    return result;
+}
+
+pub fn function_type(return_type: *TypeTag): *TypeTag {
+    if (return_type == null) return null;
+    const result: *TypeTag = create_type(type_function, "fn", "fn", 0);
+    result.return_type = return_type;
+    return result;
+}
+
+pub fn error_type(): *TypeTag {
+    const result: *TypeTag = create_type(type_struct, "Error", "Error", 0);
+    result.has_dynamic = true;
+    append_field(result, create_field("file", named_type("str"), true));
+    append_field(result, create_field("message", named_type("str"), true));
+    append_field(result, create_field("line", named_type("i32"), true));
+    append_field(result, create_field("column", named_type("i32"), true));
+    return result;
+}
+
+fn append_hex6(builder: *stringbuilder.StringBuilder, value: i32): bool {
+    let shift: i32 = 20;
+    while (shift >= 0) {
+        const digit: i32 = (value >> shift) & 15;
+        if (digit < 10) {
+            if (!builder.append_char(('0' as i32 + digit) as char)) return false;
+        } else if (!builder.append_char(('a' as i32 + digit - 10) as char)) {
+            return false;
+        }
+        shift = shift - 4;
+    }
+    return true;
+}
+
+fn append_type_argument_name(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *TypeTag
+): bool {
+    if (data_type.kind == type_pointer) {
+        return builder.append("ptr_")
+            && append_type_argument_name(builder, data_type.element_type);
+    }
+    if (data_type.kind == type_array) {
+        return builder.append("array") && builder.append_int(data_type.array_length as i32)
+            && builder.append_char('_')
+            && append_type_argument_name(builder, data_type.element_type);
+    }
+    let value: str = data_type.name;
+    if (data_type.kind == type_struct || data_type.kind == type_union) {
+        value = data_type.c_name;
+    }
+    let index: usize = 0;
+    while (value[index] != '\0') {
+        const character: char = value[index];
+        const alphanumeric: bool = (character >= 'a' && character <= 'z')
+            || (character >= 'A' && character <= 'Z')
+            || (character >= '0' && character <= '9');
+        if (alphanumeric && character != 'z' && character != 'Z') {
+            if (!builder.append_char(character)) return false;
+        } else if (!builder.append_char('z')
+            || !append_hex6(builder, character as i32)) return false;
+        index++;
+    }
+    return true;
+}
+
+pub fn result_type(wrapped_type: *TypeTag, error: *TypeTag): *TypeTag {
+    if (wrapped_type == null || error == null) return null;
+    const name_builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!name_builder.append_char('!') || !name_builder.append(wrapped_type.name)) {
+        name_builder.free();
+        return null;
+    }
+    const name: str = name_builder.to_string();
+    name_builder.free();
+    const c_name_builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!c_name_builder.append("_result_")
+        || !append_type_argument_name(c_name_builder, wrapped_type)) {
+        c_name_builder.free();
+        return null;
+    }
+    const c_name: str = c_name_builder.to_string();
+    c_name_builder.free();
+    if (name == null || c_name == null) return null;
+    const result: *TypeTag = create_type(type_result, name, c_name, 0);
+    result.wrapped_type = wrapped_type;
+    append_field(result, create_field("result", wrapped_type, true));
+    append_field(result, create_field("is_error", named_type("bool"), true));
+    append_field(result, create_field("error", error, true));
+    return result;
+}
+
+pub fn same_type(left: *TypeTag, right: *TypeTag): bool {
+    if (left == null || right == null) return left == right;
+    if (left.kind != right.kind) return false;
+    if (left.kind == type_pointer) return same_type(left.element_type, right.element_type);
+    if (left.kind == type_array) {
+        return left.array_length == right.array_length
+            && same_type(left.element_type, right.element_type);
+    }
+    if (left.kind == type_struct || left.kind == type_union) {
+        return string_equal(left.c_name, right.c_name);
+    }
+    if (left.kind == type_function) {
+        if (!same_type(left.return_type, right.return_type)
+            || left.parameter_count != right.parameter_count) return false;
+        let a: *FunctionParameter = left.parameters as *FunctionParameter;
+        let b: *FunctionParameter = right.parameters as *FunctionParameter;
+        while (a != null && b != null) {
+            if (!same_type(a.data_type, b.data_type)) return false;
+            a = a.next;
+            b = b.next;
+        }
+        return a == null && b == null;
+    }
+    if (left.kind == type_result) return same_type(left.wrapped_type, right.wrapped_type);
+    return string_equal(left.name, right.name);
+}
+
+pub fn can_store(destination: *TypeTag, source: *TypeTag): bool {
+    if (destination == null || source == null
+        || destination.kind == type_void || source.kind == type_void) return false;
+    if (destination.kind == type_signed_int || destination.kind == type_unsigned_int) {
+        if (source.kind != type_signed_int && source.kind != type_unsigned_int) return false;
+        if (source.is_signed && !destination.is_signed) return false;
+        let source_bits: usize = source.byte_size * 8;
+        let destination_bits: usize = destination.byte_size * 8;
+        if (source.is_signed) source_bits--;
+        if (destination.is_signed) destination_bits--;
+        return source_bits <= destination_bits;
+    }
+    if (destination.kind == type_float || destination.kind == type_double) {
+        if (source.kind == type_float || source.kind == type_double) {
+            return source.byte_size <= destination.byte_size;
+        }
+        if (source.kind == type_signed_int || source.kind == type_unsigned_int) {
+            let source_bits: usize = source.byte_size * 8;
+            if (source.is_signed) source_bits--;
+            let precision: usize = 53;
+            if (destination.kind == type_float) precision = 24;
+            return source_bits <= precision;
+        }
+        return false;
+    }
+    if (destination.kind == type_str) {
+        return source.kind == type_str
+            || (source.kind == type_pointer
+                && (source.element_type.kind == type_void
+                    || source.element_type.kind == type_char));
+    }
+    if (destination.kind == type_pointer) {
+        if (destination.element_type.kind == type_void) {
+            return source.kind == type_pointer || source.kind == type_str;
+        }
+        if (source.kind == type_str && destination.element_type.kind == type_char) {
+            return true;
+        }
+        if (source.kind == type_pointer && source.element_type.kind == type_void) {
+            return destination.element_type.kind == type_signed_int
+                || destination.element_type.kind == type_unsigned_int
+                || destination.element_type.kind == type_char
+                || destination.element_type.kind == type_struct
+                || destination.element_type.kind == type_union;
+        }
+        return same_type(destination, source);
+    }
+    return same_type(destination, source);
+}
+
+pub fn can_cast(source: *TypeTag, destination: *TypeTag): bool {
+    if (source == null || destination == null) return false;
+    const source_arithmetic: bool = source.kind == type_signed_int
+        || source.kind == type_unsigned_int || source.kind == type_float
+        || source.kind == type_double || source.kind == type_bool
+        || source.kind == type_char;
+    const destination_arithmetic: bool = destination.kind == type_signed_int
+        || destination.kind == type_unsigned_int || destination.kind == type_float
+        || destination.kind == type_double || destination.kind == type_bool
+        || destination.kind == type_char;
+    const source_pointer: bool = source.kind == type_pointer || source.kind == type_str;
+    const destination_pointer: bool = destination.kind == type_pointer
+        || destination.kind == type_str;
+    const source_integral: bool = source.kind == type_signed_int
+        || source.kind == type_unsigned_int || source.kind == type_bool
+        || source.kind == type_char;
+    const destination_integral: bool = destination.kind == type_signed_int
+        || destination.kind == type_unsigned_int || destination.kind == type_bool
+        || destination.kind == type_char;
+    return (source_arithmetic && destination_arithmetic)
+        || (source_pointer && destination_pointer)
+        || (source_pointer && destination_integral)
+        || (source_integral && destination_pointer);
+}
+import "core:c" as c;
+import "core:stringbuilder" as stringbuilder;
+
