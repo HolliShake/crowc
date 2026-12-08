@@ -41,11 +41,24 @@ pub struct TypeTag {
     pub variadic: bool;
     pub wrapped_type: *TypeTag;
     pub method_name: str;
+    pub generic_parameters: *void;
+    pub generic_declaration: *void;
+    pub generic_bindings: *void;
+    pub generic_bindings_fallback: *void;
+    pub generated_declaration: *void;
+    pub generated_program: *void;
+    pub module_transformer: *void;
     pub has_dynamic: bool;
     pub next: *TypeTag;
     pub allocation_next: *TypeTag;
     pub destroyed: bool;
     pub destroy_next: *TypeTag;
+}
+
+pub struct TypeBinding {
+    pub name: str;
+    pub data_type: *TypeTag;
+    pub next: *TypeBinding;
 }
 
 pub struct TypeDestroyer {
@@ -247,6 +260,16 @@ pub fn add_to_destroyer(
     add_to_destroyer(destroyer, data_type.element_type);
     add_to_destroyer(destroyer, data_type.return_type);
     add_to_destroyer(destroyer, data_type.wrapped_type);
+    let binding: *TypeBinding = data_type.generic_bindings as *TypeBinding;
+    while (binding != null) {
+        add_to_destroyer(destroyer, binding.data_type);
+        binding = binding.next;
+    }
+    binding = data_type.generic_bindings_fallback as *TypeBinding;
+    while (binding != null) {
+        add_to_destroyer(destroyer, binding.data_type);
+        binding = binding.next;
+    }
 
     let field: *TypeField = data_type.fields as *TypeField;
     while (field != null) {
@@ -282,6 +305,12 @@ pub fn finish_destroyer(destroyer: *TypeDestroyer): void {
             parameter.free();
             parameter = next_parameter;
         }
+        let binding: *TypeBinding = data_type.generic_bindings as *TypeBinding;
+        while (binding != null) {
+            const next_binding: *TypeBinding = binding.next;
+            binding.free();
+            binding = next_binding;
+        }
         if (data_type.owns_name && data_type.name != null) {
             c.memory_free(data_type.name as *void);
         }
@@ -308,7 +337,7 @@ fn append_hex6(builder: *stringbuilder.StringBuilder, value: i32): bool {
     return true;
 }
 
-fn append_type_argument_name(
+pub fn append_type_argument_name(
     builder: *stringbuilder.StringBuilder,
     data_type: *TypeTag
 ): bool {

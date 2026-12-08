@@ -31,6 +31,7 @@ pub struct GeneratedPath {
 pub struct Generator {
     pub source_file: *source_file.SourceFile;
     pub module_name: str;
+    pub program: *ast.Ast;
     pub arrays: *GeneratedArray;
     pub arrays_tail: *GeneratedArray;
     pub types: *GeneratedType;
@@ -513,7 +514,7 @@ fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
-        if (actual.kind == ast.ast_struct_declaration
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
             || actual.kind == ast.ast_union_declaration) {
             let member_node: *ast.Ast = actual.b;
             while (member_node != null) {
@@ -527,7 +528,8 @@ fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
                 }
                 member_node = member_node.next;
             }
-        } else if (actual.kind == ast.ast_fn_declaration) {
+        } else if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null) {
             add_array_type(generator, actual.c.data_type);
             if (core_string.string_equal(actual.c.data_type.name, "Error")) {
                 add_generated_type(generator, actual.c.data_type, null);
@@ -563,6 +565,10 @@ fn add_generated_type(
     declaration: *ast.Ast
 ): void {
     if (data_type == null) return;
+    if ((data_type.kind == typetag.type_struct
+            || data_type.kind == typetag.type_union)
+        && data_type.generated_declaration != null
+        && data_type.generated_program != generator.program) return;
     let item: *GeneratedType = generator.types;
     while (item != null) {
         if (typetag.same_type(item.data_type, data_type)) {
@@ -603,7 +609,7 @@ fn collect_generated_types(generator: *Generator, program: *ast.Ast): void {
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
-        if (actual.kind == ast.ast_struct_declaration
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
             || actual.kind == ast.ast_union_declaration) {
             add_generated_type(generator, actual.data_type, actual);
         }
@@ -1820,7 +1826,8 @@ fn generate_program_internal(
         || state.module_name == null) return null;
     const generator: *Generator = new Generator {
         source_file = state.source_file,
-        module_name = state.module_name
+        module_name = state.module_name,
+        program = program
     };
     collect_include_metadata(state, program);
     collect_program_arrays(generator, program);
@@ -1878,7 +1885,7 @@ fn generate_program_internal(
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
-        if (actual.kind == ast.ast_struct_declaration
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
             || actual.kind == ast.ast_union_declaration) {
             append_guard_start(typedefs, actual.generic_type_guard, "_TYPEDEF");
             append(typedefs, "typedef struct ");
@@ -1921,7 +1928,8 @@ fn generate_program_internal(
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
-        if (actual.kind == ast.ast_fn_declaration) {
+        if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null) {
             append_guard_start(
                 prototypes, actual.generic_function_guard, "_PROTOTYPE"
             );
@@ -1929,13 +1937,14 @@ fn generate_program_internal(
             emit_function_signature(generator, prototypes, actual, null);
             append(prototypes, ";\n");
             append_guard_end(prototypes, actual.generic_function_guard);
-        } else if (actual.kind == ast.ast_struct_declaration
+        } else if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
             || actual.kind == ast.ast_union_declaration) {
             let member_node: *ast.Ast = actual.b;
             while (member_node != null) {
                 let member: *ast.Ast = member_node;
                 if (member.kind == ast.ast_public_modifier) member = member.a;
-                if (member.kind == ast.ast_fn_declaration) {
+                if (member.kind == ast.ast_fn_declaration
+                    && member.generic_parameters == null) {
                     append_guard_start(
                         prototypes, member.generic_function_guard, "_PROTOTYPE"
                     );
@@ -1991,15 +2000,17 @@ fn generate_program_internal(
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
-        if (actual.kind == ast.ast_fn_declaration) {
+        if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null) {
             emit_function(generator, functions, actual, null);
-        } else if (actual.kind == ast.ast_struct_declaration
+        } else if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
             || actual.kind == ast.ast_union_declaration) {
             let member_node: *ast.Ast = actual.b;
             while (member_node != null) {
                 let member: *ast.Ast = member_node;
                 if (member.kind == ast.ast_public_modifier) member = member.a;
-                if (member.kind == ast.ast_fn_declaration) {
+                if (member.kind == ast.ast_fn_declaration
+                    && member.generic_parameters == null) {
                     emit_function(generator, functions, member, actual.data_type.c_name);
                 }
                 member_node = member_node.next;

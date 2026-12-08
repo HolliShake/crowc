@@ -7,23 +7,30 @@ fn main(): i32 {
         file_data = "#include \"external.h\"\nint main(void) { greet(); return 0; }"
     };
     const compiler: *tinyc.TinyC = tinyc.create(source);
-    if (compiler == null || compiler.state == null) return 1;
-    if (!tinyc.add_include_path(compiler, "tests")) {
-        tinyc.close(compiler);
-        return 2;
+    if (compiler == null) {
+        source.free();
+        return 1;
     }
-    if (!tinyc.compile_string(
+    if (compiler.state == null) {
+        tinyc.close(compiler);
+        source.free();
+        return 1;
+    }
+
+    let result: i32 = 0;
+    if (!tinyc.add_include_path(compiler, "tests")) {
+        result = 2;
+    } else if (!tinyc.compile_string(
         compiler, source.file_data, tinyc.output_memory
     )) {
-        tinyc.close(compiler);
-        return 3;
+        result = 3;
+    } else if (!tinyc.relocate(compiler)) {
+        result = 4;
+    } else if (tinyc.get_symbol(compiler, "greet") == null) {
+        result = 5;
     }
-    if (!tinyc.relocate(compiler)) {
-        tinyc.close(compiler);
-        return 4;
-    }
-    const symbol: *void = tinyc.get_symbol(compiler, "greet");
+
     tinyc.close(compiler);
-    if (symbol == null) return 5;
-    return 0;
+    source.free();
+    return result;
 }

@@ -305,8 +305,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
     return make_token(p, tokens.token_sym, slice(p, start, p.index), line, column, true);
 }
 
-fn track_ast_node(p: *Parser, kind: i32, line: i32, column: i32): *ast.Ast {
-    const node: *ast.Ast = ast.create_ast_node(kind, line, column);
+fn track_ast_node(p: *Parser, node: *ast.Ast): *ast.Ast {
     if (node == null) return null;
     node.allocation_next = p.allocated_asts;
     p.allocated_asts = node;
@@ -351,9 +350,9 @@ fn expect_kind(p: *Parser, kind: i32, message: str): *tokens.ParserToken {
 
 fn identifier(p: *Parser): *ast.Ast {
     const token: *tokens.ParserToken = expect_kind(p, tokens.token_idn, "expected identifier");
-    const node: *ast.Ast = track_ast_node(p, ast.ast_idn, token.line, token.column);
-    if (node != null) node.value = token.value;
-    return node;
+    return track_ast_node(
+        p, ast.create_terminal(ast.ast_idn, token.line, token.column, token.value)
+    );
 }
 
 fn append_ast(list: *AstList, item: *ast.Ast): void {
@@ -457,9 +456,10 @@ fn parse_type(p: *Parser): *ast.Ast {
     if (check(p, "const")) take(p);
     if (check(p, "!")) {
         const token: *tokens.ParserToken = take(p);
-        const node: *ast.Ast = track_ast_node(p, ast.ast_result_type, token.line, token.column);
-        node.a = parse_type(p);
-        return node;
+        const value_type: *ast.Ast = parse_type(p);
+        return track_ast_node(
+            p, ast.create_result_type(token.line, token.column, value_type)
+        );
     }
     if (check(p, "*")) {
         const token: *tokens.ParserToken = current_token(p);
@@ -468,19 +468,23 @@ fn parse_type(p: *Parser): *ast.Ast {
             take(p);
             depth = depth + 1;
         }
-        const node: *ast.Ast = track_ast_node(p, ast.ast_pointer_type, token.line, token.column);
-        node.number = depth as i64;
-        node.a = parse_type(p);
-        return node;
+        const pointee_type: *ast.Ast = parse_type(p);
+        return track_ast_node(
+            p, ast.create_pointer_type(
+                token.line, token.column, depth, pointee_type
+            )
+        );
     }
     if (check(p, "[")) {
         const token: *tokens.ParserToken = take(p);
         const size: *ast.Ast = parse_expression(p, 1);
         expect(p, "]");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_array_type, token.line, token.column);
-        node.a = size;
-        node.b = parse_type(p);
-        return node;
+        const element_type: *ast.Ast = parse_type(p);
+        return track_ast_node(
+            p, ast.create_array_type(
+                token.line, token.column, size, element_type
+            )
+        );
     }
 
     const token: *tokens.ParserToken = current_token(p);
@@ -497,9 +501,9 @@ fn parse_type(p: *Parser): *ast.Ast {
     }
     if (type_kind != 0) {
         take(p);
-        const node: *ast.Ast = track_ast_node(p, type_kind, token.line, token.column);
-        node.value = token.value;
-        return node;
+        return track_ast_node(
+            p, ast.create_terminal(type_kind, token.line, token.column, token.value)
+        );
     }
     if (token.kind != tokens.token_idn) {
         fail(p, "expected type");
@@ -509,17 +513,13 @@ fn parse_type(p: *Parser): *ast.Ast {
     if (check(p, ".")) {
         take(p);
         const member: *ast.Ast = identifier(p);
-        const qualified: *ast.Ast = track_ast_node(p, ast.ast_member, base.line, base.column);
-        qualified.a = base;
-        qualified.b = member;
-        base = qualified;
+        base = track_ast_node(p, ast.create_member(base, member));
     }
     if (check(p, "<")) {
         const arguments: *ast.Ast = parse_generic_arguments(p);
-        const generic: *ast.Ast = track_ast_node(p, ast.ast_generic_type, base.line, base.column);
-        generic.a = base;
-        generic.b = arguments;
-        base = generic;
+        base = track_ast_node(
+            p, ast.create_generic_type(base.line, base.column, base, arguments)
+        );
     }
     return base;
 }
@@ -568,18 +568,19 @@ fn parse_struct_literal(p: *Parser, type_name: *ast.Ast): *ast.Ast {
         }
         expect(p, "=");
         const value: *ast.Ast = parse_expression(p, 1);
-        const field: *ast.Ast = track_ast_node(p, ast.ast_field_initializer, name.line, name.column);
-        field.a = name;
-        field.b = value;
+        const field: *ast.Ast = track_ast_node(
+            p, ast.create_field_initializer(name.line, name.column, name, value)
+        );
         append_ast(fields, field);
         if (!check(p, ",")) break;
         take(p);
     }
     expect(p, "}");
-    const literal: *ast.Ast = track_ast_node(p, ast.ast_struct_literal, type_name.line, type_name.column);
-    literal.a = type_name;
-    literal.b = fields.head;
-    return literal;
+    return track_ast_node(
+        p, ast.create_struct_literal(
+            type_name.line, type_name.column, type_name, fields.head
+        )
+    );
 }
 
 fn parse_primary(p: *Parser): *ast.Ast {
@@ -587,9 +588,9 @@ fn parse_primary(p: *Parser): *ast.Ast {
         const token: *tokens.ParserToken = take(p);
         const expr: *ast.Ast = parse_expression(p, 1);
         expect(p, ")");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_parenthesized, token.line, token.column);
-        node.a = expr;
-        return node;
+        return track_ast_node(
+            p, ast.create_parenthesized(token.line, token.column, expr)
+        );
     }
     if (check(p, "[")) {
         const token: *tokens.ParserToken = take(p);
@@ -604,24 +605,26 @@ fn parse_primary(p: *Parser): *ast.Ast {
             }
         }
         expect(p, "]");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_array, token.line, token.column);
-        node.a = items.head;
-        return node;
+        return track_ast_node(
+            p, ast.create_array(token.line, token.column, items.head)
+        );
     }
     if (check(p, "sizeof")) {
         const token: *tokens.ParserToken = take(p);
         expect(p, "(");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_sizeof, token.line, token.column);
-        node.a = parse_type(p);
+        const type_node: *ast.Ast = parse_type(p);
         expect(p, ")");
-        return node;
+        return track_ast_node(
+            p, ast.create_sizeof(token.line, token.column, type_node)
+        );
     }
     if (check(p, "new")) {
         const token: *tokens.ParserToken = take(p);
         const type_name: *ast.Ast = parse_type(p);
-        const node: *ast.Ast = track_ast_node(p, ast.ast_new, token.line, token.column);
-        node.a = parse_struct_literal(p, type_name);
-        return node;
+        const literal: *ast.Ast = parse_struct_literal(p, type_name);
+        return track_ast_node(
+            p, ast.create_new(token.line, token.column, literal)
+        );
     }
 
     if (check_kind(p, tokens.token_idn)) {
@@ -629,20 +632,16 @@ fn parse_primary(p: *Parser): *ast.Ast {
         if (check(p, ".")) {
             take(p);
             const member: *ast.Ast = identifier(p);
-            const qualified: *ast.Ast = track_ast_node(p, ast.ast_member, base.line, base.column);
-            qualified.a = base;
-            qualified.b = member;
-            base = qualified;
+            base = track_ast_node(p, ast.create_member(base, member));
             if (check(p, "<") && generic_ahead(p, "(")) {
                 base.generic_arguments = parse_generic_arguments(p);
             }
         }
         if (check(p, "<") && generic_ahead(p, "{")) {
             const arguments: *ast.Ast = parse_generic_arguments(p);
-            const generic: *ast.Ast = track_ast_node(p, ast.ast_generic_type, base.line, base.column);
-            generic.a = base;
-            generic.b = arguments;
-            base = generic;
+            base = track_ast_node(
+                p, ast.create_generic_type(base.line, base.column, base, arguments)
+            );
         }
         if (check(p, "{")) return parse_struct_literal(p, base);
         return base;
@@ -657,9 +656,9 @@ fn parse_primary(p: *Parser): *ast.Ast {
         else if (token.kind == tokens.token_str) kind = ast.ast_str;
         else if (string_is(token.value, "true") || string_is(token.value, "false")) kind = ast.ast_bool;
         else if (string_is(token.value, "null")) kind = ast.ast_null;
-        const node: *ast.Ast = track_ast_node(p, kind, token.line, token.column);
-        node.value = token.value;
-        return node;
+        return track_ast_node(
+            p, ast.create_terminal(kind, token.line, token.column, token.value)
+        );
     }
     return null;
 }
@@ -676,8 +675,10 @@ fn parse_unary(p: *Parser): *ast.Ast {
         else if (string_is(token.value, "--")) kind = ast.ast_unaryminus2;
         else if (string_is(token.value, "&")) kind = ast.ast_unaryaddress;
         else if (string_is(token.value, "*")) kind = ast.ast_unarydereference;
-        const node: *ast.Ast = track_ast_node(p, kind, token.line, token.column);
-        node.a = parse_unary(p);
+        const operand: *ast.Ast = parse_unary(p);
+        const node: *ast.Ast = track_ast_node(
+            p, ast.create_unary(kind, token.line, token.column, operand)
+        );
         if (node.a == null) fail(p, "expected unary operand");
         return node;
     }
@@ -687,9 +688,7 @@ fn parse_unary(p: *Parser): *ast.Ast {
         if (check(p, ".")) {
             take(p);
             const member: *ast.Ast = identifier(p);
-            const next: *ast.Ast = track_ast_node(p, ast.ast_member, node.line, node.column);
-            next.a = node;
-            next.b = member;
+            const next: *ast.Ast = track_ast_node(p, ast.create_member(node, member));
             if (check(p, "<") && generic_ahead(p, "(")) {
                 next.generic_arguments = parse_generic_arguments(p);
             }
@@ -698,9 +697,7 @@ fn parse_unary(p: *Parser): *ast.Ast {
             take(p);
             const index: *ast.Ast = parse_expression(p, 1);
             expect(p, "]");
-            const next: *ast.Ast = track_ast_node(p, ast.ast_index, node.line, node.column);
-            next.a = node;
-            next.b = index;
+            const next: *ast.Ast = track_ast_node(p, ast.create_index(node, index));
             node = next;
         } else if (check(p, "(")) {
             take(p);
@@ -720,23 +717,20 @@ fn parse_unary(p: *Parser): *ast.Ast {
                     }
             }
             expect(p, ")");
-            const next: *ast.Ast = track_ast_node(p, ast.ast_call, node.line, node.column);
-            next.a = node;
-            next.b = args.head;
-            node = next;
+            node = track_ast_node(p, ast.create_call(node, args.head));
         } else if (check(p, "++") || check(p, "--")) {
             const token: *tokens.ParserToken = take(p);
             let kind: i32 = ast.ast_postinc;
             if (string_is(token.value, "--")) kind = ast.ast_postdec;
-            const next: *ast.Ast = track_ast_node(p, kind, node.line, node.column);
-            next.a = node;
-            node = next;
+            node = track_ast_node(
+                p, ast.create_postfix(kind, node.line, node.column, node)
+            );
         } else if (check(p, "as")) {
             const token: *tokens.ParserToken = take(p);
-            const next: *ast.Ast = track_ast_node(p, ast.ast_cast, token.line, token.column);
-            next.a = node;
-            next.b = parse_type(p);
-            node = next;
+            const target_type: *ast.Ast = parse_type(p);
+            node = track_ast_node(
+                p, ast.create_cast(token.line, token.column, node, target_type)
+            );
         } else {
             break;
         }
@@ -753,11 +747,11 @@ fn parse_expression(p: *Parser, minimum: i32): *ast.Ast {
             const when_true: *ast.Ast = parse_expression(p, 1);
             expect(p, ":");
             const when_false: *ast.Ast = parse_expression(p, 1);
-            const ternary: *ast.Ast = track_ast_node(p, ast.ast_ternary, token.line, token.column);
-            ternary.a = left;
-            ternary.b = when_true;
-            ternary.c = when_false;
-            left = ternary;
+            left = track_ast_node(
+                p, ast.create_ternary(
+                    token.line, token.column, left, when_true, when_false
+                )
+            );
             continue;
         }
         const precedence: i32 = get_precedence(current_token(p).value);
@@ -771,10 +765,11 @@ fn parse_expression(p: *Parser, minimum: i32): *ast.Ast {
             fail(p, "expected expression after operator");
             return left;
         }
-        const binary: *ast.Ast = track_ast_node(p, operator_kind(token.value), token.line, token.column);
-        binary.a = left;
-        binary.b = right;
-        left = binary;
+        left = track_ast_node(
+            p, ast.create_binary(
+                operator_kind(token.value), token.line, token.column, left, right
+            )
+        );
     }
     return left;
 }
@@ -798,18 +793,21 @@ fn parse_variable_declaration(p: *Parser, keyword: str): *ast.Ast {
             value = parse_expression(p, 1);
             if (value == null) fail(p, "expected initializer expression");
         }
-        const item: *ast.Ast = track_ast_node(p, ast.ast_variable_initializer, name.line, name.column);
-        item.a = name;
-        item.b = declared_type;
-        item.c = value;
+        const item: *ast.Ast = track_ast_node(
+            p, ast.create_variable_initializer(
+                name.line, name.column, name, declared_type, value
+            )
+        );
         append_ast(items, item);
         if (!check(p, ",")) break;
         take(p);
     }
     expect(p, ";");
-    const declaration: *ast.Ast = track_ast_node(p, declaration_kind(keyword), token.line, token.column);
-    declaration.a = items.head;
-    return declaration;
+    return track_ast_node(
+        p, ast.create_variable_declaration(
+            declaration_kind(keyword), token.line, token.column, items.head
+        )
+    );
 }
 
 fn parse_block(p: *Parser): *ast.Ast {
@@ -824,9 +822,9 @@ fn parse_block(p: *Parser): *ast.Ast {
         append_ast(statements, statement);
     }
     expect(p, "}");
-    const block: *ast.Ast = track_ast_node(p, ast.ast_block_statement, token.line, token.column);
-    block.a = statements.head;
-    return block;
+    return track_ast_node(
+        p, ast.create_block_statement(token.line, token.column, statements.head)
+    );
 }
 
 fn parse_function(p: *Parser, allow_generics: bool): *ast.Ast {
@@ -840,9 +838,11 @@ fn parse_function(p: *Parser, allow_generics: bool): *ast.Ast {
         const param_name: *ast.Ast = identifier(p);
         expect(p, ":");
         const param_type: *ast.Ast = parse_type(p);
-        const param: *ast.Ast = track_ast_node(p, ast.ast_variable_initializer, param_name.line, param_name.column);
-        param.a = param_name;
-        param.b = param_type;
+        const param: *ast.Ast = track_ast_node(
+            p, ast.create_variable_initializer(
+                param_name.line, param_name.column, param_name, param_type, null
+            )
+        );
         append_ast(params, param);
         if (!check(p, ",")) break;
         take(p);
@@ -865,12 +865,12 @@ fn parse_function(p: *Parser, allow_generics: bool): *ast.Ast {
         append_ast(body, statement);
     }
     expect(p, "}");
-    const function_node: *ast.Ast = track_ast_node(p, ast.ast_fn_declaration, token.line, token.column);
-    function_node.a = name;
-    function_node.b = params.head;
-    function_node.c = return_type;
-    function_node.d = body.head;
-    function_node.generic_parameters = generics;
+    const function_node: *ast.Ast = track_ast_node(
+        p, ast.create_function_declaration(
+            token.line, token.column, name, params.head, return_type,
+            body.head, generics
+        )
+    );
     return function_node;
 }
 
@@ -879,24 +879,27 @@ fn parse_field(p: *Parser): *ast.Ast {
         const pub_token: *tokens.ParserToken = take(p);
         if (check(p, "fn")) {
             const method: *ast.Ast = parse_function(p, true);
-            const modifier: *ast.Ast = track_ast_node(p, ast.ast_public_modifier, pub_token.line, pub_token.column);
-            modifier.a = method;
-            return modifier;
+            return track_ast_node(
+                p, ast.create_public_modifier(
+                    pub_token.line, pub_token.column, method
+                )
+            );
         }
         const field: *ast.Ast = parse_field(p);
-        const modifier: *ast.Ast = track_ast_node(p, ast.ast_public_modifier, pub_token.line, pub_token.column);
-        modifier.a = field;
-        return modifier;
+        return track_ast_node(
+            p, ast.create_public_modifier(pub_token.line, pub_token.column, field)
+        );
     }
     if (check(p, "fn")) return parse_function(p, true);
     const name: *ast.Ast = identifier(p);
     expect(p, ":");
     const type: *ast.Ast = parse_type(p);
     expect(p, ";");
-    const field: *ast.Ast = track_ast_node(p, ast.ast_variable_initializer, name.line, name.column);
-    field.a = name;
-    field.b = type;
-    return field;
+    return track_ast_node(
+        p, ast.create_variable_initializer(
+            name.line, name.column, name, type, null
+        )
+    );
 }
 
 fn parse_struct(p: *Parser): *ast.Ast {
@@ -926,11 +929,11 @@ fn parse_struct(p: *Parser): *ast.Ast {
         }
     }
     expect(p, "}");
-    const node: *ast.Ast = track_ast_node(p, ast.ast_struct_declaration, token.line, token.column);
-    node.a = name;
-    node.b = fields.head;
-    node.c = parameters.head;
-    return node;
+    return track_ast_node(
+        p, ast.create_struct_declaration(
+            token.line, token.column, name, fields.head, parameters.head
+        )
+    );
 }
 
 fn parse_union(p: *Parser): *ast.Ast {
@@ -949,21 +952,26 @@ fn parse_union(p: *Parser): *ast.Ast {
         expect(p, ":");
         const field_type: *ast.Ast = parse_type(p);
         expect(p, ";");
-        let field: *ast.Ast = track_ast_node(p, ast.ast_variable_initializer, field_name.line, field_name.column);
-        field.a = field_name;
-        field.b = field_type;
+        let field: *ast.Ast = track_ast_node(
+            p, ast.create_variable_initializer(
+                field_name.line, field_name.column, field_name, field_type, null
+            )
+        );
         if (public_token != null) {
-            const modifier: *ast.Ast = track_ast_node(p, ast.ast_public_modifier, public_token.line, public_token.column);
-            modifier.a = field;
-            field = modifier;
+            field = track_ast_node(
+                p, ast.create_public_modifier(
+                    public_token.line, public_token.column, field
+                )
+            );
         }
         append_ast(fields, field);
     }
     expect(p, "}");
-    const node: *ast.Ast = track_ast_node(p, ast.ast_union_declaration, token.line, token.column);
-    node.a = name;
-    node.b = fields.head;
-    return node;
+    return track_ast_node(
+        p, ast.create_union_declaration(
+            token.line, token.column, name, fields.head
+        )
+    );
 }
 
 fn parse_import(p: *Parser): *ast.Ast {
@@ -975,12 +983,12 @@ fn parse_import(p: *Parser): *ast.Ast {
         alias = identifier(p);
     }
     expect(p, ";");
-    const path_node: *ast.Ast = track_ast_node(p, ast.ast_str, path.line, path.column);
-    path_node.value = path.value;
-    const node: *ast.Ast = track_ast_node(p, ast.ast_import_declaration, token.line, token.column);
-    node.a = path_node;
-    node.b = alias;
-    return node;
+    const path_node: *ast.Ast = track_ast_node(
+        p, ast.create_terminal(ast.ast_str, path.line, path.column, path.value)
+    );
+    return track_ast_node(
+        p, ast.create_import_statement(token.line, token.column, path_node, alias)
+    );
 }
 
 fn parse_include(p: *Parser): *ast.Ast {
@@ -990,8 +998,11 @@ fn parse_include(p: *Parser): *ast.Ast {
     if (check(p, "link")) {
         take(p);
         const link_token: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected link library");
-        link_node = track_ast_node(p, ast.ast_str, link_token.line, link_token.column);
-        link_node.value = link_token.value;
+        link_node = track_ast_node(
+            p, ast.create_terminal(
+                ast.ast_str, link_token.line, link_token.column, link_token.value
+            )
+        );
     }
     expect(p, "{");
     const declarations: *AstList = new_list(p);
@@ -1013,9 +1024,11 @@ fn parse_include(p: *Parser): *ast.Ast {
                 const param_name: *ast.Ast = identifier(p);
                 expect(p, ":");
                 const param_type: *ast.Ast = parse_type(p);
-                const param: *ast.Ast = track_ast_node(p, ast.ast_variable_initializer, param_name.line, param_name.column);
-                param.a = param_name;
-                param.b = param_type;
+                const param: *ast.Ast = track_ast_node(
+                    p, ast.create_variable_initializer(
+                        param_name.line, param_name.column, param_name, param_type, null
+                    )
+                );
                 append_ast(params, param);
                 if (!check(p, ",")) break;
                 take(p);
@@ -1024,24 +1037,25 @@ fn parse_include(p: *Parser): *ast.Ast {
             expect(p, ":");
             const result: *ast.Ast = parse_type(p);
             expect(p, ";");
-            const proto: *ast.Ast = track_ast_node(p, ast.ast_c_function_prototype, fn_token.line, fn_token.column);
-            proto.a = name;
-            proto.b = params.head;
-            proto.c = result;
-            proto.variadic = variadic;
+            const proto: *ast.Ast = track_ast_node(
+                p, ast.create_c_function_prototype(
+                    fn_token.line, fn_token.column, name, params.head, result, variadic
+                )
+            );
             append_ast(declarations, proto);
         } else {
             fail(p, "expected C prototype");
         }
     }
     expect(p, "}");
-    const path_node: *ast.Ast = track_ast_node(p, ast.ast_str, path.line, path.column);
-    path_node.value = path.value;
-    const node: *ast.Ast = track_ast_node(p, ast.ast_include_declaration, token.line, token.column);
-    node.a = path_node;
-    node.b = declarations.head;
-    node.c = link_node;
-    return node;
+    const path_node: *ast.Ast = track_ast_node(
+        p, ast.create_terminal(ast.ast_str, path.line, path.column, path.value)
+    );
+    return track_ast_node(
+        p, ast.create_include_statement(
+            token.line, token.column, path_node, declarations.head, link_node
+        )
+    );
 }
 
 fn parse_if_branch(p: *Parser): *ast.Ast {
@@ -1076,11 +1090,11 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             else_branch = parse_if_branch(p);
             if (else_branch == null) fail(p, "expected statement after else");
         }
-        const node: *ast.Ast = track_ast_node(p, ast.ast_if_statement, token.line, token.column);
-        node.a = condition;
-        node.b = then_branch;
-        node.c = else_branch;
-        return node;
+        return track_ast_node(
+            p, ast.create_if_statement(
+                token.line, token.column, condition, then_branch, else_branch
+            )
+        );
     }
     if (check(p, "while")) {
         const token: *tokens.ParserToken = take(p);
@@ -1089,10 +1103,11 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
         expect(p, ")");
         const body: *ast.Ast = parse_statement(p);
         if (body == null) fail(p, "expected statement after while condition");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_while_statement, token.line, token.column);
-        node.a = condition;
-        node.b = body;
-        return node;
+        return track_ast_node(
+            p, ast.create_while_statement(
+                token.line, token.column, condition, body
+            )
+        );
     }
     if (check(p, "do")) {
         const token: *tokens.ParserToken = take(p);
@@ -1103,10 +1118,11 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
         const condition: *ast.Ast = parse_expression(p, 1);
         expect(p, ")");
         expect(p, ";");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_do_while_statement, token.line, token.column);
-        node.a = body;
-        node.b = condition;
-        return node;
+        return track_ast_node(
+            p, ast.create_do_while_statement(
+                token.line, token.column, body, condition
+            )
+        );
     }
     if (check(p, "for")) {
         const token: *tokens.ParserToken = take(p);
@@ -1124,12 +1140,11 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
         expect(p, ")");
         const body: *ast.Ast = parse_statement(p);
         if (body == null) fail(p, "expected statement after for clause");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_for_statement, token.line, token.column);
-        node.a = init;
-        node.b = condition;
-        node.c = mutation;
-        node.d = body;
-        return node;
+        return track_ast_node(
+            p, ast.create_for_statement(
+                token.line, token.column, init, condition, mutation, body
+            )
+        );
     }
     if (check(p, "switch")) {
         const token: *tokens.ParserToken = take(p);
@@ -1180,18 +1195,20 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             if (is_default) {
                 default_body = body.head;
             } else {
-                const item: *ast.Ast = track_ast_node(p, ast.ast_switch_case, case_token.line, case_token.column);
-                item.a = values.head;
-                item.b = body.head;
+                const item: *ast.Ast = track_ast_node(
+                    p, ast.create_switch_case(
+                        case_token.line, case_token.column, values.head, body.head
+                    )
+                );
                 append_ast(cases, item);
             }
         }
         expect(p, "}");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_switch_statement, token.line, token.column);
-        node.a = expression;
-        node.b = cases.head;
-        node.c = default_body;
-        return node;
+        return track_ast_node(
+            p, ast.create_switch_statement(
+                token.line, token.column, expression, cases.head, default_body
+            )
+        );
     }
     return null;
 }
@@ -1206,34 +1223,42 @@ fn parse_statement(p: *Parser): *ast.Ast {
     if (check(p, "continue")) {
         const token: *tokens.ParserToken = take(p);
         expect(p, ";");
-        return track_ast_node(p, ast.ast_continue_statement, token.line, token.column);
+        return track_ast_node(
+            p, ast.create_continue_statement(token.line, token.column)
+        );
     }
     if (check(p, "break")) {
         const token: *tokens.ParserToken = take(p);
         expect(p, ";");
-        return track_ast_node(p, ast.ast_break_statement, token.line, token.column);
+        return track_ast_node(
+            p, ast.create_break_statement(token.line, token.column)
+        );
     }
     if (check(p, "return")) {
         const token: *tokens.ParserToken = take(p);
         let value: *ast.Ast = null;
         if (!check(p, ";")) value = parse_expression(p, 1);
         expect(p, ";");
-        const node: *ast.Ast = track_ast_node(p, ast.ast_return_statement, token.line, token.column);
-        node.a = value;
-        return node;
+        return track_ast_node(
+            p, ast.create_return_statement(token.line, token.column, value)
+        );
     }
     if (check(p, ";")) {
         const token: *tokens.ParserToken = take(p);
         while (check(p, ";")) take(p);
-        return track_ast_node(p, ast.ast_empty_statement, token.line, token.column);
+        return track_ast_node(
+            p, ast.create_empty_statement(token.line, token.column)
+        );
     }
     const token: *tokens.ParserToken = current_token(p);
     const expression: *ast.Ast = parse_expression(p, 1);
     if (expression == null) return null;
     expect(p, ";");
-    const statement: *ast.Ast = track_ast_node(p, ast.ast_expression_statement, token.line, token.column);
-    statement.a = expression;
-    return statement;
+    return track_ast_node(
+        p, ast.create_expression_statement(
+            token.line, token.column, expression
+        )
+    );
 }
 
 fn parse_top_level(p: *Parser): *ast.Ast {
@@ -1248,9 +1273,11 @@ fn parse_top_level(p: *Parser): *ast.Ast {
         }
         const declaration: *ast.Ast = parse_top_level(p);
         if (declaration == null) fail(p, "expected declaration after pub");
-        const modifier: *ast.Ast = track_ast_node(p, ast.ast_public_modifier, token.line, token.column);
-        modifier.a = declaration;
-        return modifier;
+        return track_ast_node(
+            p, ast.create_public_modifier(
+                token.line, token.column, declaration
+            )
+        );
     }
     if (check(p, "struct")) return parse_struct(p);
     if (check(p, "union")) return parse_union(p);
@@ -1292,9 +1319,9 @@ pub fn parse(p: *Parser): *ast.Ast {
         append_ast(declarations, declaration);
     }
     if (p.error != null) return null;
-    const program: *ast.Ast = track_ast_node(p, ast.ast_program, 0, 0);
-    program.a = declarations.head;
-    return program;
+    return track_ast_node(
+        p, ast.create_program(0, 0, declarations.head)
+    );
 }
 
 pub fn destroy(p: *Parser): void {

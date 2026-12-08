@@ -33,6 +33,8 @@ pub struct Transformer {
     pub error_line: i32;
     pub error_column: i32;
     pub imports: *modules.Module;
+    pub generic_bindings: *typetag.TypeBinding;
+    pub generic_bindings_fallback: *typetag.TypeBinding;
     pub error_type: *typetag.TypeTag;
     pub result_types: *typetag.TypeTag;
     pub owned_types: *typetag.TypeTag;
@@ -94,6 +96,15 @@ fn tracked_function_type(
     return track_type(state, typetag.function_type(return_type));
 }
 
+fn tracked_generic_type(
+    state: *Transformer,
+    name: str
+): *typetag.TypeTag {
+    return track_type(state, typetag.create_type(
+        typetag.type_generic_parameter, name, name, 0
+    ));
+}
+
 pub fn create_transformer(): *Transformer {
     const state: *Transformer = new Transformer {
         global_scope = scope.create_scope(scope.scope_global, null),
@@ -141,6 +152,20 @@ fn track_generated_ast(state: *Transformer, node: *ast.Ast): *ast.Ast {
     node.allocation_next = state.generated_asts;
     state.generated_asts = node;
     return node;
+}
+
+fn find_generic_binding(
+    bindings: *typetag.TypeBinding,
+    name: str
+): *typetag.TypeTag {
+    let binding: *typetag.TypeBinding = bindings;
+    while (binding != null) {
+        if (core_string.string_equal(binding.name, name)) {
+            return binding.data_type;
+        }
+        binding = binding.next;
+    }
+    return null;
 }
 
 pub fn set_source_file(state: *Transformer, file: *source_file.SourceFile): void {
@@ -647,12 +672,199 @@ pub fn define_type(
     return data_type;
 }
 
+fn clone_ast_node(
+    state: *Transformer,
+    source: *ast.Ast,
+    copy_next: bool
+): *ast.Ast {
+    if (source == null) return null;
+    const clone: *ast.Ast = track_generated_ast(
+        state, new ast.Ast { kind = source.kind, line = source.line, column = source.column }
+    );
+    clone.value = source.value;
+    clone.number = source.number;
+    clone.is_public = source.is_public;
+    clone.variadic = source.variadic;
+    clone.a = clone_ast_node(state, source.a, true);
+    clone.b = clone_ast_node(state, source.b, true);
+    clone.c = clone_ast_node(state, source.c, true);
+    clone.d = clone_ast_node(state, source.d, true);
+    if (copy_next) clone.next = clone_ast_node(state, source.next, true);
+    clone.generic_parameters = clone_ast_node(state, source.generic_parameters, true);
+    clone.generic_arguments = clone_ast_node(state, source.generic_arguments, true);
+    return clone;
+}
+
+fn find_struct_declaration(program: *ast.Ast, name: str): *ast.Ast {
+    if (program == null) return null;
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = unwrap_public(declaration);
+        if (actual.kind == ast.ast_struct_declaration
+            && core_string.string_equal(actual.a.value, name)) return actual;
+        declaration = declaration.next;
+    }
+    return null;
+}
+
+fn append_generated_declaration(
+    state: *Transformer,
+    declaration: *ast.Ast
+): void {
+    declaration.next = null;
+    let tail: *ast.Ast = state.program.a;
+    if (tail == null) {
+        state.program.a = declaration;
+    } else {
+        while (tail.next != null) tail = tail.next;
+        tail.next = declaration;
+    }
+}
+
+fn instantiate_generic_type(
+    state: *Transformer,
+    current_scope: *scope.Scope,
+    node: *ast.Ast
+): *typetag.TypeTag {
+    if (node.a == null || node.b == null) return null;
+    let target_state: *Transformer = state;
+    let type_name: str = null;
+    if (node.a.kind == ast.ast_idn) {
+        type_name = node.a.value;
+    } else if (node.a.kind == ast.ast_member && node.a.a != null
+        && node.a.a.kind == ast.ast_idn) {
+        const module: *modules.Module = find_module(state, node.a.a.value);
+        if (module == null) return null;
+        target_state = module.module_transformer as *Transformer;
+        type_name = node.a.b.value;
+    } else {
+        return null;
+    }
+
+    const template: *ast.Ast = find_struct_declaration(
+        target_state.program, type_name
+    );
+    if (template == null || template.c == null) return null;
+
+    let parameter: *ast.Ast = template.c;
+    let argument: *ast.Ast = node.b;
+    let argument_count: i32 = 0;
+    let parameter_count: i32 = 0;
+    let item: *ast.Ast = argument;
+    while (item != null) {
+        argument_count++;
+        item = item.next;
+    }
+    item = parameter;
+    while (item != null) {
+        parameter_count++;
+        item = item.next;
+    }
+    if (argument_count != parameter_count) return null;
+
+    const name_builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!name_builder.append(type_name)) {
+        name_builder.free();
+        return null;
+    }
+    let bindings: *typetag.TypeBinding = null;
+    let bindings_tail: *typetag.TypeBinding = null;
+    while (parameter != null && argument != null) {
+        const argument_type: *typetag.TypeTag =
+            resolve_type(state, current_scope, argument);
+        if (argument_type == null || !name_builder.append_char('_')
+            || !typetag.append_type_argument_name(name_builder, argument_type)) {
+            name_builder.free();
+            free_type_bindings(bindings);
+            return null;
+        }
+        const binding: *typetag.TypeBinding = new typetag.TypeBinding {
+            name = parameter.value,
+            data_type = argument_type
+        };
+        if (bindings_tail == null) bindings = binding;
+        else bindings_tail.next = binding;
+        bindings_tail = binding;
+        parameter = parameter.next;
+        argument = argument.next;
+    }
+    const instance_name: str = name_builder.to_string();
+    name_builder.free();
+    if (instance_name == null) {
+        free_type_bindings(bindings);
+        return null;
+    }
+
+    const existing: *scope.Variable = scope.find_local(
+        target_state.global_scope, instance_name
+    );
+    if (existing != null && existing.is_type) {
+        let binding: *typetag.TypeBinding = bindings;
+        while (binding != null) {
+            const next_binding: *typetag.TypeBinding = binding.next;
+            binding.free();
+            binding = next_binding;
+        }
+        return existing.data_type;
+    }
+    if (!load_gpa_runtime(target_state, template)) {
+        free_type_bindings(bindings);
+        return null;
+    }
+
+    const instance: *ast.Ast = clone_ast_node(target_state, template, false);
+    instance.a.value = instance_name;
+    instance.a.owns_value = true;
+    instance.c = null;
+    instance.next = null;
+    const data_type: *typetag.TypeTag = register_struct(
+        target_state,
+        target_state.global_scope,
+        instance_name,
+        target_state.module_name,
+        false
+    );
+    if (data_type == null) {
+        free_type_bindings(bindings);
+        return null;
+    }
+    data_type.generic_bindings = bindings;
+    data_type.generated_declaration = instance;
+    data_type.generated_program = state.program;
+    data_type.module_transformer = target_state;
+    instance.data_type = data_type;
+
+    const previous_bindings: *typetag.TypeBinding =
+        target_state.generic_bindings;
+    const previous_fallback: *typetag.TypeBinding =
+        target_state.generic_bindings_fallback;
+    target_state.generic_bindings = bindings;
+    target_state.generic_bindings_fallback = null;
+    if (!register_members(
+        target_state, target_state.global_scope, instance, data_type
+    )) {
+        target_state.generic_bindings = previous_bindings;
+        target_state.generic_bindings_fallback = previous_fallback;
+        return null;
+    }
+    target_state.generic_bindings = previous_bindings;
+    target_state.generic_bindings_fallback = previous_fallback;
+    append_generated_declaration(state, instance);
+    return data_type;
+}
+
 pub fn resolve_type(
     state: *Transformer,
     current_scope: *scope.Scope,
     node: *ast.Ast
 ): *typetag.TypeTag {
     if (state == null || current_scope == null || node == null) return null;
+
+    if (node.kind == ast.ast_generic_type) {
+        node.data_type = instantiate_generic_type(state, current_scope, node);
+        return node.data_type;
+    }
 
     if (node.kind == ast.ast_pointer_type) {
         let pointed_type: *typetag.TypeTag = resolve_type(state, current_scope, node.a);
@@ -691,6 +903,7 @@ pub fn resolve_type(
             state, typetag.result_type(wrapped_type, state.error_type)
         );
         if (node.data_type == null) return null;
+        if (!load_gpa_runtime(state, node)) return null;
         node.data_type.next = state.result_types;
         state.result_types = node.data_type;
         node.a.data_type = wrapped_type;
@@ -698,6 +911,18 @@ pub fn resolve_type(
     }
 
     if (node.kind == ast.ast_idn) {
+        let generic_type: *typetag.TypeTag = find_generic_binding(
+            state.generic_bindings, node.value
+        );
+        if (generic_type == null) {
+            generic_type = find_generic_binding(
+                state.generic_bindings_fallback, node.value
+            );
+        }
+        if (generic_type != null) {
+            node.data_type = generic_type;
+            return generic_type;
+        }
         const variable: *scope.Variable = scope.find(current_scope, node.value);
         if (variable == null) return null;
         if (core_string.string_equal(node.value, "Error")
@@ -809,15 +1034,45 @@ fn register_members(
         const field: *ast.Ast = unwrap_public(member);
         if (field.kind == ast.ast_fn_declaration) {
             if (data_type.kind != typetag.type_struct) return false;
+            const previous_bindings: *typetag.TypeBinding = state.generic_bindings;
+            const previous_fallback: *typetag.TypeBinding =
+                state.generic_bindings_fallback;
+            let method_bindings: *typetag.TypeBinding = null;
+            let method_bindings_tail: *typetag.TypeBinding = null;
+            let generic_parameter: *ast.Ast = field.generic_parameters;
+            while (generic_parameter != null) {
+                const binding: *typetag.TypeBinding = new typetag.TypeBinding {
+                    name = generic_parameter.value,
+                    data_type = tracked_generic_type(state, generic_parameter.value)
+                };
+                if (method_bindings_tail == null) method_bindings = binding;
+                else method_bindings_tail.next = binding;
+                method_bindings_tail = binding;
+                generic_parameter = generic_parameter.next;
+            }
+            if (method_bindings != null) {
+                state.generic_bindings = method_bindings;
+                state.generic_bindings_fallback = previous_bindings;
+            }
             const method_return_type: *typetag.TypeTag = resolve_type(
                 state, current_scope, field.c
             );
-            if (method_return_type == null) return false;
+            if (method_return_type == null) {
+                state.generic_bindings = previous_bindings;
+                state.generic_bindings_fallback = previous_fallback;
+                return false;
+            }
             const method: *typetag.TypeTag = tracked_function_type(
                 state, method_return_type
             );
             method.method_name = field.a.value;
             method.is_public = declaration_is_public(member);
+            method.generic_parameters = field.generic_parameters;
+            method.generic_declaration = field;
+            method.generic_bindings = method_bindings;
+            if (method_bindings != null) {
+                method.generic_bindings_fallback = previous_bindings;
+            }
             typetag.append_parameter(
                 method,
                 "self",
@@ -829,12 +1084,16 @@ fn register_members(
                     state, current_scope, parameter.b
                 );
                 if (parameter_type == null || parameter_type.kind == typetag.type_void) {
+                    state.generic_bindings = previous_bindings;
+                    state.generic_bindings_fallback = previous_fallback;
                     return false;
                 }
                 typetag.append_parameter(method, parameter.a.value, parameter_type);
                 parameter.data_type = parameter_type;
                 parameter = parameter.next;
             }
+            state.generic_bindings = previous_bindings;
+            state.generic_bindings_fallback = previous_fallback;
             field.data_type = method;
             typetag.append_field(
                 data_type,
@@ -1087,6 +1346,255 @@ fn find_type_field(data_type: *typetag.TypeTag, name: str): *typetag.TypeField {
         field = field.next as *typetag.TypeField;
     }
     return null;
+}
+
+fn substitute_method_type(
+    state: *Transformer,
+    pattern: *typetag.TypeTag,
+    bindings: *typetag.TypeBinding
+): *typetag.TypeTag {
+    if (pattern.kind == typetag.type_generic_parameter) {
+        return find_generic_binding(bindings, pattern.name);
+    }
+    if (pattern.kind == typetag.type_pointer) {
+        const element_type: *typetag.TypeTag = substitute_method_type(
+            state, pattern.element_type, bindings
+        );
+        if (element_type == null) return null;
+        if (element_type == pattern.element_type) return pattern;
+        return tracked_pointer_type(state, element_type);
+    }
+    if (pattern.kind == typetag.type_array) {
+        const element_type: *typetag.TypeTag = substitute_method_type(
+            state, pattern.element_type, bindings
+        );
+        if (element_type == null) return null;
+        if (element_type == pattern.element_type) return pattern;
+        return tracked_array_type(state, element_type, pattern.array_length);
+    }
+    return pattern;
+}
+
+fn infer_method_type(
+    pattern: *typetag.TypeTag,
+    actual: *typetag.TypeTag,
+    bindings: *typetag.TypeBinding
+): bool {
+    if (pattern.kind == typetag.type_generic_parameter) {
+        let binding: *typetag.TypeBinding = bindings;
+        while (binding != null) {
+            if (core_string.string_equal(binding.name, pattern.name)) {
+                if (binding.data_type == null) {
+                    binding.data_type = actual;
+                    return true;
+                }
+                return typetag.same_type(binding.data_type, actual);
+            }
+            binding = binding.next;
+        }
+        return false;
+    }
+    if (pattern.kind == typetag.type_pointer) {
+        return actual.kind == typetag.type_pointer
+            && infer_method_type(pattern.element_type, actual.element_type, bindings);
+    }
+    if (pattern.kind == typetag.type_array) {
+        return actual.kind == typetag.type_array
+            && pattern.array_length == actual.array_length
+            && infer_method_type(pattern.element_type, actual.element_type, bindings);
+    }
+    return typetag.same_type(pattern, actual);
+}
+
+fn free_type_bindings(bindings: *typetag.TypeBinding): void {
+    let binding: *typetag.TypeBinding = bindings;
+    while (binding != null) {
+        const next_binding: *typetag.TypeBinding = binding.next;
+        binding.free();
+        binding = next_binding;
+    }
+}
+
+fn specialize_generic_method(
+    state: *Transformer,
+    current_scope: *scope.Scope,
+    owner: *typetag.TypeTag,
+    method: *typetag.TypeTag,
+    call: *ast.Ast,
+    member: *ast.Ast
+): *typetag.TypeTag {
+    let generic_parameter: *ast.Ast = method.generic_parameters as *ast.Ast;
+    let explicit_argument: *ast.Ast = member.generic_arguments;
+    let bindings: *typetag.TypeBinding = null;
+    let bindings_tail: *typetag.TypeBinding = null;
+    let parameter_count: i32 = 0;
+    let explicit_count: i32 = 0;
+    let item: *ast.Ast = generic_parameter;
+    while (item != null) {
+        parameter_count++;
+        item = item.next;
+    }
+    item = explicit_argument;
+    while (item != null) {
+        explicit_count++;
+        item = item.next;
+    }
+    if (explicit_count != 0 && explicit_count != parameter_count) {
+        set_error(state, member, "wrong number of generic method type arguments");
+        return null;
+    }
+
+    while (generic_parameter != null) {
+        let argument_type: *typetag.TypeTag = null;
+        if (explicit_argument != null) {
+            argument_type = resolve_type(state, current_scope, explicit_argument);
+            if (argument_type == null) {
+                free_type_bindings(bindings);
+                set_error(state, explicit_argument, "unknown generic method type argument");
+                return null;
+            }
+        }
+        const binding: *typetag.TypeBinding = new typetag.TypeBinding {
+            name = generic_parameter.value,
+            data_type = argument_type
+        };
+        if (bindings_tail == null) bindings = binding;
+        else bindings_tail.next = binding;
+        bindings_tail = binding;
+        generic_parameter = generic_parameter.next;
+        if (explicit_argument != null) explicit_argument = explicit_argument.next;
+    }
+
+    let parameter: *typetag.FunctionParameter =
+        method.parameters as *typetag.FunctionParameter;
+    if (parameter != null) parameter = parameter.next as *typetag.FunctionParameter;
+    let argument: *ast.Ast = call.b;
+    while (parameter != null && argument != null) {
+        if (!infer_method_type(parameter.data_type, argument.data_type, bindings)) {
+            free_type_bindings(bindings);
+            set_error(state, argument, "generic method argument type mismatch");
+            return null;
+        }
+        parameter = parameter.next as *typetag.FunctionParameter;
+        argument = argument.next;
+    }
+    if (parameter != null || argument != null) {
+        free_type_bindings(bindings);
+        set_error(state, call, "wrong number of method arguments");
+        return null;
+    }
+    let binding: *typetag.TypeBinding = bindings;
+    while (binding != null) {
+        if (binding.data_type == null) {
+            free_type_bindings(bindings);
+            set_error(state, member, "cannot infer generic method type argument");
+            return null;
+        }
+        binding = binding.next;
+    }
+
+    const name_builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!name_builder.append(method.method_name)
+        || !name_builder.append("__generic_")) {
+        name_builder.free();
+        free_type_bindings(bindings);
+        set_error(state, member, "unable to lower generic method name");
+        return null;
+    }
+    binding = bindings;
+    while (binding != null) {
+        if (!typetag.append_type_argument_name(name_builder, binding.data_type)
+            || (binding.next != null && !name_builder.append_char('_'))) {
+            name_builder.free();
+            free_type_bindings(bindings);
+            set_error(state, member, "unable to lower generic method type");
+            return null;
+        }
+        binding = binding.next;
+    }
+    const specialized_name: str = name_builder.to_string();
+    name_builder.free();
+    if (specialized_name == null) {
+        free_type_bindings(bindings);
+        set_error(state, member, "unable to lower generic method name");
+        return null;
+    }
+    const existing: *typetag.TypeField = find_type_field(owner, specialized_name);
+    if (existing != null) {
+        c.memory_free(specialized_name as *void);
+        free_type_bindings(bindings);
+        return existing.data_type;
+    }
+
+    const return_type: *typetag.TypeTag = substitute_method_type(
+        state, method.return_type, bindings
+    );
+    if (return_type == null) {
+        c.memory_free(specialized_name as *void);
+        free_type_bindings(bindings);
+        set_error(state, member, "unable to specialize generic method return type");
+        return null;
+    }
+    const specialized: *typetag.TypeTag = tracked_function_type(state, return_type);
+    specialized.method_name = specialized_name;
+    specialized.is_public = method.is_public;
+    specialized.generic_bindings = bindings;
+    specialized.generic_bindings_fallback = owner.generic_bindings;
+    parameter = method.parameters as *typetag.FunctionParameter;
+    while (parameter != null) {
+        const parameter_type: *typetag.TypeTag = substitute_method_type(
+            state, parameter.data_type, bindings
+        );
+        if (parameter_type == null) {
+            specialized.method_name = null;
+            c.memory_free(specialized_name as *void);
+            set_error(state, member, "unable to specialize generic method parameter");
+            return null;
+        }
+        typetag.append_parameter(specialized, parameter.name, parameter_type);
+        parameter = parameter.next as *typetag.FunctionParameter;
+    }
+
+    const source_declaration: *ast.Ast =
+        method.generic_declaration as *ast.Ast;
+    if (source_declaration == null) {
+        specialized.method_name = null;
+        c.memory_free(specialized_name as *void);
+        set_error(state, member, "generic method has no declaration");
+        return null;
+    }
+    const generated: *ast.Ast = clone_ast_node(state, source_declaration, false);
+    generated.generic_parameters = null;
+    generated.data_type = specialized;
+    generated.a.value = specialized_name;
+    generated.a.owns_value = true;
+    generated.c.data_type = return_type;
+    let generated_parameter: *ast.Ast = generated.b;
+    parameter = specialized.parameters as *typetag.FunctionParameter;
+    if (parameter != null) parameter = parameter.next as *typetag.FunctionParameter;
+    while (generated_parameter != null && parameter != null) {
+        generated_parameter.b.data_type = parameter.data_type;
+        generated_parameter.data_type = parameter.data_type;
+        generated_parameter = generated_parameter.next;
+        parameter = parameter.next as *typetag.FunctionParameter;
+    }
+    let declaration: *ast.Ast = owner.generated_declaration as *ast.Ast;
+    if (declaration == null) {
+        set_error(state, member, "generic method has no owning declaration");
+        return null;
+    }
+    let tail: *ast.Ast = declaration.b;
+    if (tail == null) declaration.b = generated;
+    else {
+        while (tail.next != null) tail = tail.next;
+        tail.next = generated;
+    }
+    typetag.append_field(
+        owner,
+        typetag.create_field(specialized_name, specialized, method.is_public)
+    );
+    return specialized;
 }
 
 fn imported_member(
@@ -1359,6 +1867,15 @@ fn transform_method_call(
         set_error(state, member.b, "method does not exist or is private");
         return null;
     }
+    if (method.generic_parameters != null) {
+        method = specialize_generic_method(
+            state, current_scope, owner, method, call, member
+        );
+        if (method == null) return null;
+    } else if (member.generic_arguments != null) {
+        set_error(state, member, "method is not generic");
+        return null;
+    }
     let parameter: *typetag.FunctionParameter =
         method.parameters as *typetag.FunctionParameter;
     if (parameter != null) parameter = parameter.next as *typetag.FunctionParameter;
@@ -1383,7 +1900,7 @@ fn transform_method_call(
     }
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append(owner.c_name) || !builder.append_char('_')
-        || !builder.append(member.b.value)) {
+        || !builder.append(method.method_name)) {
         builder.free();
         set_error(state, call, "unable to lower method name");
         return null;
@@ -2250,19 +2767,44 @@ pub fn transform_registered_bodies(
     while (declaration != null) {
         const actual: *ast.Ast = unwrap_public(declaration);
         if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null
             && !transform_function_body(state, actual, null)) return false;
-        if (actual.kind == ast.ast_struct_declaration
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
             || actual.kind == ast.ast_union_declaration) {
+            let declaration_state: *Transformer = state;
+            if (actual.data_type != null && actual.data_type.module_transformer != null) {
+                declaration_state =
+                    actual.data_type.module_transformer as *Transformer;
+            }
             let member_node: *ast.Ast = actual.b;
             while (member_node != null) {
                 const member: *ast.Ast = unwrap_public(member_node);
-                if (member.kind == ast.ast_fn_declaration) {
-                    state.current_method_owner = actual.data_type;
-                    if (!transform_function_body(state, member, actual.data_type)) {
-                        state.current_method_owner = null;
+                if (member.kind == ast.ast_fn_declaration
+                    && member.generic_parameters == null) {
+                    const previous_bindings: *typetag.TypeBinding =
+                        declaration_state.generic_bindings;
+                    const previous_fallback: *typetag.TypeBinding =
+                        declaration_state.generic_bindings_fallback;
+                    declaration_state.generic_bindings =
+                        member.data_type.generic_bindings as *typetag.TypeBinding;
+                    if (declaration_state.generic_bindings == null) {
+                        declaration_state.generic_bindings =
+                            actual.data_type.generic_bindings as *typetag.TypeBinding;
+                    }
+                    declaration_state.generic_bindings_fallback =
+                        member.data_type.generic_bindings_fallback as *typetag.TypeBinding;
+                    declaration_state.current_method_owner = actual.data_type;
+                    if (!transform_function_body(
+                        declaration_state, member, actual.data_type
+                    )) {
+                        declaration_state.current_method_owner = null;
+                        declaration_state.generic_bindings = previous_bindings;
+                        declaration_state.generic_bindings_fallback = previous_fallback;
                         return false;
                     }
-                    state.current_method_owner = null;
+                    declaration_state.current_method_owner = null;
+                    declaration_state.generic_bindings = previous_bindings;
+                    declaration_state.generic_bindings_fallback = previous_fallback;
                 }
                 member_node = member_node.next;
             }
@@ -2308,13 +2850,16 @@ pub fn register_program_types(
     while (declaration != null) {
         const actual: *ast.Ast = unwrap_public(declaration);
         const is_public: bool = declaration_is_public(declaration);
-        if (actual.kind == ast.ast_struct_declaration) {
+        if (actual.kind == ast.ast_struct_declaration && actual.c == null) {
             if (!load_gpa_runtime(state, actual)) return false;
             const data_type: *typetag.TypeTag = register_struct(
                 state, state.global_scope, actual.a.value, module_name, is_public
             );
             if (data_type == null) return false;
             actual.data_type = data_type;
+            data_type.generated_declaration = actual;
+            data_type.generated_program = program;
+            data_type.module_transformer = state;
         } else if (actual.kind == ast.ast_union_declaration) {
             if (!load_gpa_runtime(state, actual)) return false;
             const data_type: *typetag.TypeTag = register_union(
@@ -2329,7 +2874,8 @@ pub fn register_program_types(
     declaration = program.a;
     while (declaration != null) {
         const actual: *ast.Ast = unwrap_public(declaration);
-        if (actual.kind == ast.ast_struct_declaration || actual.kind == ast.ast_union_declaration) {
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
+            || actual.kind == ast.ast_union_declaration) {
             const variable: *scope.Variable = scope.find_local(
                 state.global_scope, actual.a.value
             );

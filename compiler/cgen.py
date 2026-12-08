@@ -166,6 +166,29 @@ def _iter_nodes(node: Ast | None) -> Iterator[Ast]:
         node = node.next
 
 
+def _iter_tree_nodes(node: Ast | None) -> Iterator[Ast]:
+    """Yield every node reachable through AST child and list links."""
+    pending = [node]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        pending.extend(
+            (
+                current.a,
+                current.b,
+                current.c,
+                current.d,
+                current.next,
+                current.generic_parameters,
+                current.generic_arguments,
+            )
+        )
+
+
 def _indent(lines: list[str], levels: int = 1) -> list[str]:
     prefix = _INDENT * levels
     return [f"{prefix}{line}" for line in lines]
@@ -1438,14 +1461,14 @@ def _apply_alias(
     alias: str,
     public_names: list[str],
 ) -> None:
-    """Rename the exported functions of a transformed module to use `alias`."""
-    for node in _iter_nodes(program.a):
-        if node.ast_type != AstType.FN_DECLARATION:
-            continue
-        for export_name in public_names:
-            if node.a.value == f"{module_name}_{export_name}":
-                node.a.value = f"{alias}_{export_name}"
-                break
+    """Rename exported function definitions and references to use `alias`."""
+    renamed_names = {
+        f"{module_name}_{export_name}": f"{alias}_{export_name}"
+        for export_name in public_names
+    }
+    for node in _iter_tree_nodes(program.a):
+        if node.ast_type == AstType.IDN and node.value in renamed_names:
+            node.value = renamed_names[node.value]
 
 
 def _generate_dependency(
