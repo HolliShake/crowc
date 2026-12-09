@@ -1,0 +1,711 @@
+import "core:c" as c;
+import "core:stringbuilder" as stringbuilder;
+import "./parser.rv" as parser;
+
+struct Span {
+    pub start: usize;
+    pub end: usize;
+    pub found: bool;
+}
+
+struct ParsedString {
+    pub value: str;
+    pub end: usize;
+    pub valid: bool;
+}
+
+struct ParsedInteger {
+    pub value: i32;
+    pub valid: bool;
+}
+
+struct ChangedText {
+    pub text: str;
+    pub changed: bool;
+    pub valid: bool;
+}
+
+struct Document {
+    pub uri: str;
+    pub text: str;
+    pub version: i32;
+    pub has_version: bool;
+    pub next: *Document;
+}
+
+struct Server {
+    pub documents: *Document;
+    pub shutdown_requested: bool;
+    pub exit_requested: bool;
+}
+
+fn whitespace(value: char): bool {
+    return value == ' ' || value == '\t' || value == '\r' || value == '\n';
+}
+
+fn skip_space(source: str, index: usize): usize {
+    let at: usize = index;
+    while (at < c.string_length(source) && whitespace(source[at])) at++;
+    return at;
+}
+
+fn hex_value(value: char): i32 {
+    if (value >= '0' && value <= '9') return value as i32 - '0' as i32;
+    if (value >= 'a' && value <= 'f') return value as i32 - 'a' as i32 + 10;
+    if (value >= 'A' && value <= 'F') return value as i32 - 'A' as i32 + 10;
+    return -1;
+}
+
+fn append_codepoint(builder: *stringbuilder.StringBuilder, value: i32): bool {
+    if (value <= 0x7f) return builder.append_char(value as char);
+    if (value <= 0x7ff) {
+        if (!builder.append_char((0xc0 | (value >> 6)) as char)) return false;
+        return builder.append_char((0x80 | (value & 0x3f)) as char);
+    }
+    if (value <= 0xffff) {
+        if (!builder.append_char((0xe0 | (value >> 12)) as char)) return false;
+        if (!builder.append_char((0x80 | ((value >> 6) & 0x3f)) as char)) return false;
+        return builder.append_char((0x80 | (value & 0x3f)) as char);
+    }
+    if (!builder.append_char((0xf0 | (value >> 18)) as char)) return false;
+    if (!builder.append_char((0x80 | ((value >> 12) & 0x3f)) as char)) return false;
+    if (!builder.append_char((0x80 | ((value >> 6) & 0x3f)) as char)) return false;
+    return builder.append_char((0x80 | (value & 0x3f)) as char);
+}
+
+fn parse_string(source: str, start: usize): ParsedString {
+    let result: ParsedString = ParsedString { value = null, end = start, valid = false };
+    if (start >= c.string_length(source) || source[start] != '"') return result;
+    const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    let at: usize = start + 1;
+    while (at < c.string_length(source)) {
+        const character: char = source[at];
+        at++;
+        if (character == '"') {
+            result.value = builder.to_string();
+            result.end = at;
+            result.valid = result.value != null;
+            builder.free();
+            return result;
+        }
+        if (character == '\\') {
+            if (at >= c.string_length(source)) break;
+            const escaped: char = source[at];
+            at++;
+            if (escaped == '"' || escaped == '\\' || escaped == '/') {
+                builder.append_char(escaped);
+            } else if (escaped == 'b') {
+                builder.append_char(8 as char);
+            } else if (escaped == 'f') {
+                builder.append_char(12 as char);
+            } else if (escaped == 'n') {
+                builder.append_char('\n');
+            } else if (escaped == 'r') {
+                builder.append_char('\r');
+            } else if (escaped == 't') {
+                builder.append_char('\t');
+            } else if (escaped == 'u') {
+                if (at + 4 > c.string_length(source)) break;
+                let codepoint: i32 = 0;
+                let digit: i32 = 0;
+                let valid_hex: bool = true;
+                while (digit < 4) {
+                    const parsed: i32 = hex_value(source[at + digit as usize]);
+                    if (parsed < 0) valid_hex = false;
+                    else codepoint = codepoint * 16 + parsed;
+                    digit++;
+                }
+                if (!valid_hex) break;
+                at = at + 4;
+                if (codepoint >= 0xd800 && codepoint <= 0xdbff
+                    && at + 6 <= c.string_length(source)
+                    && source[at] == '\\' && source[at + 1] == 'u') {
+                    let low: i32 = 0;
+                    digit = 0;
+                    while (digit < 4) {
+                        const parsed: i32 = hex_value(source[at + 2 + digit as usize]);
+                        if (parsed < 0) valid_hex = false;
+                        else low = low * 16 + parsed;
+                        digit++;
+                    }
+                    if (!valid_hex || low < 0xdc00 || low > 0xdfff) break;
+                    codepoint = 0x10000 + ((codepoint - 0xd800) << 10) + low - 0xdc00;
+                    at = at + 6;
+                } else if (codepoint >= 0xd800 && codepoint <= 0xdfff) {
+                    break;
+                }
+                if (!append_codepoint(builder, codepoint)) break;
+            } else {
+                break;
+            }
+        } else {
+            if (((character as i32) & 0xff) < 0x20) break;
+            builder.append_char(character);
+        }
+    }
+    builder.free();
+    return result;
+}
+
+fn skip_value(source: str, start: usize): usize {
+    let at: usize = skip_space(source, start);
+    const length: usize = c.string_length(source);
+    if (at >= length) return at;
+    if (source[at] == '"') {
+        const parsed: ParsedString = parse_string(source, at);
+        if (parsed.valid) {
+            c.memory_free(parsed.value);
+            return parsed.end;
+        }
+        return length;
+    }
+    if (source[at] == '{' || source[at] == '[') {
+        let close: char = '}';
+        if (source[at] == '[') close = ']';
+        at++;
+        while (at < length) {
+            at = skip_space(source, at);
+            if (at < length && source[at] == close) return at + 1;
+            if (at < length && source[at] == ',') {
+                at++;
+            } else if (source[at] == ':') {
+                at++;
+            } else {
+                const next: usize = skip_value(source, at);
+                if (next <= at) return length;
+                at = next;
+            }
+        }
+        return length;
+    }
+    while (at < length && source[at] != ',' && source[at] != ']'
+        && source[at] != '}' && !whitespace(source[at])) at++;
+    return at;
+}
+
+fn object_property(source: str, object_start: usize, key: str): Span {
+    let missing: Span = Span { start = 0, end = 0, found = false };
+    let at: usize = skip_space(source, object_start);
+    const length: usize = c.string_length(source);
+    if (at >= length || source[at] != '{') return missing;
+    at++;
+    while (at < length) {
+        at = skip_space(source, at);
+        if (at >= length || source[at] == '}') return missing;
+        const parsed_key: ParsedString = parse_string(source, at);
+        if (!parsed_key.valid) return missing;
+        at = skip_space(source, parsed_key.end);
+        if (at >= length || source[at] != ':') {
+            c.memory_free(parsed_key.value);
+            return missing;
+        }
+        const value_start: usize = skip_space(source, at + 1);
+        const value_end: usize = skip_value(source, value_start);
+        const matches: bool = c.string_compare(parsed_key.value, key) == 0;
+        c.memory_free(parsed_key.value);
+        if (matches) {
+            return Span { start = value_start, end = value_end, found = true };
+        }
+        if (value_end <= value_start) return missing;
+        at = skip_space(source, value_end);
+        if (at < length && source[at] == ',') at++;
+        else return missing;
+    }
+    return missing;
+}
+
+fn string_in_span(source: str, span: Span): str {
+    if (!span.found) return null;
+    const parsed: ParsedString = parse_string(source, span.start);
+    if (!parsed.valid || parsed.end != span.end) {
+        if (parsed.value != null) c.memory_free(parsed.value);
+        return null;
+    }
+    return parsed.value;
+}
+
+fn integer_in_span(source: str, span: Span): ParsedInteger {
+    let invalid: ParsedInteger = ParsedInteger { value = 0, valid = false };
+    if (!span.found || span.start >= span.end) return invalid;
+    let at: usize = span.start;
+    if (source[at] == '-') at++;
+    if (at >= span.end) return invalid;
+    while (at < span.end) {
+        if (source[at] < '0' || source[at] > '9') return invalid;
+        at++;
+    }
+    let number: *char = c.memory_alloc(span.end - span.start + 1);
+    if (number == null) return invalid;
+    let i: usize = 0;
+    at = span.start;
+    while (at < span.end) {
+        number[i] = source[at];
+        i++;
+        at++;
+    }
+    number[i] = '\0';
+    const parsed: ParsedInteger = ParsedInteger { value = c.parse_i32(number), valid = true };
+    c.memory_free(number);
+    return parsed;
+}
+
+fn append_json_string(builder: *stringbuilder.StringBuilder, value: str): bool {
+    if (value == null || !builder.append_char('"')) return false;
+    let at: usize = 0;
+    while (at < c.string_length(value)) {
+        const character: char = value[at];
+        if (character == '"' || character == '\\') {
+            builder.append_char('\\');
+            builder.append_char(character);
+        } else if (character == '\n') {
+            builder.append("\\n");
+        } else if (character == '\r') {
+            builder.append("\\r");
+        } else if (character == '\t') {
+            builder.append("\\t");
+        } else if (((character as i32) & 0xff) < 0x20) {
+            builder.append("\\u00");
+            const code: i32 = (character as i32) & 0xff;
+            const high: i32 = (code >> 4) & 15;
+            const low: i32 = code & 15;
+            const high_char: i32 = high < 10 ? '0' as i32 + high : 'a' as i32 + high - 10;
+            const low_char: i32 = low < 10 ? '0' as i32 + low : 'a' as i32 + low - 10;
+            builder.append_char(high_char as char);
+            builder.append_char(low_char as char);
+        } else {
+            builder.append_char(character);
+        }
+        at++;
+    }
+    return builder.append_char('"');
+}
+
+fn send_body(body: str): void {
+    const header: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    header.append("Content-Length: ");
+    header.append_int(c.string_length(body) as i32);
+    header.append("\r\n\r\n");
+    const header_text: str = header.to_string();
+    if (header_text != null) {
+        let i: usize = 0;
+        while (i < c.string_length(header_text)) {
+            c.console_write_char(header_text[i] as i32);
+            i++;
+        }
+        c.memory_free(header_text);
+    }
+    let at: usize = 0;
+    while (at < c.string_length(body)) {
+        c.console_write_char(body[at] as i32);
+        at++;
+    }
+    c.file_flush(null);
+    header.free();
+}
+
+fn send_result(id: str, result: str): void {
+    const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    body.append("{\"jsonrpc\":\"2.0\",\"id\":");
+    body.append(id);
+    body.append(",\"result\":");
+    body.append(result);
+    body.append("}");
+    const text: str = body.to_string();
+    if (text != null) {
+        send_body(text);
+        c.memory_free(text);
+    }
+    body.free();
+}
+
+fn send_error(id: str, code: i32, message: str): void {
+    const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    body.append("{\"jsonrpc\":\"2.0\",\"id\":");
+    body.append(id);
+    body.append(",\"error\":{\"code\":");
+    body.append_int(code);
+    body.append(",\"message\":");
+    append_json_string(body, message);
+    body.append("}}");
+    const text: str = body.to_string();
+    if (text != null) {
+        send_body(text);
+        c.memory_free(text);
+    }
+    body.free();
+}
+
+fn utf8_width(value: char): i32 {
+    const byte: i32 = value as i32;
+    if ((byte & 0x80) == 0) return 1;
+    if ((byte & 0xe0) == 0xc0) return 2;
+    if ((byte & 0xf0) == 0xe0) return 3;
+    if ((byte & 0xf8) == 0xf0) return 4;
+    return 1;
+}
+
+fn utf16_column(text: str, start: usize, end: usize): i32 {
+    let at: usize = start;
+    let units: i32 = 0;
+    while (at < end) {
+        const width: i32 = utf8_width(text[at]);
+        if (width == 4) units += 2;
+        else units++;
+        at = at + width as usize;
+    }
+    return units;
+}
+
+fn diagnostic_start(text: str, target_line: i32): usize {
+    let at: usize = 0;
+    let line: i32 = 0;
+    while (at < c.string_length(text) && line < target_line) {
+        if (text[at] == '\n') line++;
+        at++;
+    }
+    return at;
+}
+
+fn publish_diagnostics(uri: str, text: str, version: i32, has_version: bool): void {
+    const parsed: *parser.Parser = parser.parser(text);
+    parser.parse(parsed);
+    const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    body.append("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    append_json_string(body, uri);
+    body.append(",\"diagnostics\":[");
+    if (parsed != null && parsed.error != null) {
+        const length: usize = c.string_length(text);
+        let line: i32 = parsed.error_line;
+        if (line < 0) line = 0;
+        const start: usize = diagnostic_start(text, line);
+        let end: usize = start;
+        while (end < length && text[end] != '\n') end++;
+        let column: i32 = parsed.error_column;
+        if (column < 0) column = 0;
+        if (column as usize > end - start) column = (end - start) as i32;
+        const byte_column: usize = column as usize;
+        const start_utf16: i32 = utf16_column(text, start, start + byte_column);
+        let end_utf16: i32 = start_utf16;
+        if (start + byte_column < end) {
+            const width: i32 = utf8_width(text[start + byte_column]);
+            if (width == 4) end_utf16 += 2;
+            else end_utf16++;
+        }
+        body.append("{\"range\":{\"start\":{\"line\":");
+        body.append_int(line);
+        body.append(",\"character\":");
+        body.append_int(start_utf16);
+        body.append("},\"end\":{\"line\":");
+        body.append_int(line);
+        body.append(",\"character\":");
+        body.append_int(end_utf16);
+        body.append("}},\"severity\":1,\"source\":\"crowc\",\"message\":");
+        append_json_string(body, parsed.error);
+        body.append("}");
+    }
+    body.append("]");
+    if (has_version) {
+        body.append(",\"version\":");
+        body.append_int(version);
+    }
+    body.append("}}");
+    const message: str = body.to_string();
+    if (message != null) {
+        send_body(message);
+        c.memory_free(message);
+    }
+    body.free();
+}
+
+fn find_document(server: *Server, uri: str): *Document {
+    let document: *Document = server.documents;
+    while (document != null) {
+        if (c.string_compare(document.uri, uri) == 0) return document;
+        document = document.next;
+    }
+    return null;
+}
+
+fn remove_document(server: *Server, uri: str): void {
+    let previous: *Document = null;
+    let document: *Document = server.documents;
+    while (document != null) {
+        if (c.string_compare(document.uri, uri) == 0) {
+            if (previous == null) server.documents = document.next;
+            else previous.next = document.next;
+            c.memory_free(document.uri);
+            c.memory_free(document.text);
+            document.free();
+            return;
+        }
+        previous = document;
+        document = document.next;
+    }
+}
+
+fn process_change(source: str, changes: Span): ChangedText {
+    let result: ChangedText = ChangedText { text = null, changed = false, valid = false };
+    let at: usize = skip_space(source, changes.start);
+    if (!changes.found || at >= changes.end || source[at] != '[') return result;
+    at++;
+    let changed: bool = false;
+    while (at < changes.end) {
+        at = skip_space(source, at);
+        if (at >= changes.end || source[at] == ']') break;
+        if (source[at] == ',') {
+            at++;
+            continue;
+        }
+        if (source[at] != '{') return result;
+        const value_end: usize = skip_value(source, at);
+        const text_field: Span = object_property(source, at, "text");
+        if (!text_field.found) return result;
+        const replacement: str = string_in_span(source, text_field);
+        if (replacement == null) {
+            if (result.text != null) c.memory_free(result.text);
+            return result;
+        }
+        if (result.text != null) c.memory_free(result.text);
+        result.text = replacement;
+        changed = true;
+        if (value_end <= at) {
+            if (result.text != null) c.memory_free(result.text);
+            result.text = null;
+            return result;
+        }
+        at = value_end;
+    }
+    result.changed = changed;
+    result.valid = true;
+    return result;
+}
+
+fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str, is_request: bool): void {
+    const method_field: Span = object_property(source, message, "method");
+    const method: str = string_in_span(source, method_field);
+    if (method == null) {
+        if (is_request) send_error(id, -32600, "Invalid Request");
+        return;
+    }
+
+    if (c.string_compare(method, "initialize") == 0) {
+        if (is_request) {
+            send_result(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"crowc\",\"version\":\"0.1.0\"}}");
+        }
+    } else if (c.string_compare(method, "shutdown") == 0) {
+        server.shutdown_requested = true;
+        if (is_request) send_result(id, "null");
+    } else if (c.string_compare(method, "exit") == 0) {
+        server.exit_requested = true;
+        if (is_request) send_result(id, "null");
+    } else if (c.string_compare(method, "textDocument/didOpen") == 0) {
+        const document_field: Span = object_property(source, params.start, "textDocument");
+        const uri_field: Span = object_property(source, document_field.start, "uri");
+        const text_field: Span = object_property(source, document_field.start, "text");
+        const version_field: Span = object_property(source, document_field.start, "version");
+        const uri: str = string_in_span(source, uri_field);
+        const text: str = string_in_span(source, text_field);
+        const parsed_version: ParsedInteger = integer_in_span(source, version_field);
+        let version: i32 = parsed_version.value;
+        const has_version: bool = version_field.found && source[version_field.start] != 'n';
+        if (uri == null || text == null || (has_version && !parsed_version.valid)) {
+            if (uri != null) c.memory_free(uri);
+            if (text != null) c.memory_free(text);
+            if (is_request) send_error(id, -32602, "textDocument requires string uri and text");
+        } else {
+            remove_document(server, uri);
+            const document: *Document = c.memory_alloc(sizeof(Document));
+            if (document != null) {
+                document.uri = uri;
+                document.text = text;
+                document.version = version;
+                document.has_version = has_version;
+                document.next = server.documents;
+                server.documents = document;
+                publish_diagnostics(uri, text, version, has_version);
+            }
+        }
+    } else if (c.string_compare(method, "textDocument/didChange") == 0) {
+        const document_field: Span = object_property(source, params.start, "textDocument");
+        const uri_field: Span = object_property(source, document_field.start, "uri");
+        const version_field: Span = object_property(source, document_field.start, "version");
+        const changes: Span = object_property(source, params.start, "contentChanges");
+        const uri: str = string_in_span(source, uri_field);
+        const parsed_version: ParsedInteger = integer_in_span(source, version_field);
+        const version: i32 = parsed_version.value;
+        const valid_version: bool = parsed_version.valid;
+        if (uri == null || !valid_version || !changes.found) {
+            if (uri != null) c.memory_free(uri);
+            if (is_request) send_error(id, -32602, "textDocument and contentChanges are required");
+        } else {
+            const document: *Document = find_document(server, uri);
+            if (document != null && (!document.has_version || version >= document.version)) {
+                const changed: ChangedText = process_change(source, changes);
+                if (changed.valid && changed.changed) {
+                    c.memory_free(document.text);
+                    document.text = changed.text;
+                    document.version = version;
+                    document.has_version = true;
+                    publish_diagnostics(document.uri, document.text, version, true);
+                }
+            }
+            c.memory_free(uri);
+        }
+    } else if (c.string_compare(method, "textDocument/didClose") == 0) {
+        const document_field: Span = object_property(source, params.start, "textDocument");
+        const uri_field: Span = object_property(source, document_field.start, "uri");
+        const uri: str = string_in_span(source, uri_field);
+        if (uri == null) {
+            if (is_request) send_error(id, -32602, "textDocument requires a string uri");
+        } else {
+            remove_document(server, uri);
+            const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+            body.append("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+            append_json_string(body, uri);
+            body.append(",\"diagnostics\":[]}}");
+            const message_body: str = body.to_string();
+            if (message_body != null) {
+                send_body(message_body);
+                c.memory_free(message_body);
+            }
+            body.free();
+            c.memory_free(uri);
+        }
+    } else if (c.string_compare(method, "initialized") != 0
+        && c.string_compare(method, "textDocument/didSave") != 0) {
+        if (is_request) {
+            const error_body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+            error_body.append("method not found: ");
+            error_body.append(method);
+            const error_text: str = error_body.to_string();
+            if (error_text != null) {
+                send_error(id, -32601, error_text);
+                c.memory_free(error_text);
+            }
+            error_body.free();
+        }
+    } else if (is_request) {
+        send_result(id, "null");
+    }
+    c.memory_free(method);
+}
+
+fn read_lsp_message(): str {
+    let content_length: i32 = -1;
+    let in_header: bool = true;
+    while (in_header) {
+        const line: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+        let got_data: bool = false;
+        let character: i32 = c.console_read_char();
+        while (character != -1 && character != 10) {
+            if (character != 13) line.append_char(character as char);
+            got_data = true;
+            character = c.console_read_char();
+        }
+        if (character == -1 && !got_data) {
+            line.free();
+            return null;
+        }
+        if (line.length() == 0) {
+            in_header = false;
+        } else {
+            const line_text: str = line.to_string();
+            if (line_text != null) {
+                if (c.string_ncompare(line_text, "Content-Length:", 15) == 0
+                    || c.string_ncompare(line_text, "content-length:", 15) == 0) {
+                    let value_at: usize = 15;
+                    while (whitespace(line_text[value_at])) value_at++;
+                    content_length = 0;
+                    while (line_text[value_at] >= '0' && line_text[value_at] <= '9') {
+                        content_length = content_length * 10
+                            + line_text[value_at] as i32 - '0' as i32;
+                        value_at++;
+                    }
+                }
+                c.memory_free(line_text);
+            }
+        }
+        line.free();
+        if (character == -1) {
+            return null;
+        }
+    }
+    if (content_length < 0) return null;
+    const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    let remaining: i32 = content_length;
+    while (remaining > 0) {
+        const character: i32 = c.console_read_char();
+        if (character < 0) {
+            body.free();
+            return null;
+        }
+        body.append_char(character as char);
+        remaining--;
+    }
+    const result: str = body.to_string();
+    body.free();
+    return result;
+}
+
+fn handle_message(server: *Server, source: str): void {
+    const root: usize = skip_space(source, 0);
+    if (root >= c.string_length(source) || source[root] != '{') return;
+    const version_field: Span = object_property(source, root, "jsonrpc");
+    const version: str = string_in_span(source, version_field);
+    if (version == null || c.string_compare(version, "2.0") != 0) {
+        c.memory_free(version);
+        send_error("null", -32600, "Invalid Request");
+        return;
+    }
+    c.memory_free(version);
+    const id_field: Span = object_property(source, root, "id");
+    const has_id: bool = id_field.found;
+    let id: *char = "null";
+    if (has_id) {
+        const id_size: usize = id_field.end - id_field.start;
+        id = c.memory_alloc(id_size + 1);
+        if (id != null) {
+            let id_index: usize = 0;
+            while (id_index < id_size) {
+                id[id_index] = source[id_field.start + id_index];
+                id_index++;
+            }
+            id[id_size] = '\0';
+        }
+    }
+    const params_field: Span = object_property(source, root, "params");
+    let params: Span = params_field;
+    if (!params.found) params = Span { start = root, end = root, found = true };
+    if (params.found && source[params.start] != '{') {
+        if (has_id) send_error(id, -32602, "Invalid params");
+    } else {
+        dispatch(server, source, root, params, id, has_id);
+    }
+    if (has_id && id != null) c.memory_free(id);
+}
+
+pub fn serve(): i32 {
+    const server: *Server = new Server {
+        documents = null,
+        shutdown_requested = false,
+        exit_requested = false
+    };
+    while (!server.exit_requested) {
+        const message: str = read_lsp_message();
+        if (message == null) break;
+        handle_message(server, message);
+        c.memory_free(message);
+    }
+    let document: *Document = server.documents;
+    while (document != null) {
+        const next: *Document = document.next;
+        c.memory_free(document.uri);
+        c.memory_free(document.text);
+        document.free();
+        document = next;
+    }
+    const result: i32 = server.shutdown_requested ? 0 : 1;
+    server.free();
+    if (result == 0) return 0;
+    return 1;
+}

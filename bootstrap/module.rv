@@ -1,0 +1,369 @@
+import "./ast.rv" as ast;
+import "./keyword.rv" as keyword;
+import "./source_file.rv" as source_file;
+import "./parser.rv" as parser;
+import "core:c" as c;
+import "core:stringbuilder" as stringbuilder;
+
+pub struct Module {
+    pub alias: str;
+    pub path: str;
+    pub module_name: str;
+    pub program: *ast.Ast;
+    pub parser: *parser.Parser;
+    pub source_file: *source_file.SourceFile;
+    pub module_transformer: *void;
+    pub owns_contents: bool;
+    pub owns_alias: bool;
+    pub next: *Module;
+}
+
+struct PathPart {
+    pub value: str;
+    pub previous: *PathPart;
+    pub next: *PathPart;
+}
+
+struct PathList {
+    pub head: *PathPart;
+    pub tail: *PathPart;
+}
+
+fn append_path_part(
+    parts: *PathList,
+    path: str,
+    start: usize,
+    end: usize
+): bool {
+    const size: usize = end - start;
+    let value: *char = c.memory_alloc(size + 1);
+    if (value == null) return false;
+    let index: usize = 0;
+    while (index < size) {
+        value[index] = path[start + index];
+        index++;
+    }
+    value[size] = '\0';
+    const part: *PathPart = new PathPart { value = value };
+    part.previous = parts.tail;
+    if (parts.tail == null) parts.head = part;
+    else parts.tail.next = part;
+    parts.tail = part;
+    return true;
+}
+
+fn remove_last_path_part(parts: *PathList): void {
+    if (parts.tail == null) return;
+    const removed: *PathPart = parts.tail;
+    parts.tail = removed.previous;
+    if (parts.tail == null) parts.head = null;
+    else parts.tail.next = null;
+    c.memory_free(removed.value);
+    removed.free();
+}
+
+fn destroy_path_parts(parts: *PathList): void {
+    if (parts == null) return;
+    while (parts.head != null) remove_last_path_part(parts);
+    parts.free();
+}
+
+fn normalize_path(path: str): str {
+    if (path == null) return null;
+    const length: usize = c.string_length(path);
+    const absolute: bool = length > 0
+        && (path[0] == '/' || path[0] == '\\'
+            || (length > 2 && path[1] == ':' && (path[2] == '/' || path[2] == '\\')));
+    const has_drive: bool = length > 1 && path[1] == ':';
+    const parts: *PathList = new PathList {};
+    let index: usize = 0;
+    if (has_drive) index = 2;
+    while (index < length) {
+        while (index < length && (path[index] == '/' || path[index] == '\\')) {
+            index++;
+        }
+        const start: usize = index;
+        while (index < length && path[index] != '/' && path[index] != '\\') {
+            index++;
+        }
+        if (start == index) continue;
+        const size: usize = index - start;
+        if (size == 1 && path[start] == '.') continue;
+        if (size == 2 && path[start] == '.' && path[start + 1] == '.') {
+            if (parts.tail != null && !(
+                c.string_length(parts.tail.value) == 2
+                && parts.tail.value[0] == '.' && parts.tail.value[1] == '.'
+            )) {
+                remove_last_path_part(parts);
+            } else if (!absolute
+                && !append_path_part(parts, path, start, index)) {
+                destroy_path_parts(parts);
+                return null;
+            }
+            continue;
+        }
+        if (!append_path_part(parts, path, start, index)) {
+            destroy_path_parts(parts);
+            return null;
+        }
+    }
+
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    let has_output: bool = false;
+    let root_only: bool = false;
+    if (has_drive) {
+        if (!builder.append_char(path[0]) || !builder.append_char(':')) {
+            builder.free();
+            destroy_path_parts(parts);
+            return null;
+        }
+        has_output = true;
+        if (absolute) {
+            if (!builder.append_char('/')) {
+                builder.free();
+                destroy_path_parts(parts);
+                return null;
+            }
+            root_only = true;
+        }
+    } else if (absolute) {
+        if (!builder.append_char('/')) {
+            builder.free();
+            destroy_path_parts(parts);
+            return null;
+        }
+        has_output = true;
+        root_only = true;
+    }
+
+    let part: *PathPart = parts.head;
+    while (part != null) {
+        if (has_output && !root_only && !builder.append_char('/')) {
+            builder.free();
+            destroy_path_parts(parts);
+            return null;
+        }
+        if (!builder.append(part.value)) {
+            builder.free();
+            destroy_path_parts(parts);
+            return null;
+        }
+        has_output = true;
+        root_only = false;
+        part = part.next;
+    }
+    if (!has_output && !builder.append_char('.')) {
+        builder.free();
+        destroy_path_parts(parts);
+        return null;
+    }
+    const result: str = builder.to_string();
+    builder.free();
+    destroy_path_parts(parts);
+    return result;
+}
+
+fn has_rv_extension(path: str): bool {
+    const length: usize = c.string_length(path);
+    if (length < 3) return false;
+    const dot: char = path[length - 3];
+    const r: char = path[length - 2];
+    const v: char = path[length - 1];
+    return dot == '.' && (r == 'r' || r == 'R') && (v == 'v' || v == 'V');
+}
+
+pub fn decode_string(token: str): str {
+    if (token == null) return null;
+    const length: usize = c.string_length(token);
+    if (length < 2) return null;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    let index: usize = 1;
+    while (index + 1 < length) {
+        let value: char = token[index];
+        if (value == '\\' && index + 2 < length) {
+            index++;
+            const escaped: char = token[index];
+            if (escaped == 'n') value = '\n';
+            else if (escaped == 't') value = '\t';
+            else if (escaped == 'r') value = '\r';
+            else if (escaped == 'v') value = '\v';
+            else if (escaped == 'f') value = '\f';
+            else if (escaped == '0') value = '\0';
+            else value = escaped;
+        }
+        if (!builder.append_char(value)) {
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    const result: str = builder.to_string();
+    builder.free();
+    return result;
+}
+
+pub fn module_name_from_path(path: str): str {
+    if (path == null) return null;
+    const length: usize = c.string_length(path);
+    let start: usize = 0;
+    let index: usize = 0;
+    while (index < length) {
+        if (path[index] == '/' || path[index] == '\\') start = index + 1;
+        index++;
+    }
+    let end: usize = length;
+    if (has_rv_extension(path)) end = length - 3;
+    if (start >= end) return "module";
+
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    index = start;
+    if (!((path[index] >= 'a' && path[index] <= 'z')
+        || (path[index] >= 'A' && path[index] <= 'Z')
+        || path[index] == '_')) {
+        if (!builder.append_char('_')) {
+            builder.free();
+            return null;
+        }
+        if (!((path[index] >= '0' && path[index] <= '9')
+            || path[index] == '.')) index++;
+    }
+    while (index < end) {
+        const character: char = path[index];
+        if ((character >= 'a' && character <= 'z')
+            || (character >= 'A' && character <= 'Z')
+            || (character >= '0' && character <= '9')
+            || character == '_') {
+            if (!builder.append_char(character)) {
+                builder.free();
+                return null;
+            }
+        } else if (!builder.append_char('_')) {
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    let name: str = builder.to_string();
+    builder.free();
+    if (keyword.is_keyword(name)) {
+        const prefixed: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        if (!prefixed.append_char('_') || !prefixed.append(name)) {
+            prefixed.free();
+            return null;
+        }
+        name = prefixed.to_string();
+        prefixed.free();
+    }
+    return name;
+}
+
+pub fn default_alias(spec: str): str {
+    if (spec == null) return null;
+    const length: usize = c.string_length(spec);
+    let start: usize = 0;
+    let index: usize = 0;
+    while (index < length) {
+        if (spec[index] == '/' || spec[index] == '\\' || spec[index] == ':') {
+            start = index + 1;
+        }
+        index++;
+    }
+    let end: usize = length;
+    if (has_rv_extension(spec)) end = length - 3;
+    if (end <= start) return null;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    index = start;
+    while (index < end) {
+        if (!builder.append_char(spec[index])) {
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    const name: str = builder.to_string();
+    builder.free();
+    return name;
+}
+
+pub fn resolve_module_path(importer_path: str, spec: str): str {
+    if (importer_path == null || spec == null) return null;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    const length: usize = c.string_length(spec);
+    let index: usize = 0;
+    if (length >= 5 && c.string_ncompare(spec, "core:", 5) == 0) {
+        if (!builder.append("core/")) {
+            builder.free();
+            return null;
+        }
+        index = 5;
+        while (index < length) {
+            let character: char = spec[index];
+            if (character == '\\') character = '/';
+            if (!builder.append_char(character)) {
+                builder.free();
+                return null;
+            }
+            index++;
+        }
+    } else {
+        const source_length: usize = c.string_length(importer_path);
+        let directory_end: usize = 0;
+        index = 0;
+        while (index < source_length) {
+            if (importer_path[index] == '/' || importer_path[index] == '\\') {
+                directory_end = index + 1;
+            }
+            index++;
+        }
+        index = 0;
+        while (index < directory_end) {
+            let character: char = importer_path[index];
+            if (character == '\\') character = '/';
+            if (!builder.append_char(character)) {
+                builder.free();
+                return null;
+            }
+            index++;
+        }
+        index = 0;
+        while (index < length) {
+            let character: char = spec[index];
+            if (character == '\\') character = '/';
+            if (!builder.append_char(character)) {
+                builder.free();
+                return null;
+            }
+            index++;
+        }
+    }
+    const path: str = builder.to_string();
+    builder.free();
+    if (path == null) return null;
+    let source_path: str = path;
+    if (!has_rv_extension(source_path)) {
+        const result_builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        if (!result_builder.append(source_path)
+            || !result_builder.append(".rv")) {
+            result_builder.free();
+            c.memory_free(path as *void);
+            return null;
+        }
+        source_path = result_builder.to_string();
+        result_builder.free();
+        if (source_path == null) {
+            c.memory_free(path as *void);
+            return null;
+        }
+    }
+    const normalized_path: str = normalize_path(source_path);
+    if (source_path != path) c.memory_free(source_path as *void);
+    c.memory_free(path as *void);
+    return normalized_path;
+}

@@ -1,0 +1,117 @@
+import "./error.rv" as error;
+import "./source_file.rv" as source_file;
+import "core:c" as c;
+
+fn is_digit(value: char): bool {
+    return value >= '0' && value <= '9';
+}
+
+fn find_substring(value: str, needle: str, start: usize): usize {
+    const value_length: usize = c.string_length(value);
+    const needle_length: usize = c.string_length(needle);
+    let index: usize = start;
+    while (index + needle_length <= value_length) {
+        let offset: usize = 0;
+        while (offset < needle_length
+            && value[index + offset] == needle[offset]) offset++;
+        if (offset == needle_length) return index;
+        index++;
+    }
+    return value_length;
+}
+
+fn parse_decimal(value: str, start: usize, end: usize): i32 {
+    if (start >= end) return -1;
+    let parsed: i32 = 0;
+    let index: usize = start;
+    while (index < end) {
+        if (!is_digit(value[index])) return -1;
+        const digit: i32 = value[index] as i32 - '0' as i32;
+        if (parsed > (2147483647 - digit) / 10) return -1;
+        parsed = parsed * 10 + digit;
+        index++;
+    }
+    return parsed;
+}
+
+fn copy_range(value: str, start: usize, end: usize): str {
+    if (end < start) return null;
+    const size: usize = end - start;
+    let result: *char = c.memory_alloc(size + 1);
+    if (result == null) return null;
+    let index: usize = 0;
+    while (index < size) {
+        result[index] = value[start + index];
+        index++;
+    }
+    result[size] = '\0';
+    return result;
+}
+
+pub fn remap_source_error(
+    message: str,
+    file: *source_file.SourceFile
+): str {
+    if (message == null || file == null || file.file_path == null) return message;
+    const length: usize = c.string_length(message);
+    let severity_start: usize = find_substring(message, "error:", 0);
+    let severity: str = "error";
+    let marker_length: usize = 6;
+    if (severity_start == length) {
+        severity_start = find_substring(message, "warning:", 0);
+        severity = "warning";
+        marker_length = 8;
+    }
+    if (severity_start == length) return message;
+
+    let header_end: usize = severity_start;
+    while (header_end > 0
+        && (message[header_end - 1] == ' ' || message[header_end - 1] == ':')) {
+        header_end--;
+    }
+    let detail_start: usize = severity_start + marker_length;
+    while (detail_start < length && message[detail_start] == ' ') detail_start++;
+
+    let last_colon: i64 = header_end as i64 - 1;
+    while (last_colon >= 0 && message[last_colon as usize] != ':') last_colon--;
+    if (last_colon < 0) return message;
+    const final_number: i32 = parse_decimal(
+        message, last_colon as usize + 1, header_end
+    );
+    if (final_number <= 0) return message;
+
+    let line: i32 = final_number;
+    let column: i32 = 1;
+    let path_end: usize = last_colon as usize;
+    let line_colon: i64 = last_colon - 1;
+    while (line_colon >= 0 && message[line_colon as usize] != ':') line_colon--;
+    if (line_colon >= 0) {
+        const possible_line: i32 = parse_decimal(
+            message, line_colon as usize + 1, last_colon as usize
+        );
+        if (possible_line > 0) {
+            line = possible_line;
+            column = final_number;
+            path_end = line_colon as usize;
+        }
+    }
+    if (path_end == 0) return message;
+
+    const path: str = copy_range(message, 0, path_end);
+    if (path == null) return message;
+    if (c.string_compare(path, "<string>") != 0
+        && c.string_compare(path, file.file_path) != 0) {
+        c.memory_free(path);
+        return message;
+    }
+    c.memory_free(path);
+    if (file.file_data == null) return message;
+
+    const detail: str = copy_range(message, detail_start, length);
+    if (detail == null) return message;
+    const formatted: str = error.format_diagnostic(
+        file, detail, line - 1, column - 1, severity
+    );
+    c.memory_free(detail);
+    return formatted;
+}

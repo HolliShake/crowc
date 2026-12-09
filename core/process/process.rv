@@ -1,0 +1,7 @@
+include "./core/process/process.h" {
+    fn crowc_process_run(path: str): i32;
+}
+
+pub fn run(path: str): i32 {
+    return crowc_process_run(path);
+}

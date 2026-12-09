@@ -1,0 +1,26 @@
+struct Pair {
+    pub value: i32;
+}
+
+fn main(): i32 {
+    let number: i32 = 4;
+    let pointer: *i32 = &number;
+    *pointer = *pointer + 2;
+
+    let pair: Pair = Pair { value = 5 };
+    let field_pointer: *i32 = &pair.value;
+    *field_pointer += *pointer;
+
+    let values: [2]i32 = [0, 1];
+    let item_pointer: *i32 = &values[0];
+    *item_pointer += 1;
+
+    let pointer_pointer: **i32 = &pointer;
+    if (**pointer_pointer != 6) return 1;
+    if (pair.value != 11 || values[0] != 1) return 2;
+
+    let text: str = "ok";
+    if (*text != 'o') return 3;
+    if ((6 & 3) != 2 || (2 * 3) != 6) return 4;
+    return 0;
+}

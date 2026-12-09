@@ -1,0 +1,33 @@
+
+
+// core:gpa/gpa
+//
+// General-purpose allocator with leak reporting on destroy.
+
+include "gpa.h" {
+    fn crow_gpa_create(): *void;
+    fn crow_gpa_destroy(gpa: *void): usize;
+    fn crow_gpa_alloc(gpa: *void, size: usize): *void;
+    fn crow_gpa_free(gpa: *void, ptr: *void): void;
+    fn crow_gpa_realloc(gpa: *void, ptr: *void, new_size: usize): *void;
+}
+
+pub fn create(): *void {
+    return crow_gpa_create();
+}
+
+pub fn destroy(gpa: *void): usize {
+    return crow_gpa_destroy(gpa);
+}
+
+pub fn allocate(gpa: *void, size: usize): *void {
+    return crow_gpa_alloc(gpa, size);
+}
+
+pub fn release(gpa: *void, ptr: *void): void {
+    crow_gpa_free(gpa, ptr);
+}
+
+pub fn resize(gpa: *void, ptr: *void, new_size: usize): *void {
+    return crow_gpa_realloc(gpa, ptr, new_size);
+}

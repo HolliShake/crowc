@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from pathlib import PurePosixPath
 from typing import NoReturn
 
@@ -53,7 +54,13 @@ from compiler.keyword import (
     KEY_TRUE,
     is_keyword,
 )
-from compiler.module import Module, ModuleGraph, decode_string, resolve_module_path
+from compiler.module import (
+    Module,
+    ModuleGraph,
+    decode_string,
+    executable_directory,
+    resolve_module_path,
+)
 from compiler.position import Position
 from compiler.parser import Parser, parse
 from compiler.scope import Allocation, Scope, ScopeType, Variable
@@ -88,6 +95,8 @@ from compiler.typetag import (
     Void,
     can_cast,
     can_store,
+    dereference_type,
+    pointer_type,
     same_type,
 )
 
@@ -294,6 +303,9 @@ class Transformer:
         self.include_headers: list[str] = []
         self.include_libraries: list[str] = []
         self.registered_module_includes: set[str] = set()
+        self.gpa_runtime_required = False
+        self.gpa_runtime_header: str | None = None
+        self.gpa_runtime_source: str | None = None
         self.active_generic_module: Module | None = None
         self.global_scope: Scope | None = None
 
@@ -398,6 +410,30 @@ def _strip_parentheses(node: Ast) -> Ast:
 
 def _type_error(p: Parser, ast: Ast, message: str) -> NoReturn:
     raise_compile_error(p.source_file, message, ast.position)
+
+
+def _load_gpa_runtime(p: Parser, t: Transformer, ast: Ast) -> None:
+    """Load the allocator runtime that generated heap helpers depend on."""
+    if t.gpa_runtime_required:
+        return
+
+    runtime_directory = Path(executable_directory()) / "core" / "gpa"
+    runtime_files: dict[str, Path] = {
+        "header": runtime_directory / "gpa.h",
+        "source": runtime_directory / "gpa.c",
+    }
+    contents: dict[str, str] = {}
+    for kind, path in runtime_files.items():
+        try:
+            contents[kind] = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            _type_error(p, ast, f"required GPA runtime file not found: {path}")
+        except OSError as error:
+            _type_error(p, ast, f"could not read GPA runtime file {path}: {error}")
+
+    t.gpa_runtime_header = contents["header"]
+    t.gpa_runtime_source = contents["source"].replace('#include "gpa.h"', "", 1)
+    t.gpa_runtime_required = True
 
 
 def _require(p: Parser, ast: Ast, condition: bool) -> None:
@@ -612,9 +648,21 @@ def _get_module_type(
     declaration.b = _link_nodes(_unwrap_public(declaration.b))
     temporary_scope = Scope(ScopeType.GLOBAL, s)
     if declaration.ast_type == AstType.STRUCT_DECLARATION:
-        _forward_struct_declaration(module.parser, t, temporary_scope, declaration)
+        _forward_struct_declaration(
+            module.parser,
+            t,
+            temporary_scope,
+            declaration,
+            module_context=module,
+        )
     else:
-        _forward_union_declaration(module.parser, t, temporary_scope, declaration)
+        _forward_union_declaration(
+            module.parser,
+            t,
+            temporary_scope,
+            declaration,
+            module_context=module,
+        )
 
     variable = temporary_scope.retrieve(export_name)
     if variable is None or type(variable.type_tag) is not TypeDef:
@@ -1253,6 +1301,21 @@ def _integer_range(data_type: TypeTag) -> tuple[int, int]:
 def _unary_type(p: Parser, ast: Ast) -> TypeTag:
     operand = ast.a.data_type
 
+    if ast.ast_type == AstType.UNARYADDRESS:
+        if not is_assignable(ast.a):
+            _type_error(p, ast.a, "cannot take the address of this expression")
+        return pointer_type(operand)
+
+    if ast.ast_type == AstType.UNARYDEREFERENCE:
+        if isinstance(operand, Str):
+            ast.is_const = True
+            return Char()
+        if not isinstance(operand, PointerType) or isinstance(
+            operand.element_type, Void
+        ):
+            _type_error(p, ast, "dereference requires a pointer to an object")
+        return dereference_type(operand)
+
     if ast.ast_type == AstType.UNARYNOT:
         _require(p, ast, _is_scalar(operand))
         return Bool()
@@ -1818,7 +1881,7 @@ def _lower_array_set(
     )
     method_type.method_name = "set"
     _check_arguments(p, method_type, call)
-    if not _is_assignable(receiver):
+    if not is_assignable(receiver):
         _type_error(p, member, "cannot call 'set': the array is not assignable")
 
     t.array_set_types[array_type.C()] = array_type
@@ -2201,7 +2264,7 @@ def _visit_method_call(
 
     if not is_pointer:
         # The method gets `self` by address, so it needs changeable storage.
-        if not _is_assignable(receiver):
+        if not is_assignable(receiver):
             _type_error(
                 p,
                 receiver,
@@ -2360,32 +2423,40 @@ def _visit_expression_list(
     )
 
 
-def _is_assignable(node: Ast) -> bool:
+def is_assignable(node: Ast) -> bool:
     """Return True if `node` names storage that may be changed."""
+    if node is None:
+        return False
+
     if node.ast_type == AstType.PARENTHESIZED:
-        return _is_assignable(node.a)
+        return is_assignable(node.a)
 
     if node.ast_type == AstType.IDN:
-        return not node.is_const  # functions are registered as constants
+        return not node.is_const and not isinstance(node.data_type, FunctionType)
 
     if node.ast_type == AstType.MEMBER:
         if isinstance(node.data_type, FunctionType):
             return False
         # Through a pointer, a constant pointer does not make the field constant.
-        return isinstance(node.a.data_type, PointerType) or _is_assignable(node.a)
+        return isinstance(node.a.data_type, PointerType) or is_assignable(node.a)
 
     if node.ast_type == AstType.INDEX:
         container = node.a.data_type
         if isinstance(container, ArrayType):
-            return _is_assignable(node.a)  # items are part of the array
+            return is_assignable(node.a)  # items are part of the array
         # Text is read-only; a pointer's target may be changed.
         return isinstance(container, PointerType)
+
+    if node.ast_type == AstType.UNARYDEREFERENCE:
+        return isinstance(node.a.data_type, PointerType) and not isinstance(
+            node.a.data_type.element_type, Void
+        )
 
     return False
 
 
 def _require_assignable(p: Parser, node: Ast) -> None:
-    if not _is_assignable(node):
+    if not is_assignable(node):
         _type_error(p, node, "cannot assign to this expression")
 
 
@@ -3222,8 +3293,16 @@ def _forward_struct_declaration(
             )
 
 
-def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> None:
+def _forward_union_declaration(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    ast: Ast,
+    module_context: Module | None = None,
+) -> None:
     """Register a union type in scope before the transform pass."""
+    _register_module_include_prototypes(p, t, s, module_context)
+
     _check_type_name(p, ast.a)
     union_name = ast.a.value
     if s.exists(union_name, recurse=False):
@@ -3238,7 +3317,9 @@ def _forward_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) ->
 
     for member in _iter_nodes(ast.b):
         _check_member_name(p, member.a)
-        field_type = _get_datatype(p, t, union_scope, member.b)
+        field_type = _get_datatype(
+            p, t, union_scope, member.b, module_context
+        )
         fields.append(
             UnionType.UnionField(member.a.value, field_type, member.is_public)
         )
@@ -3296,6 +3377,7 @@ def _transform_method(
 
 
 def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    _load_gpa_runtime(p, t, ast)
     struct_name = ast.a.value
     struct_type = s.retrieve(struct_name).type_tag.type_tag
     instance = t.generated_structs_by_name.get(struct_name)
@@ -3365,6 +3447,7 @@ def _transform_struct_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast)
 
 
 def _transform_union_declaration(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast:
+    _load_gpa_runtime(p, t, ast)
     union_name = ast.a.value
     union_type = s.retrieve(union_name).type_tag.type_tag
 
@@ -3641,7 +3724,7 @@ def _check_reserved_global_names(p: Parser, declarations: list[Ast]) -> None:
 def _check_main_function(
     p: Parser, s: Scope, program: Ast, declarations: list[Ast]
 ) -> None:
-    """Require `fn main()` with no parameters, returning `i32` or `void`."""
+    """Require a supported C entry point returning `i32` or `void`."""
     node = next(
         (
             item
@@ -3656,7 +3739,23 @@ def _check_main_function(
     main_type = s.retrieve("main").type_tag
 
     if main_type.param_types:
-        _type_error(p, node.a, "'main' cannot have parameters")
+        valid_arguments = (
+            len(main_type.param_types) == 2
+            and isinstance(main_type.param_types[0].type_tag, I32)
+            and isinstance(main_type.param_types[1].type_tag, PointerType)
+            and isinstance(
+                main_type.param_types[1].type_tag.element_type, PointerType
+            )
+            and isinstance(
+                main_type.param_types[1].type_tag.element_type.element_type, Char
+            )
+        )
+        if not valid_arguments:
+            _type_error(
+                p,
+                node.a,
+                "'main' parameters must be either absent or (i32, **char)",
+            )
     if not isinstance(main_type.return_type, (I32, Void)):
         _type_error(p, node.a, "'main' must return 'i32' or 'void'")
 
@@ -3701,6 +3800,68 @@ def _prototype_type(
     return function_type
 
 
+def _register_c_include_declaration(
+    p: Parser,
+    t: Transformer,
+    s: Scope,
+    declaration: Ast,
+    module: Module | None = None,
+    allow_existing: bool = False,
+) -> None:
+    if declaration.ast_type == AstType.C_FUNCTION_PROTOTYPE:
+        name_node = declaration.a
+        name = name_node.value
+        _check_user_name(p, name, name_node.position)
+        _check_snake_case(p, name, name_node, "C function")
+        symbol_type = _prototype_type(p, t, s, declaration, module)
+        existing = s.variables.get(name)
+        if existing is not None:
+            if (
+                allow_existing
+                and isinstance(existing.type_tag, FunctionType)
+                and existing.type_tag.variadic == symbol_type.variadic
+                and same_type(existing.type_tag, symbol_type)
+            ):
+                return
+            _type_error(p, name_node, f"'{name}' already exists in scope")
+
+        _declare_constant(s, name, symbol_type, declaration.position)
+        return
+
+    if declaration.ast_type not in (
+        AstType.VAR_DECLARATION,
+        AstType.CONST_DECLARATION,
+    ):
+        _type_error(p, declaration, "include expects a C function or variable")
+
+    is_const = declaration.ast_type == AstType.CONST_DECLARATION
+    for variable in _iter_nodes(declaration.a):
+        name_node = variable.a
+        name = name_node.value
+        _check_user_name(p, name, name_node.position)
+        _check_snake_case(p, name, name_node, "C variable")
+        symbol_type = _get_datatype(p, t, s, variable.b, module)
+        existing = s.variables.get(name)
+        if existing is not None:
+            if (
+                allow_existing
+                and existing.is_const == is_const
+                and same_type(existing.type_tag, symbol_type)
+            ):
+                continue
+            _type_error(p, name_node, f"'{name}' already exists in scope")
+
+        s.add_variable(
+            Variable(
+                file_name="",
+                name=name,
+                type_tag=symbol_type,
+                is_const=is_const,
+                position=variable.position,
+            )
+        )
+
+
 def _register_module_include_prototypes(
     p: Parser, t: Transformer, s: Scope, module: Module | None
 ) -> None:
@@ -3709,24 +3870,10 @@ def _register_module_include_prototypes(
         return
 
     for include in module.include_declarations:
-        for prototype in _iter_nodes(include.b):
-            name = prototype.a.value
-            _check_user_name(p, name, prototype.a.position)
-            _check_snake_case(p, name, prototype.a, "C function")
-            function_type = _prototype_type(p, t, s, prototype, module)
-
-            existing = s.variables.get(name)
-            if existing is not None:
-                # Two modules may declare the same C function, if they agree.
-                if (
-                    not isinstance(existing.type_tag, FunctionType)
-                    or existing.type_tag.variadic != function_type.variadic
-                    or not same_type(existing.type_tag, function_type)
-                ):
-                    _type_error(p, prototype.a, f"'{name}' already exists in scope")
-                continue
-
-            _declare_constant(s, name, function_type, prototype.position)
+        for declaration in _iter_nodes(include.b):
+            _register_c_include_declaration(
+                p, t, s, declaration, module, allow_existing=True
+            )
 
     t.registered_module_includes.add(module.path)
 
@@ -3747,7 +3894,16 @@ def _process_includes(
 
         header = _decode_string(node.a.value)
         header = _resolve_include_header(p.source_file.path, header)
-        if header not in t.include_headers:
+        header_path = Path(header[1:-1]) if header.startswith('"') else None
+        if header_path is not None and not header_path.is_absolute():
+            header_path = Path(p.source_file.path).resolve().parent / header_path
+        gpa_header_path = Path(executable_directory()) / "core" / "gpa" / "gpa.h"
+        if (
+            header_path is not None
+            and os.path.realpath(header_path) == os.path.realpath(gpa_header_path)
+        ):
+            _load_gpa_runtime(p, t, node)
+        elif header not in t.include_headers:
             t.include_headers.append(header)
 
         if node.c is not None:
@@ -3757,16 +3913,8 @@ def _process_includes(
             if library not in t.include_libraries:
                 t.include_libraries.append(library)
 
-        for prototype in _iter_nodes(node.b):
-            name = prototype.a.value
-            _check_user_name(p, name, prototype.a.position)
-            _check_snake_case(p, name, prototype.a, "C function")
-            if scope.exists(name, recurse=False):
-                _type_error(p, prototype.a, f"'{name}' already exists in scope")
-
-            _declare_constant(
-                scope, name, _prototype_type(p, t, scope, prototype), prototype.position
-            )
+        for declaration in _iter_nodes(node.b):
+            _register_c_include_declaration(p, t, scope, declaration)
 
     return remaining
 
@@ -3906,6 +4054,7 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     transformed = _transform_declarations(p, t, scope, declarations)
     transformed.extend(_transform_generated_structs(t, scope))
     if t.error_type_used:
+        _load_gpa_runtime(p, t, ast)
         transformed.extend(_generated_value_types(t, ast.position))
     transformed.extend(t.generated_method_functions)
 
@@ -3914,6 +4063,9 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     ast.array_get_types = list(t.array_get_types.values())
     ast.array_set_types = list(t.array_set_types.values())
     ast.panic_used = t.panic_used
+    ast.gpa_runtime_required = t.gpa_runtime_required
+    ast.gpa_runtime_header = t.gpa_runtime_header
+    ast.gpa_runtime_source = t.gpa_runtime_source
 
     _report_unreferenced_allocations(t)
     _flush_warnings(p, t)

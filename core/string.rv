@@ -10,6 +10,11 @@ include "<stdlib.h>" {
     fn free(p: *void): void;
 }
 
+pub fn string_equal(left: str, right: str): bool {
+    if (left == null || right == null) return left == right;
+    return strcmp(left, right) == 0;
+}
+
 /**
  * @struct String
  * @brief A heap-allocated, growable, null-terminated string.

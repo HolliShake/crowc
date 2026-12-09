@@ -360,6 +360,16 @@ class PointerType(TypeTag):
         self.element_type: TypeTag = element_type
 
 
+def pointer_type(element_type: TypeTag) -> PointerType:
+    return PointerType(element_type)
+
+
+def dereference_type(pointer: TypeTag) -> TypeTag:
+    if not isinstance(pointer, PointerType):
+        raise TypeError(f"cannot dereference non-pointer type '{pointer.name}'")
+    return pointer.element_type
+
+
 class ArrayType(TypeTag):
     """A fixed-size array with value semantics, wrapped in a struct by cgen.
 

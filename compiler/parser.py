@@ -436,6 +436,8 @@ _UNARY_AST_TYPES: dict[str, AstType] = {
     "++": AstType.UNARYPLUS2,
     "-": AstType.UNARYMINUS,
     "--": AstType.UNARYMINUS2,
+    "&": AstType.UNARYADDRESS,
+    "*": AstType.UNARYDEREFERENCE,
 }
 
 _UNARY_OPERATORS = tuple(_UNARY_AST_TYPES)
@@ -1135,7 +1137,6 @@ def _parse_include_statement(p: Parser) -> Ast:
             vname = _parse_identifier(p, optional=False)
             _expect(p, ":")
             vtype = _parse_type(p)
-            _expect(p, ";")
             return ast_variable_initializer(initializer_pos, vname, vtype, None)
 
         initializers = _parse_list(p, parse_initializer, delimiter=",", what="declaration")

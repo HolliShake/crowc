@@ -1,0 +1,360 @@
+import "core:file/fileio" as fileio;
+import "./source_file.rv" as source_file;
+import "core:path/path" as path;
+import "core:libtcc/libtcc" as libtcc;
+import "core:c" as c;
+import "core:stringbuilder" as stringbuilder;
+
+pub const output_memory: i32 = 1;
+pub const output_executable: i32 = 2;
+pub const output_shared_library: i32 = 4;
+pub const output_object: i32 = 3;
+pub const output_preprocess: i32 = 5;
+
+pub struct AddedFile {
+    pub path: str;
+    pub next: *AddedFile;
+}
+
+pub struct TinyC {
+    pub state: *void;
+    pub source_file: *source_file.SourceFile;
+    pub added_files: *AddedFile;
+    pub last_error: str;
+}
+
+fn set_failure(context: *TinyC, message: str): bool {
+    context.last_error = message;
+    return false;
+}
+
+fn copy_string(value: str): str {
+    if (value == null) return null;
+    const length: usize = c.string_length(value);
+    const copy: *char = c.memory_alloc(length + 1) as *char;
+    if (copy == null) return null;
+    let index: usize = 0;
+    while (index < length) {
+        copy[index] = value[index];
+        index++;
+    }
+    copy[length] = '\0';
+    return copy;
+}
+
+pub fn create(source_file: *source_file.SourceFile): *TinyC {
+    const state: *void = libtcc.create();
+    if (state == null) return null;
+    const context: *TinyC = new TinyC {
+        state = state,
+        source_file = source_file
+    };
+    libtcc.set_lib_path(state, "third_party/tinycc-runtime");
+    if (libtcc.add_library_path(state, "third_party/tinycc-runtime") < 0
+        || libtcc.add_include_path(
+            state, "third_party/tinycc-runtime/include"
+        ) < 0) {
+        libtcc.destroy(state);
+        context.state = null;
+        context.last_error = "failed to configure TinyCC runtime paths";
+        return context;
+    }
+    return context;
+}
+
+pub fn close(context: *TinyC): void {
+    if (context == null) return;
+    if (context.state != null) {
+        libtcc.destroy(context.state);
+        context.state = null;
+    }
+    let file: *AddedFile = context.added_files;
+    while (file != null) {
+        const next: *AddedFile = file.next;
+        c.memory_free(file.path as *void);
+        file.free();
+        file = next;
+    }
+    context.added_files = null;
+    context.free();
+}
+
+pub fn error_text(context: *TinyC): str {
+    if (context != null && context.last_error != null) {
+        return context.last_error;
+    }
+    return "TinyCC compilation failed";
+}
+
+pub fn add_include_path(context: *TinyC, path: str): bool {
+    if (context == null || context.state == null) return false;
+    if (libtcc.add_include_path(context.state, path) < 0) {
+        return set_failure(context, "failed to add TinyCC include path");
+    }
+    return true;
+}
+
+pub fn add_library_path(context: *TinyC, path: str): bool {
+    if (context == null || context.state == null) return false;
+    if (libtcc.add_library_path(context.state, path) < 0) {
+        return set_failure(context, "failed to add TinyCC library path");
+    }
+    return true;
+}
+
+pub fn add_library(context: *TinyC, name: str): bool {
+    if (context == null || context.state == null) return false;
+    if (libtcc.add_library(context.state, name) < 0) {
+        return set_failure(context, "failed to add TinyCC library");
+    }
+    return true;
+}
+
+pub fn set_options(context: *TinyC, options: str): bool {
+    if (context == null || context.state == null) return false;
+    if (libtcc.set_options(context.state, options) < 0) {
+        return set_failure(context, "failed to set TinyCC options");
+    }
+    return true;
+}
+
+fn file_was_added(context: *TinyC, path: str): bool {
+    let item: *AddedFile = context.added_files;
+    while (item != null) {
+        if (c.string_compare(item.path, path) == 0) return true;
+        item = item.next;
+    }
+    return false;
+}
+
+pub fn add_file(context: *TinyC, path: str): bool {
+    if (context == null || context.state == null || path == null) return false;
+    if (file_was_added(context, path)) return true;
+    if (libtcc.add_file(context.state, path) < 0) {
+        return set_failure(context, "TinyCC failed to add a file");
+    }
+    const path_copy: str = copy_string(path);
+    if (path_copy == null) {
+        return set_failure(context, "unable to copy C source path");
+    }
+    const item: *AddedFile = new AddedFile { path = path_copy };
+    item.next = context.added_files;
+    context.added_files = item;
+    return true;
+}
+
+fn has_h_extension(path: str): bool {
+    const length: usize = c.string_length(path);
+    if (length < 2) return false;
+    return path[length - 2] == '.' && (path[length - 1] == 'h'
+        || path[length - 1] == 'H');
+}
+
+fn source_directory(source_path: str): str {
+    if (source_path == null) return ".";
+    let end: usize = 0;
+    let index: usize = 0;
+    while (source_path[index] != '\0') {
+        if (source_path[index] == '/' || source_path[index] == '\\') {
+            end = index + 1;
+        }
+        index++;
+    }
+    if (end == 0) return ".";
+    let result: *char = c.memory_alloc(end + 1);
+    if (result == null) return null;
+    index = 0;
+    while (index < end) {
+        result[index] = source_path[index];
+        index++;
+    }
+    result[end] = '\0';
+    return result;
+}
+
+fn append_matching_source(
+    context: *TinyC,
+    header: str,
+    directory: str
+): bool {
+    if (!has_h_extension(header)) return true;
+    const length: usize = c.string_length(header);
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!builder.append(directory) || !builder.append_char('/')) {
+        builder.free();
+        return set_failure(context, "unable to build C source path");
+    }
+    let index: usize = 0;
+    while (index < length - 1) {
+        if (!builder.append_char(header[index])) {
+            builder.free();
+            return set_failure(context, "unable to build C source path");
+        }
+        index++;
+    }
+    if (!builder.append_char('c')) {
+        builder.free();
+        return set_failure(context, "unable to build C source path");
+    }
+    const source_path: str = builder.to_string();
+    builder.free();
+    if (source_path == null) {
+        return set_failure(context, "unable to build C source path");
+    }
+    let source: fileio.File = fileio.file(source_path);
+    source.read();
+    if (source.file_data == null) {
+        c.memory_free(source_path as *void);
+        const cwd_builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        let copied: usize = 0;
+        let header_start: usize = 0;
+        if (header[0] == '.' && header[1] == '/') header_start = 2;
+        const header_base_length: usize = length - header_start - 1;
+        while (copied < header_base_length) {
+            if (!cwd_builder.append_char(header[header_start + copied])) {
+                cwd_builder.free();
+                return set_failure(context, "unable to build C source path");
+            }
+            copied++;
+        }
+        if (!cwd_builder.append_char('c')) {
+            cwd_builder.free();
+            return set_failure(context, "unable to build C source path");
+        }
+        const cwd_source_path: str = cwd_builder.to_string();
+        cwd_builder.free();
+        if (cwd_source_path == null) {
+            return set_failure(context, "unable to build C source path");
+        }
+        source = fileio.file(cwd_source_path);
+        source.read();
+        if (source.file_data == null) {
+            c.memory_free(cwd_source_path as *void);
+            return true;
+        }
+        c.memory_free(source.file_data);
+        source.file_data = null;
+        const added: bool = add_file(context, cwd_source_path);
+        c.memory_free(cwd_source_path as *void);
+        return added;
+    }
+    c.memory_free(source.file_data);
+    source.file_data = null;
+    const added: bool = add_file(context, source_path);
+    c.memory_free(source_path as *void);
+    return added;
+}
+
+fn add_matching_c_sources(context: *TinyC, source: str): bool {
+    if (context.source_file == null) return true;
+    const directory: str = source_directory(context.source_file.file_path);
+    if (directory == null) {
+        return set_failure(context, "unable to resolve C source directory");
+    }
+    const length: usize = c.string_length(source);
+    let index: usize = 0;
+    while (index + 8 < length) {
+        if (source[index] == '#' && source[index + 1] == 'i'
+            && source[index + 2] == 'n' && source[index + 3] == 'c'
+            && source[index + 4] == 'l' && source[index + 5] == 'u'
+            && source[index + 6] == 'd' && source[index + 7] == 'e') {
+            index = index + 8;
+            while (index < length
+                && (source[index] == ' ' || source[index] == '\t')) index++;
+            if (index < length && source[index] == '"') {
+                const start: usize = index + 1;
+                index = start;
+                while (index < length && source[index] != '"'
+                    && source[index] != '\n') index++;
+                if (index < length && source[index] == '"') {
+                    let header: *char = c.memory_alloc(index - start + 1);
+                    if (header == null) {
+                        c.memory_free(directory);
+                        return set_failure(context, "unable to inspect C header");
+                    }
+                    let copied: usize = 0;
+                    while (copied < index - start) {
+                        header[copied] = source[start + copied];
+                        copied++;
+                    }
+                    header[copied] = '\0';
+                    const added: bool = append_matching_source(
+                        context, header, directory
+                    );
+                    c.memory_free(header);
+                    if (!added) {
+                        c.memory_free(directory);
+                        return false;
+                    }
+                }
+            }
+        }
+        index++;
+    }
+    c.memory_free(directory);
+    return true;
+}
+
+pub fn compile_string(
+    context: *TinyC,
+    source: str,
+    output_type: i32
+): bool {
+    if (context == null || context.state == null || source == null) return false;
+    context.last_error = null;
+    if (output_type == output_executable) {
+        const rpath_option: str = path.runtime_rpath_option();
+        if (rpath_option != null && rpath_option[0] != '\0'
+            && libtcc.set_options(context.state, rpath_option) < 0) {
+            return set_failure(context, "TinyCC rejected the runtime search path");
+        }
+    }
+    if (libtcc.set_output_type(context.state, output_type) < 0) {
+        return set_failure(context, "TinyCC rejected the output type");
+    }
+    if (libtcc.compile_string(context.state, source) < 0) {
+        return set_failure(context, "TinyCC compilation failed");
+    }
+    return add_matching_c_sources(context, source);
+}
+
+pub fn add_file_to_output(context: *TinyC, path: str): bool {
+    return add_file(context, path);
+}
+
+pub fn output_file(context: *TinyC, path: str): bool {
+    if (context == null || context.state == null || path == null) return false;
+    if (libtcc.output_file(context.state, path) < 0) {
+        return set_failure(context, "TinyCC failed to write output");
+    }
+    return true;
+}
+
+pub fn compile_executable(
+    context: *TinyC,
+    source: str,
+    output_path: str
+): bool {
+    return compile_string(context, source, output_executable)
+        && output_file(context, output_path);
+}
+
+pub fn run(context: *TinyC, argc: i32, argv: **char): i32 {
+    if (context == null || context.state == null) return -1;
+    return libtcc.run(context.state, argc, argv);
+}
+
+pub fn relocate(context: *TinyC): bool {
+    if (context == null || context.state == null) return false;
+    if (libtcc.relocate(context.state) < 0) {
+        return set_failure(context, "TinyCC relocation failed");
+    }
+    return true;
+}
+
+pub fn get_symbol(context: *TinyC, name: str): *void {
+    if (context == null || context.state == null || name == null) return null;
+    return libtcc.get_symbol(context.state, name);
+}

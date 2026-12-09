@@ -1,0 +1,311 @@
+// core:path/path
+//
+// String-based path helpers for CROWC.
+//
+// Usage:
+//     import "core:path/path" as path;
+//
+// Ownership: every function that returns a `str` returns a NEW heap
+// allocation (or null if allocation fails). Release it with
+// `io.free_string(...)` or `c.memory_free(...)` when you are finished.
+//
+// Both '/' and '\\' are accepted as separators on input. Output produced by
+// `join` and `normalize` uses '/'. Drive prefixes such as "C:" are not
+// treated specially.
+
+import "core:c" as c;
+
+include "./core/path/path.h" {
+    fn crowc_absolute_path(path: str): str;
+    fn crowc_create_parent_directories(path: str): i32;
+    fn crowc_runtime_rpath_option(): str;
+}
+
+pub fn absolute(path: str): str {
+    return crowc_absolute_path(path);
+}
+
+pub fn create_parent_directories(path: str): bool {
+    return crowc_create_parent_directories(path) != 0;
+}
+
+pub fn runtime_rpath_option(): str {
+    return crowc_runtime_rpath_option();
+}
+
+pub const separator: char = '/';
+
+// ---------------------------------------------------------------------------
+// Private helpers
+// ---------------------------------------------------------------------------
+
+fn length_of(value: str): i32 {
+    return c.string_length(value) as i32;
+}
+
+fn is_sep(ch: char): bool {
+    return ch == '/' || ch == '\\';
+}
+
+// Copies bytes [start, end) of `value` into a new null-terminated string.
+fn slice(value: str, start: i32, end: i32): str {
+    let count: i32 = end > start ? end - start : 0;
+    let out: *char = c.memory_alloc((count + 1) as usize);
+    if (out == null) {
+        return null;
+    }
+    for (let index: i32 = 0; index < count; index++) {
+        out[index] = value[start + index];
+    }
+    out[count] = '\0';
+    return out as str;
+}
+
+fn duplicate(value: str): str {
+    return slice(value, 0, length_of(value));
+}
+
+// Index just past the last non-separator byte (trailing separators ignored).
+fn trimmed_end(value: str): i32 {
+    let end: i32 = length_of(value);
+    while (end > 0 && is_sep(value[end - 1])) {
+        end--;
+    }
+    return end;
+}
+
+// Index of the first byte of the final path component, given its end.
+fn component_start(value: str, end: i32): i32 {
+    let start: i32 = end;
+    while (start > 0 && !is_sep(value[start - 1])) {
+        start--;
+    }
+    return start;
+}
+
+// Index of the last '.' in `name` that starts an extension, or -1.
+// A leading dot (".bashrc") and the names "." and ".." have no extension.
+fn dot_index(name: str): i32 {
+    let size: i32 = length_of(name);
+    if (c.string_compare(name, "..") == 0) {
+        return -1;
+    }
+    let index: i32 = size - 1;
+    while (index > 0) {
+        if (name[index] == '.') {
+            return index;
+        }
+        index--;
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+// True if the path begins with a separator.
+pub fn is_absolute(value: str): bool {
+    return value != null && length_of(value) > 0 && is_sep(value[0]);
+}
+
+pub fn is_relative(value: str): bool {
+    return !is_absolute(value);
+}
+
+// Final component: "a/b/c.txt" -> "c.txt", "a/b/" -> "b", "/" -> "/", "" -> "".
+pub fn basename(value: str): str {
+    let size: i32 = length_of(value);
+    let end: i32 = trimmed_end(value);
+    if (end == 0) {
+        return slice(value, 0, size > 0 ? 1 : 0);
+    }
+    return slice(value, component_start(value, end), end);
+}
+
+// Everything before the final component:
+// "a/b/c.txt" -> "a/b", "c.txt" -> ".", "/c" -> "/", "" -> ".".
+pub fn dirname(value: str): str {
+    let size: i32 = length_of(value);
+    let end: i32 = trimmed_end(value);
+    if (end == 0) {
+        return size > 0 ? slice(value, 0, 1) : duplicate(".");
+    }
+
+    let start: i32 = component_start(value, end);
+    if (start == 0) {
+        return duplicate(".");
+    }
+
+    let cut: i32 = start;
+    while (cut > 0 && is_sep(value[cut - 1])) {
+        cut--;
+    }
+    if (cut == 0) {
+        return slice(value, 0, 1);
+    }
+    return slice(value, 0, cut);
+}
+
+// Extension including the dot: "a/b.tar.gz" -> ".gz". Empty string if none.
+pub fn extension(value: str): str {
+    let name: str = basename(value);
+    if (name == null) {
+        return null;
+    }
+    let dot: i32 = dot_index(name);
+    let result: str = dot < 0 ? duplicate("") : slice(name, dot, length_of(name));
+    c.memory_free(name);
+    return result;
+}
+
+// Final component without its extension: "a/b.tar.gz" -> "b.tar".
+pub fn stem(value: str): str {
+    let name: str = basename(value);
+    if (name == null) {
+        return null;
+    }
+    let dot: i32 = dot_index(name);
+    if (dot < 0) {
+        return name;
+    }
+    let result: str = slice(name, 0, dot);
+    c.memory_free(name);
+    return result;
+}
+
+// True if the final component has an extension.
+pub fn has_extension(value: str): bool {
+    let name: str = basename(value);
+    if (name == null) {
+        return false;
+    }
+    let found: bool = dot_index(name) >= 0;
+    c.memory_free(name);
+    return found;
+}
+
+// Joins two paths with a single separator. An absolute `right` replaces `left`.
+//   join("a", "b") -> "a/b"      join("a/", "b") -> "a/b"
+//   join("a", "/b") -> "/b"      join("", "b") -> "b"
+pub fn join(left: str, right: str): str {
+    let left_size: i32 = length_of(left);
+    let right_size: i32 = length_of(right);
+
+    if (left_size == 0 || is_absolute(right)) {
+        return duplicate(right);
+    }
+    if (right_size == 0) {
+        return duplicate(left);
+    }
+
+    let need_sep: bool = !is_sep(left[left_size - 1]);
+    let total: i32 = left_size + right_size + (need_sep ? 1 : 0);
+
+    let out: *char = c.memory_alloc((total + 1) as usize);
+    if (out == null) {
+        return null;
+    }
+
+    let cursor: i32 = 0;
+    for (let index: i32 = 0; index < left_size; index++) {
+        out[cursor] = left[index];
+        cursor++;
+    }
+    if (need_sep) {
+        out[cursor] = '/';
+        cursor++;
+    }
+    for (let index: i32 = 0; index < right_size; index++) {
+        out[cursor] = right[index];
+        cursor++;
+    }
+    out[cursor] = '\0';
+    return out as str;
+}
+
+// Lexically cleans a path: collapses repeated separators, drops ".",
+// resolves "..", and converts separators to '/'. Does not touch the filesystem.
+//   normalize("a//b/./c/..") -> "a/b"     normalize("/../a") -> "/a"
+//   normalize("../a")        -> "../a"    normalize("")      -> "."
+pub fn normalize(value: str): str {
+    let size: i32 = length_of(value);
+    let out: *char = c.memory_alloc((size + 2) as usize);
+    if (out == null) {
+        return null;
+    }
+
+    let absolute: bool = size > 0 && is_sep(value[0]);
+    let floor: i32 = 0;
+    let used: i32 = 0;
+    if (absolute) {
+        out[0] = '/';
+        used = 1;
+        floor = 1;
+    }
+
+    let index: i32 = 0;
+    while (index < size) {
+        while (index < size && is_sep(value[index])) {
+            index++;
+        }
+        if (index >= size) {
+            break;
+        }
+
+        let start: i32 = index;
+        while (index < size && !is_sep(value[index])) {
+            index++;
+        }
+        let end: i32 = index;
+        let width: i32 = end - start;
+
+        // "." -> skip
+        if (width == 1 && value[start] == '.') {
+            continue;
+        }
+
+        // ".." -> pop the previous component when there is one to pop
+        if (width == 2 && value[start] == '.' && value[start + 1] == '.') {
+            let last: i32 = used;
+            while (last > floor && out[last - 1] != '/') {
+                last--;
+            }
+            let has_component: bool = used > floor;
+            let last_is_parent: bool = has_component
+                && (used - last) == 2
+                && out[last] == '.'
+                && out[last + 1] == '.';
+
+            if (has_component && !last_is_parent) {
+                used = last > floor ? last - 1 : floor;
+            } else if (!absolute) {
+                if (used > floor) {
+                    out[used] = '/';
+                    used++;
+                }
+                out[used] = '.';
+                out[used + 1] = '.';
+                used += 2;
+            }
+            continue;
+        }
+
+        // Regular component
+        if (used > floor) {
+            out[used] = '/';
+            used++;
+        }
+        for (let k: i32 = start; k < end; k++) {
+            out[used] = value[k];
+            used++;
+        }
+    }
+
+    if (used == 0) {
+        out[0] = '.';
+        used = 1;
+    }
+    out[used] = '\0';
+    return out as str;
+}

@@ -1,4 +1,4 @@
-import "../core/list" as lists;
+import "core:list" as lists;
 
 struct Item {
     pub value: i64;

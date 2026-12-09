@@ -1,0 +1,2237 @@
+import "./ast.rv" as ast;
+import "./source_file.rv" as source_file;
+import "./transformer.rv" as transformer;
+import "./module.rv" as modules;
+import "./typetag.rv" as typetag;
+import "./error.rv" as error;
+import "core:c" as c;
+import "core:string" as core_string;
+import "core:stringbuilder" as stringbuilder;
+
+pub struct GeneratedArray {
+    pub data_type: *typetag.TypeTag;
+    pub get_result_type: *typetag.TypeTag;
+    pub has_set: bool;
+    pub next: *GeneratedArray;
+}
+
+pub struct GeneratedType {
+    pub data_type: *typetag.TypeTag;
+    pub declaration: *ast.Ast;
+    pub emitted: bool;
+    pub active: bool;
+    pub next: *GeneratedType;
+}
+
+pub struct GeneratedPath {
+    pub path: str;
+    pub next: *GeneratedPath;
+}
+
+pub struct Generator {
+    pub source_file: *source_file.SourceFile;
+    pub module_name: str;
+    pub program: *ast.Ast;
+    pub arrays: *GeneratedArray;
+    pub arrays_tail: *GeneratedArray;
+    pub types: *GeneratedType;
+    pub types_tail: *GeneratedType;
+    pub panic_used: bool;
+}
+
+fn destroy_generator(generator: *Generator): void {
+    if (generator == null) return;
+    let array: *GeneratedArray = generator.arrays;
+    while (array != null) {
+        const next: *GeneratedArray = array.next;
+        array.free();
+        array = next;
+    }
+    let data_type: *GeneratedType = generator.types;
+    while (data_type != null) {
+        const next: *GeneratedType = data_type.next;
+        data_type.free();
+        data_type = next;
+    }
+    generator.free();
+}
+
+fn append(builder: *stringbuilder.StringBuilder, text: str): void {
+    if (text != null && !builder.append(text)) {
+        c.console_write_error_string("code generation failed: out of memory\n");
+        c.process_exit(1);
+    }
+}
+
+fn append_char(builder: *stringbuilder.StringBuilder, value: char): void {
+    if (!builder.append_char(value)) {
+        c.console_write_error_string("code generation failed: out of memory\n");
+        c.process_exit(1);
+    }
+}
+
+fn append_gpa_source(
+    builder: *stringbuilder.StringBuilder,
+    source: str
+): void {
+    if (source == null) return;
+    let index: usize = 0;
+    const header_include: str = "#include \"gpa.h\"";
+    if (c.string_ncompare(source, header_include, 16) == 0) {
+        while (source[index] != '\0' && source[index] != '\n') index++;
+        if (source[index] == '\n') index++;
+    }
+    while (source[index] != '\0') {
+        append_char(builder, source[index]);
+        index++;
+    }
+}
+
+fn append_int(builder: *stringbuilder.StringBuilder, value: i32): void {
+    if (!builder.append_int(value)) {
+        c.console_write_error_string("code generation failed: out of memory\n");
+        c.process_exit(1);
+    }
+}
+
+fn line_directive(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast
+): void {
+    append(builder, "#line ");
+    append_int(builder, node.line + 1);
+    append_char(builder, ' ');
+    emit_c_string(builder, generator.source_file.file_path);
+    append_char(builder, '\n');
+}
+
+fn compile_error(generator: *Generator, node: *ast.Ast, message: str): void {
+    let line: i32 = 0;
+    let column: i32 = 0;
+    if (node != null) {
+        line = node.line;
+        column = node.column;
+    }
+    error.raise_compile_error(
+        generator.source_file,
+        message,
+        line,
+        column
+    );
+}
+
+fn is_c_keyword(name: str): bool {
+    return core_string.string_equal(name, "auto") || core_string.string_equal(name, "break")
+        || core_string.string_equal(name, "case") || core_string.string_equal(name, "char")
+        || core_string.string_equal(name, "const") || core_string.string_equal(name, "continue")
+        || core_string.string_equal(name, "default") || core_string.string_equal(name, "do")
+        || core_string.string_equal(name, "double") || core_string.string_equal(name, "else")
+        || core_string.string_equal(name, "enum") || core_string.string_equal(name, "extern")
+        || core_string.string_equal(name, "float") || core_string.string_equal(name, "for")
+        || core_string.string_equal(name, "goto") || core_string.string_equal(name, "if")
+        || core_string.string_equal(name, "inline") || core_string.string_equal(name, "int")
+        || core_string.string_equal(name, "long") || core_string.string_equal(name, "register")
+        || core_string.string_equal(name, "restrict") || core_string.string_equal(name, "return")
+        || core_string.string_equal(name, "short") || core_string.string_equal(name, "signed")
+        || core_string.string_equal(name, "sizeof") || core_string.string_equal(name, "static")
+        || core_string.string_equal(name, "struct") || core_string.string_equal(name, "switch")
+        || core_string.string_equal(name, "typedef") || core_string.string_equal(name, "union")
+        || core_string.string_equal(name, "unsigned") || core_string.string_equal(name, "void")
+        || core_string.string_equal(name, "volatile") || core_string.string_equal(name, "while")
+        || core_string.string_equal(name, "_Alignas") || core_string.string_equal(name, "_Alignof")
+        || core_string.string_equal(name, "_Atomic") || core_string.string_equal(name, "_Bool")
+        || core_string.string_equal(name, "_Complex") || core_string.string_equal(name, "_Generic")
+        || core_string.string_equal(name, "_Imaginary") || core_string.string_equal(name, "_Noreturn")
+        || core_string.string_equal(name, "_Static_assert")
+        || core_string.string_equal(name, "_Thread_local")
+        || core_string.string_equal(name, "alignas") || core_string.string_equal(name, "alignof")
+        || core_string.string_equal(name, "bool") || core_string.string_equal(name, "constexpr")
+        || core_string.string_equal(name, "false") || core_string.string_equal(name, "nullptr")
+        || core_string.string_equal(name, "static_assert")
+        || core_string.string_equal(name, "thread_local") || core_string.string_equal(name, "true")
+        || core_string.string_equal(name, "typeof") || core_string.string_equal(name, "typeof_unqual");
+}
+
+fn append_name(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    name: str,
+    node: *ast.Ast
+): void {
+    if (name == null) compile_error(generator, node, "missing C identifier");
+    if (is_c_keyword(name)) {
+        const message_builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        append(message_builder, "'");
+        append(message_builder, name);
+        append(message_builder, "' is a reserved word in C");
+        const message: str = message_builder.to_string();
+        message_builder.free();
+        compile_error(generator, node, message);
+    }
+    append(builder, name);
+}
+
+fn emit_c_string(
+    builder: *stringbuilder.StringBuilder,
+    value: str
+): void {
+    append_char(builder, '"');
+    let index: usize = 0;
+    while (value != null && value[index] != '\0') {
+        const character: char = value[index];
+        if (character == '\\') append(builder, "\\\\");
+        else if (character == '"') append(builder, "\\\"");
+        else if (character == '\n') append(builder, "\\n");
+        else if (character == '\r') append(builder, "\\r");
+        else if (character == '\t') append(builder, "\\t");
+        else if (character == '\v') append(builder, "\\v");
+        else if (character == '\f') append(builder, "\\f");
+        else if (character == '\0') append(builder, "\\000");
+        else append_char(builder, character);
+        index++;
+    }
+    append_char(builder, '"');
+}
+
+fn append_literal_character(
+    builder: *stringbuilder.StringBuilder,
+    value: char,
+    character: bool
+): void {
+    if (value == '\\') append(builder, "\\\\");
+    else if (value == '\n') append(builder, "\\n");
+    else if (value == '\r') append(builder, "\\r");
+    else if (value == '\t') append(builder, "\\t");
+    else if (value == '\v') append(builder, "\\v");
+    else if (value == '\f') append(builder, "\\f");
+    else if (character && value == '\'') append(builder, "\\'");
+    else if (!character && value == '"') append(builder, "\\\"");
+    else if ((value as i32) < 32 || (value as i32) == 127) {
+        append_char(builder, '\\');
+        const first_digit: i32 = (value as i32) / 64;
+        const second_digit: i32 = ((value as i32) / 8) % 8;
+        const third_digit: i32 = (value as i32) % 8;
+        append_char(builder, ('0' as i32 + first_digit) as char);
+        append_char(builder, ('0' as i32 + second_digit) as char);
+        append_char(builder, ('0' as i32 + third_digit) as char);
+    } else append_char(builder, value);
+}
+
+fn emit_literal_string(
+    builder: *stringbuilder.StringBuilder,
+    token: str,
+    character: bool
+): void {
+    let index: usize = 1;
+    const length: usize = c.string_length(token);
+    if (character) append_char(builder, '\'');
+    else append_char(builder, '"');
+    while (index + 1 < length) {
+        let value: char = token[index];
+        if (value == '\\' && index + 1 < length) {
+            index++;
+            value = token[index];
+            if (value == 'u' || value == 'U') {
+                let count: usize = 4;
+                if (value == 'U') count = 8;
+                let codepoint: u64 = 0;
+                let offset: usize = 1;
+                while (offset <= count) {
+                    const digit: char = token[index + offset];
+                    let digit_value: u64 = 0;
+                    if (digit >= '0' && digit <= '9') {
+                        digit_value = (digit as i32 - '0' as i32) as u64;
+                    } else if (digit >= 'a' && digit <= 'f') {
+                        digit_value = (digit as i32 - 'a' as i32 + 10) as u64;
+                    } else {
+                        digit_value = (digit as i32 - 'A' as i32 + 10) as u64;
+                    }
+                    codepoint = codepoint * 16 + digit_value;
+                    offset++;
+                }
+                if (codepoint < 128) {
+                    append_literal_character(builder, codepoint as char, character);
+                    index = index + count + 1;
+                    continue;
+                }
+                append_char(builder, '\\');
+                append_char(builder, value);
+                index++;
+                continue;
+            }
+            if (value == 'n') value = '\n';
+            else if (value == 'r') value = '\r';
+            else if (value == 't') value = '\t';
+            else if (value == 'v') value = '\v';
+            else if (value == 'f') value = '\f';
+            else if (value == '0') value = '\0';
+        }
+        append_literal_character(builder, value, character);
+        index++;
+    }
+    if (character) append_char(builder, '\'');
+    else append_char(builder, '"');
+}
+
+fn append_type(builder: *stringbuilder.StringBuilder, data_type: *typetag.TypeTag): void {
+    if (data_type == null || data_type.c_name == null) {
+        append(builder, "void");
+        return;
+    }
+    append(builder, data_type.c_name);
+}
+
+fn append_const_type(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *typetag.TypeTag
+): void {
+    if (data_type.kind == typetag.type_pointer || data_type.kind == typetag.type_str) {
+        append_type(builder, data_type);
+        append(builder, " const");
+    } else {
+        append(builder, "const ");
+        append_type(builder, data_type);
+    }
+}
+
+fn append_decimal_u64(
+    builder: *stringbuilder.StringBuilder,
+    value: u64
+): void {
+    if (value == 0) {
+        append_char(builder, '0');
+        return;
+    }
+    let magnitude: u64 = value;
+    const digits: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    while (magnitude > 0) {
+        const digit: i32 = (magnitude % 10) as i32;
+        append_char(digits, ('0' as i32 + digit) as char);
+        magnitude = magnitude / 10;
+    }
+    let index: usize = digits.length();
+    while (index > 0) {
+        index--;
+        append_char(builder, digits.char_at(index));
+    }
+    digits.free();
+}
+
+fn append_number_literal(
+    builder: *stringbuilder.StringBuilder,
+    value: str
+): void {
+    if (value == null) return;
+    if (value[0] == '0' && (value[1] == 'b' || value[1] == 'B'
+        || value[1] == 'o' || value[1] == 'O')) {
+        let base: u64 = 2;
+        if (value[1] == 'o' || value[1] == 'O') base = 8;
+        let number: u64 = 0;
+        let index: usize = 2;
+        while (value[index] != '\0') {
+            if (value[index] != '_') {
+                number = number * base + ((value[index] as i32) - ('0' as i32));
+            }
+            index++;
+        }
+        append_decimal_u64(builder, number);
+        return;
+    }
+    let index: usize = 0;
+    while (value[index] != '\0') {
+        if (value[index] != '_') append_char(builder, value[index]);
+        index++;
+    }
+}
+
+fn decode_string_literal(token: str): str {
+    if (token == null) return null;
+    const length: usize = c.string_length(token);
+    if (length < 2) return null;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    let index: usize = 1;
+    while (index + 1 < length) {
+        let value: char = token[index];
+        if (value == '\\' && index + 2 < length) {
+            index++;
+            value = token[index];
+            if (value == 'n') value = '\n';
+            else if (value == 'r') value = '\r';
+            else if (value == 't') value = '\t';
+            else if (value == 'v') value = '\v';
+            else if (value == 'f') value = '\f';
+            else if (value == '0') value = '\0';
+        }
+        if (!builder.append_char(value)) {
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    const result: str = builder.to_string();
+    builder.free();
+    return result;
+}
+
+fn collect_include_metadata(
+    state: *transformer.Transformer,
+    program: *ast.Ast
+): void {
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if (actual.kind == ast.ast_include_declaration && actual.c != null) {
+            const library: str = decode_string_literal(actual.c.value);
+            transformer.add_link_library(state, library);
+            c.memory_free(library as *void);
+        }
+        declaration = declaration.next;
+    }
+}
+
+fn add_array_type(generator: *Generator, data_type: *typetag.TypeTag): void {
+    if (data_type == null) return;
+    if (data_type.kind == typetag.type_array) {
+        add_array_type(generator, data_type.element_type);
+    } else return;
+    let item: *GeneratedArray = generator.arrays;
+    while (item != null) {
+        if (typetag.same_type(item.data_type, data_type)) return;
+        item = item.next;
+    }
+    const array: *GeneratedArray = new GeneratedArray { data_type = data_type };
+    if (generator.arrays_tail == null) generator.arrays = array;
+    else generator.arrays_tail.next = array;
+    generator.arrays_tail = array;
+}
+
+fn find_generated_array(
+    generator: *Generator,
+    data_type: *typetag.TypeTag
+): *GeneratedArray {
+    let item: *GeneratedArray = generator.arrays;
+    while (item != null) {
+        if (typetag.same_type(item.data_type, data_type)) return item;
+        item = item.next;
+    }
+    return null;
+}
+
+fn collect_expression_metadata(
+    generator: *Generator,
+    node: *ast.Ast
+): void {
+    if (node == null) return;
+    if (node.data_type != null) {
+        add_array_type(generator, node.data_type);
+        if (node.data_type.kind == typetag.type_result
+            || core_string.string_equal(node.data_type.name, "Error")) {
+            add_generated_type(generator, node.data_type, null);
+        }
+    }
+    if (node.kind == ast.ast_call) {
+        if (node.panic_call) generator.panic_used = true;
+        if (core_string.string_equal(node.array_helper, "get")
+            || core_string.string_equal(node.array_helper, "set")) {
+            const receiver: *ast.Ast = node.a.a;
+            if (receiver != null && receiver.data_type != null
+                && receiver.data_type.kind == typetag.type_array) {
+                add_array_type(generator, receiver.data_type);
+                let array: *GeneratedArray =
+                    find_generated_array(generator, receiver.data_type);
+                if (array != null && core_string.string_equal(node.array_helper, "get")) {
+                    array.get_result_type = node.data_type;
+                }
+                if (array != null && core_string.string_equal(node.array_helper, "set")) {
+                    array.has_set = true;
+                }
+            }
+        }
+    }
+    collect_expression_metadata(generator, node.a);
+    collect_expression_metadata(generator, node.b);
+    collect_expression_metadata(generator, node.c);
+    collect_expression_metadata(generator, node.d);
+    collect_expression_metadata(generator, node.next);
+}
+
+fn collect_statement_arrays(generator: *Generator, head: *ast.Ast): void {
+    let node: *ast.Ast = head;
+    while (node != null) {
+        if (node.kind == ast.ast_var_declaration
+            || node.kind == ast.ast_let_declaration
+            || node.kind == ast.ast_const_declaration) {
+            let item: *ast.Ast = node.a;
+            while (item != null) {
+                add_array_type(generator, item.b.data_type);
+                if (core_string.string_equal(item.b.data_type.name, "Error")) {
+                    add_generated_type(generator, item.b.data_type, null);
+                }
+                item = item.next;
+            }
+        } else if (node.kind == ast.ast_block_statement) {
+            collect_statement_arrays(generator, node.a);
+        } else if (node.kind == ast.ast_if_statement) {
+            collect_statement_arrays(generator, node.b);
+            collect_statement_arrays(generator, node.c);
+        } else if (node.kind == ast.ast_switch_statement) {
+            let switch_case: *ast.Ast = node.b;
+            while (switch_case != null) {
+                collect_statement_arrays(generator, switch_case.b);
+                switch_case = switch_case.next;
+            }
+            collect_statement_arrays(generator, node.c);
+        } else if (node.kind == ast.ast_for_statement) {
+            if (node.a != null && (node.a.kind == ast.ast_var_declaration
+                || node.a.kind == ast.ast_let_declaration
+                || node.a.kind == ast.ast_const_declaration)) {
+                let item: *ast.Ast = node.a.a;
+                while (item != null) {
+                    add_array_type(generator, item.b.data_type);
+                    if (core_string.string_equal(item.b.data_type.name, "Error")) {
+                        add_generated_type(generator, item.b.data_type, null);
+                    }
+                    item = item.next;
+                }
+            }
+            collect_statement_arrays(generator, node.d);
+        } else if (node.kind == ast.ast_while_statement) {
+            collect_statement_arrays(generator, node.b);
+        } else if (node.kind == ast.ast_do_while_statement) {
+            collect_statement_arrays(generator, node.a);
+        }
+        node = node.next;
+    }
+}
+
+fn collect_program_arrays(generator: *Generator, program: *ast.Ast): void {
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
+            || actual.kind == ast.ast_union_declaration) {
+            let member_node: *ast.Ast = actual.b;
+            while (member_node != null) {
+                let member: *ast.Ast = member_node;
+                if (member.kind == ast.ast_public_modifier) member = member.a;
+                if (member.kind != ast.ast_fn_declaration) {
+                    add_array_type(generator, member.b.data_type);
+                    if (core_string.string_equal(member.b.data_type.name, "Error")) {
+                        add_generated_type(generator, member.b.data_type, null);
+                    }
+                }
+                member_node = member_node.next;
+            }
+        } else if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null) {
+            add_array_type(generator, actual.c.data_type);
+            if (core_string.string_equal(actual.c.data_type.name, "Error")) {
+                add_generated_type(generator, actual.c.data_type, null);
+            }
+            let parameter: *ast.Ast = actual.b;
+            while (parameter != null) {
+                add_array_type(generator, parameter.b.data_type);
+                if (core_string.string_equal(parameter.b.data_type.name, "Error")) {
+                    add_generated_type(generator, parameter.b.data_type, null);
+                }
+                parameter = parameter.next;
+            }
+            collect_statement_arrays(generator, actual.d);
+        } else if (actual.kind == ast.ast_var_declaration
+            || actual.kind == ast.ast_let_declaration
+            || actual.kind == ast.ast_const_declaration) {
+            let item: *ast.Ast = actual.a;
+            while (item != null) {
+                add_array_type(generator, item.b.data_type);
+                if (core_string.string_equal(item.b.data_type.name, "Error")) {
+                    add_generated_type(generator, item.b.data_type, null);
+                }
+                item = item.next;
+            }
+        }
+        declaration = declaration.next;
+    }
+}
+
+fn add_generated_type(
+    generator: *Generator,
+    data_type: *typetag.TypeTag,
+    declaration: *ast.Ast
+): void {
+    if (data_type == null) return;
+    if ((data_type.kind == typetag.type_struct
+            || data_type.kind == typetag.type_union)
+        && data_type.generated_declaration != null
+        && data_type.generated_program != generator.program) return;
+    let item: *GeneratedType = generator.types;
+    while (item != null) {
+        if (typetag.same_type(item.data_type, data_type)) {
+            if (item.declaration == null) item.declaration = declaration;
+            return;
+        }
+        item = item.next;
+    }
+    const generated: *GeneratedType = new GeneratedType {
+        data_type = data_type,
+        declaration = declaration
+    };
+    if (generator.types_tail == null) generator.types = generated;
+    else generator.types_tail.next = generated;
+    generator.types_tail = generated;
+    if (data_type.kind == typetag.type_array) {
+        add_array_type(generator, data_type);
+        add_generated_type(generator, data_type.element_type, null);
+    } else if (data_type.kind == typetag.type_struct || data_type.kind == typetag.type_union
+        || data_type.kind == typetag.type_result) {
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+        while (field != null) {
+            if (field.data_type.kind != typetag.type_function
+                && field.data_type.kind != typetag.type_pointer
+                && (field.data_type.kind == typetag.type_array
+                    || field.data_type.kind == typetag.type_struct
+                    || field.data_type.kind == typetag.type_union
+                    || field.data_type.kind == typetag.type_result)) {
+                add_generated_type(generator, field.data_type, null);
+            }
+            field = field.next as *typetag.TypeField;
+        }
+    }
+}
+
+fn collect_generated_types(generator: *Generator, program: *ast.Ast): void {
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
+            || actual.kind == ast.ast_union_declaration) {
+            add_generated_type(generator, actual.data_type, actual);
+        }
+        declaration = declaration.next;
+    }
+    let array: *GeneratedArray = generator.arrays;
+    while (array != null) {
+        add_generated_type(generator, array.data_type, null);
+        array = array.next;
+    }
+}
+
+fn emit_array_definition(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *typetag.TypeTag
+): void {
+    append(builder, "struct ");
+    append_type(builder, data_type);
+    append(builder, " {\n    ");
+    append_type(builder, data_type.element_type);
+    append(builder, " elements[");
+    append_int(builder, data_type.array_length as i32);
+    append(builder, "];\n    size_t capacity;\n    size_t index;\n};\n\n");
+    append_type(builder, data_type);
+    append_char(builder, ' ');
+    append_type(builder, data_type);
+    append(builder, "__create(");
+    append_type(builder, data_type);
+    append(builder, " i) { return i; }\n");
+    append(builder, "size_t ");
+    append_type(builder, data_type);
+    append(builder, "_length(");
+    append_type(builder, data_type);
+    append(builder, " i) { return i.capacity; }\n\n");
+}
+
+fn is_scalar_literal(node: *ast.Ast): bool {
+    return node.kind == ast.ast_int || node.kind == ast.ast_num
+        || node.kind == ast.ast_bool || node.kind == ast.ast_str
+        || node.kind == ast.ast_null;
+}
+
+fn is_c_constant(node: *ast.Ast): bool {
+    if (node == null) return false;
+    if (is_scalar_literal(node)) return true;
+    if (node.kind == ast.ast_parenthesized) {
+        return !node.address_of && is_c_constant(node.a);
+    }
+    if (node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
+        || node.kind == ast.ast_unaryminus) return is_c_constant(node.a);
+    if (node.kind >= ast.ast_binmul && node.kind <= ast.ast_logor) {
+        return node.data_type.kind != typetag.type_pointer
+            && is_c_constant(node.a) && is_c_constant(node.b);
+    }
+    if (node.kind == ast.ast_struct_literal) {
+        let field: *ast.Ast = node.b;
+        while (field != null) {
+            if (!is_c_constant(field.b)) return false;
+            field = field.next;
+        }
+        return true;
+    }
+    return false;
+}
+
+fn has_special_default(data_type: *typetag.TypeTag): bool {
+    if (data_type == null) return false;
+    if (data_type.kind == typetag.type_array) return true;
+    if (data_type.kind != typetag.type_struct) return false;
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+    while (field != null) {
+        if (field.data_type.kind != typetag.type_function
+            && has_special_default(field.data_type)) return true;
+        field = field.next as *typetag.TypeField;
+    }
+    return false;
+}
+
+fn append_default_value(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *typetag.TypeTag
+): void {
+    if (data_type.kind == typetag.type_array) {
+        append(builder, "{");
+        if (has_special_default(data_type.element_type)) {
+            append(builder, " .elements = {");
+            let index: usize = 0;
+            while (index < data_type.array_length) {
+                if (index > 0) append(builder, ", ");
+                append_default_value(builder, data_type.element_type);
+                index++;
+            }
+            append(builder, "},");
+        }
+        append(builder, " .capacity = ");
+        append_int(builder, data_type.array_length as i32);
+        append(builder, ", .index = 0 }");
+        return;
+    }
+    if (data_type.kind == typetag.type_struct) {
+        append(builder, "{");
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+        let wrote: bool = false;
+        while (field != null) {
+            if (field.data_type.kind != typetag.type_function
+                && has_special_default(field.data_type)) {
+                if (wrote) append(builder, ",");
+                append(builder, " .");
+                append(builder, field.name);
+                append(builder, " = ");
+                append_default_value(builder, field.data_type);
+                wrote = true;
+            }
+            field = field.next as *typetag.TypeField;
+        }
+        if (!wrote) append(builder, "0");
+        append(builder, " }");
+        return;
+    }
+    append(builder, "{0}");
+}
+
+fn has_literal_field(node: *ast.Ast, name: str): bool {
+    let field: *ast.Ast = node.b;
+    while (field != null) {
+        if (core_string.string_equal(field.a.value, name)) return true;
+        field = field.next;
+    }
+    return false;
+}
+
+fn append_literal_compound(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast
+): void {
+    append_char(builder, '(');
+    append_type(builder, node.data_type);
+    append(builder, "){");
+    let field: *ast.Ast = node.b;
+    if (field == null) append_char(builder, '0');
+    while (field != null) {
+        if (field != node.b) append(builder, ", ");
+        append_char(builder, '.');
+        append_name(generator, builder, field.a.value, field.a);
+        append(builder, " = ");
+        append_expression(generator, builder, field.b, true);
+        field = field.next;
+    }
+    if (node.data_type.kind == typetag.type_struct) {
+        let data_field: *typetag.TypeField =
+            node.data_type.fields as *typetag.TypeField;
+        let comma: bool = node.b != null;
+        while (data_field != null) {
+            if (data_field.data_type.kind != typetag.type_function
+                && has_special_default(data_field.data_type)
+                && !has_literal_field(node, data_field.name)) {
+                if (comma) append(builder, ", ");
+                append_char(builder, '.');
+                append(builder, data_field.name);
+                append(builder, " = ");
+                append_default_value(builder, data_field.data_type);
+                comma = true;
+            }
+            data_field = data_field.next as *typetag.TypeField;
+        }
+    }
+    append_char(builder, '}');
+}
+
+fn append_constructor_flags(
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast
+): void {
+    if (!type_has_method(node.data_type, "construct")) return;
+    let field: *typetag.TypeField = node.data_type.fields as *typetag.TypeField;
+    while (field != null) {
+        if (field.data_type.kind != typetag.type_function) {
+            append(builder, ", ");
+            if (has_literal_field(node, field.name)) append(builder, "true");
+            else append(builder, "false");
+        }
+        field = field.next as *typetag.TypeField;
+    }
+}
+
+fn append_expression(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast,
+    outer: bool
+): void {
+    if (node == null) {
+        append(builder, "0");
+        return;
+    }
+    if (node.kind == ast.ast_idn) {
+        append_name(generator, builder, node.value, node);
+        return;
+    }
+    if (node.kind == ast.ast_int || node.kind == ast.ast_num) {
+        append_number_literal(builder, node.value);
+        return;
+    }
+    if (node.kind == ast.ast_str) {
+        emit_literal_string(builder, node.value, node.data_type != null
+            && node.data_type.kind == typetag.type_char);
+        return;
+    }
+    if (node.kind == ast.ast_bool) {
+        if (core_string.string_equal(node.value, "true")) append(builder, "true");
+        else append(builder, "false");
+        return;
+    }
+    if (node.kind == ast.ast_null) {
+        append(builder, "NULL");
+        return;
+    }
+    if (node.kind == ast.ast_sizeof) {
+        append(builder, "sizeof(");
+        append_type(builder, node.a.data_type);
+        append_char(builder, ')');
+        return;
+    }
+    if (node.kind == ast.ast_parenthesized) {
+        if (node.address_of) {
+            append(builder, "&(");
+            append_expression(generator, builder, node.a, true);
+            append_char(builder, ')');
+        } else {
+            append_char(builder, '(');
+            append_expression(generator, builder, node.a, true);
+            append_char(builder, ')');
+        }
+        return;
+    }
+    if (node.kind == ast.ast_member) {
+        append_expression(generator, builder, node.a, true);
+        if ((node.a.data_type != null && node.a.data_type.kind == typetag.type_pointer)
+            || (node.a.kind == ast.ast_idn
+                && core_string.string_equal(node.a.value, "self"))) {
+            append(builder, "->");
+        } else append_char(builder, '.');
+        append_name(generator, builder, node.b.value, node.b);
+        return;
+    }
+    if (node.kind == ast.ast_index) {
+        append_expression(generator, builder, node.a, true);
+        if (node.a.data_type != null && node.a.data_type.kind == typetag.type_array) {
+            append(builder, ".elements");
+        }
+        append_char(builder, '[');
+        append_expression(generator, builder, node.b, true);
+        append_char(builder, ']');
+        return;
+    }
+    if (node.kind == ast.ast_call) {
+        if (node.error_call) {
+            append(builder, "Error__create((Error){ .file = ");
+            emit_c_string(builder, generator.source_file.file_path);
+            append(builder, ", .message = ");
+            append_expression(generator, builder, node.b, true);
+            append(builder, ", .line = ");
+            append_int(builder, node.line + 1);
+            append(builder, ", .column = ");
+            append_int(builder, node.column + 1);
+            append(builder, " })");
+            return;
+        }
+        if (node.panic_call) {
+            append(builder, "CROW_panic(");
+            append_expression(generator, builder, node.b, true);
+            append_char(builder, ')');
+            return;
+        }
+        if (core_string.string_equal(node.array_helper, "get")) {
+            const receiver: *ast.Ast = node.a.a;
+            append_type(builder, receiver.data_type);
+            append(builder, "_get(");
+            append_expression(generator, builder, receiver, true);
+            append(builder, ", ");
+            append_expression(generator, builder, node.b, true);
+            append(builder, ", ");
+            emit_c_string(builder, generator.source_file.file_path);
+            append(builder, ", ");
+            append_int(builder, node.line + 1);
+            append(builder, ", ");
+            append_int(builder, node.column + 1);
+            append_char(builder, ')');
+            return;
+        }
+        if (core_string.string_equal(node.array_helper, "set")) {
+            const receiver: *ast.Ast = node.a.a;
+            append_type(builder, receiver.data_type);
+            append(builder, "_set(&(");
+            append_expression(generator, builder, receiver, true);
+            append(builder, "), ");
+            append_expression(generator, builder, node.b, true);
+            append(builder, ", ");
+            append_expression(generator, builder, node.b.next, true);
+            append_char(builder, ')');
+            return;
+        }
+        if (node.a.kind == ast.ast_member && node.a.b != null
+            && core_string.string_equal(node.a.b.value, "length")
+            && node.a.a.data_type != null
+            && node.a.a.data_type.kind == typetag.type_array) {
+            append_type(builder, node.a.a.data_type);
+            append(builder, "_length(");
+            append_expression(generator, builder, node.a.a, true);
+            append_char(builder, ')');
+            return;
+        }
+        append_expression(generator, builder, node.a, true);
+        append_char(builder, '(');
+        let argument: *ast.Ast = node.b;
+        while (argument != null) {
+            if (argument != node.b) append(builder, ", ");
+            if (argument.address_of && argument.kind != ast.ast_parenthesized) {
+                argument.address_of = false;
+                append(builder, "&(");
+                append_expression(generator, builder, argument, true);
+                append(builder, ")");
+                argument.address_of = true;
+            } else append_expression(generator, builder, argument, true);
+            argument = argument.next;
+        }
+        append_char(builder, ')');
+        return;
+    }
+    if (node.kind == ast.ast_cast) {
+        append(builder, "((");
+        append_type(builder, node.b.data_type);
+        append(builder, ")(");
+        append_expression(generator, builder, node.a, true);
+        append(builder, "))");
+        return;
+    }
+    if (node.kind == ast.ast_ternary) {
+        const wrap: bool = !outer;
+        if (wrap) append_char(builder, '(');
+        append_expression(generator, builder, node.a, true);
+        append(builder, " ? ");
+        append_expression(generator, builder, node.b, true);
+        append(builder, " : ");
+        append_expression(generator, builder, node.c, true);
+        if (wrap) append_char(builder, ')');
+        return;
+    }
+    if (node.kind == ast.ast_unaryaddress || node.kind == ast.ast_unarydereference
+        || node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
+        || node.kind == ast.ast_unaryminus || node.kind == ast.ast_unaryplus2
+        || node.kind == ast.ast_unaryminus2) {
+        if (node.kind == ast.ast_unaryaddress) append_char(builder, '&');
+        else if (node.kind == ast.ast_unarydereference) append_char(builder, '*');
+        else if (node.kind == ast.ast_unarynot) append_char(builder, '!');
+        else if (node.kind == ast.ast_unaryplus) append_char(builder, '+');
+        else if (node.kind == ast.ast_unaryminus) append_char(builder, '-');
+        else if (node.kind == ast.ast_unaryplus2) append(builder, "++");
+        else append(builder, "--");
+        append_char(builder, '(');
+        append_expression(generator, builder, node.a, true);
+        append_char(builder, ')');
+        return;
+    }
+    if (node.kind == ast.ast_postinc || node.kind == ast.ast_postdec) {
+        append_expression(generator, builder, node.a, true);
+        if (node.kind == ast.ast_postinc) append(builder, "++");
+        else append(builder, "--");
+        return;
+    }
+    if ((node.kind >= ast.ast_binmul && node.kind <= ast.ast_logor)
+        || (node.kind >= ast.ast_assig && node.kind <= ast.ast_assxor)) {
+        const wrap: bool = !outer;
+        if (wrap) append_char(builder, '(');
+        append_expression(generator, builder, node.a, true);
+        append_char(builder, ' ');
+        if (node.kind == ast.ast_binmul) append_char(builder, '*');
+        else if (node.kind == ast.ast_bindiv) append_char(builder, '/');
+        else if (node.kind == ast.ast_binmod) append_char(builder, '%');
+        else if (node.kind == ast.ast_binadd) append_char(builder, '+');
+        else if (node.kind == ast.ast_assadd) append(builder, "+=");
+        else if (node.kind == ast.ast_binsub) append_char(builder, '-');
+        else if (node.kind == ast.ast_asssub) append(builder, "-=");
+        else if (node.kind == ast.ast_binlshft) append(builder, "<<");
+        else if (node.kind == ast.ast_asslshft) append(builder, "<<=");
+        else if (node.kind == ast.ast_binrshft) append(builder, ">>");
+        else if (node.kind == ast.ast_assrshft) append(builder, ">>=");
+        else if (node.kind == ast.ast_binlt) append_char(builder, '<');
+        else if (node.kind == ast.ast_binlte) append(builder, "<=");
+        else if (node.kind == ast.ast_bingt) append_char(builder, '>');
+        else if (node.kind == ast.ast_bingte) append(builder, ">=");
+        else if (node.kind == ast.ast_bineq) append(builder, "==");
+        else if (node.kind == ast.ast_binneq) append(builder, "!=");
+        else if (node.kind == ast.ast_binand) append_char(builder, '&');
+        else if (node.kind == ast.ast_assand) append(builder, "&=");
+        else if (node.kind == ast.ast_binor) append_char(builder, '|');
+        else if (node.kind == ast.ast_assor) append(builder, "|=");
+        else if (node.kind == ast.ast_binxor) append_char(builder, '^');
+        else if (node.kind == ast.ast_assxor) append(builder, "^=");
+        else if (node.kind == ast.ast_logand) append(builder, "&&");
+        else if (node.kind == ast.ast_logor) append(builder, "||");
+        else if (node.kind == ast.ast_assig) append_char(builder, '=');
+        else if (node.kind == ast.ast_assmul) append(builder, "*=");
+        else if (node.kind == ast.ast_assdiv) append(builder, "/=");
+        else if (node.kind == ast.ast_assmod) append(builder, "%=");
+        else compile_error(generator, node, "unsupported binary operator");
+        append_char(builder, ' ');
+        append_expression(generator, builder, node.b, true);
+        if (wrap) append_char(builder, ')');
+        return;
+    }
+    if (node.kind == ast.ast_struct_literal) {
+        if (node.data_type.kind == typetag.type_result) {
+            append_literal_compound(generator, builder, node);
+        } else {
+            append_type(builder, node.data_type);
+            append(builder, "__create(");
+            append_literal_compound(generator, builder, node);
+            append_constructor_flags(builder, node);
+            append_char(builder, ')');
+        }
+        return;
+    }
+    if (node.kind == ast.ast_array) {
+        append_type(builder, node.data_type);
+        append(builder, "__create((");
+        append_type(builder, node.data_type);
+        append(builder, "){ .capacity = ");
+        append_int(builder, node.data_type.array_length as i32);
+        append(builder, ", .index = ");
+        let item: *ast.Ast = node.a;
+        let count: i32 = 0;
+        while (item != null) {
+            count++;
+            item = item.next;
+        }
+        append_int(builder, count);
+        append(builder, ", .elements = {");
+        item = node.a;
+        while (item != null) {
+            if (item != node.a) append(builder, ", ");
+            append_expression(generator, builder, item, true);
+            item = item.next;
+        }
+        let padding: usize = count as usize;
+        while (padding < node.data_type.array_length) {
+            if (padding > 0) append(builder, ", ");
+            if (has_special_default(node.data_type.element_type)) {
+                append_default_value(builder, node.data_type.element_type);
+            } else append_char(builder, '0');
+            padding++;
+        }
+        append(builder, "} })");
+        return;
+    }
+    if (node.kind == ast.ast_new) {
+        append_type(builder, node.a.data_type);
+        append(builder, "__new(");
+        append_literal_compound(generator, builder, node.a);
+        append_constructor_flags(builder, node.a);
+        append_char(builder, ')');
+        return;
+    }
+    compile_error(generator, node, "unsupported expression in C generation");
+}
+
+fn append_constant_expression(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast
+): void {
+    if (node == null) {
+        append(builder, "0");
+        return;
+    }
+    if (node.kind == ast.ast_struct_literal) {
+        append_char(builder, '{');
+        let field: *ast.Ast = node.b;
+        if (field == null) append_char(builder, '0');
+        while (field != null) {
+            if (field != node.b) append(builder, ", ");
+            append_char(builder, '.');
+            append_name(generator, builder, field.a.value, field.a);
+            append(builder, " = ");
+            append_constant_expression(generator, builder, field.b);
+            field = field.next;
+        }
+        if (node.data_type.kind == typetag.type_struct) {
+            let data_field: *typetag.TypeField =
+                node.data_type.fields as *typetag.TypeField;
+            let comma: bool = node.b != null;
+            while (data_field != null) {
+                if (data_field.data_type.kind != typetag.type_function
+                    && has_special_default(data_field.data_type)
+                    && !has_literal_field(node, data_field.name)) {
+                    if (comma) append(builder, ", ");
+                    append_char(builder, '.');
+                    append(builder, data_field.name);
+                    append(builder, " = ");
+                    append_default_value(builder, data_field.data_type);
+                    comma = true;
+                }
+                data_field = data_field.next as *typetag.TypeField;
+            }
+        }
+        append_char(builder, '}');
+    } else if (node.kind == ast.ast_parenthesized) {
+        append_char(builder, '(');
+        append_constant_expression(generator, builder, node.a);
+        append_char(builder, ')');
+    } else if (node.kind == ast.ast_unarynot || node.kind == ast.ast_unaryplus
+        || node.kind == ast.ast_unaryminus) {
+        if (node.kind == ast.ast_unarynot) append_char(builder, '!');
+        else if (node.kind == ast.ast_unaryplus) append_char(builder, '+');
+        else append_char(builder, '-');
+        append_char(builder, '(');
+        append_constant_expression(generator, builder, node.a);
+        append_char(builder, ')');
+    } else if (node.kind >= ast.ast_binmul && node.kind <= ast.ast_logor) {
+        append_char(builder, '(');
+        append_constant_expression(generator, builder, node.a);
+        append_char(builder, ' ');
+        if (node.kind == ast.ast_binmul) append_char(builder, '*');
+        else if (node.kind == ast.ast_bindiv) append_char(builder, '/');
+        else if (node.kind == ast.ast_binmod) append_char(builder, '%');
+        else if (node.kind == ast.ast_binadd) append_char(builder, '+');
+        else if (node.kind == ast.ast_binsub) append_char(builder, '-');
+        else if (node.kind == ast.ast_binlshft) append(builder, "<<");
+        else if (node.kind == ast.ast_binrshft) append(builder, ">>");
+        else if (node.kind == ast.ast_binlt) append_char(builder, '<');
+        else if (node.kind == ast.ast_binlte) append(builder, "<=");
+        else if (node.kind == ast.ast_bingt) append_char(builder, '>');
+        else if (node.kind == ast.ast_bingte) append(builder, ">=");
+        else if (node.kind == ast.ast_bineq) append(builder, "==");
+        else if (node.kind == ast.ast_binneq) append(builder, "!=");
+        else if (node.kind == ast.ast_binand) append_char(builder, '&');
+        else if (node.kind == ast.ast_binor) append_char(builder, '|');
+        else if (node.kind == ast.ast_binxor) append_char(builder, '^');
+        else if (node.kind == ast.ast_logand) append(builder, "&&");
+        else append(builder, "||");
+        append_char(builder, ' ');
+        append_constant_expression(generator, builder, node.b);
+        append_char(builder, ')');
+    } else append_expression(generator, builder, node, true);
+}
+
+fn append_indent(builder: *stringbuilder.StringBuilder, depth: i32): void {
+    let index: i32 = 0;
+    while (index < depth) {
+        append(builder, "    ");
+        index++;
+    }
+}
+
+fn emit_variable_declaration(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    declaration: *ast.Ast,
+    global: bool,
+    runtime: *stringbuilder.StringBuilder
+): void {
+    let item: *ast.Ast = declaration.a;
+    while (item != null) {
+        const data_type: *typetag.TypeTag = item.b.data_type;
+        const is_const: bool = declaration.kind == ast.ast_const_declaration;
+        const deferred: bool = global && item.c != null && !is_c_constant(item.c);
+        if (global) line_directive(generator, builder, item);
+        if (is_const && !deferred) append_const_type(builder, data_type);
+        else append_type(builder, data_type);
+        append_char(builder, ' ');
+        if (global) {
+            append(builder, generator.module_name);
+            append_char(builder, '_');
+        }
+        append_name(generator, builder, item.a.value, item.a);
+        if (deferred) {
+            append(runtime, "    ");
+            append(runtime, generator.module_name);
+            append_char(runtime, '_');
+            append(runtime, item.a.value);
+            append(runtime, " = ");
+            append_expression(generator, runtime, item.c, true);
+            append(runtime, ";\n");
+        } else if (item.c != null) {
+            append(builder, " = ");
+            if (global) append_constant_expression(generator, builder, item.c);
+            else append_expression(generator, builder, item.c, true);
+        } else if (global && data_type.kind == typetag.type_array) {
+            append(builder, " = ");
+            append_default_value(builder, data_type);
+        } else if (!global && (data_type.kind == typetag.type_struct
+            || data_type.kind == typetag.type_union || data_type.kind == typetag.type_array)) {
+            append(builder, " = ");
+            if (has_special_default(data_type)) append_default_value(builder, data_type);
+            else append(builder, "{0}");
+        }
+        append(builder, ";\n");
+        item = item.next;
+    }
+}
+
+fn emit_statement(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast,
+    depth: i32
+): void {
+    if (node == null) return;
+    line_directive(generator, builder, node);
+    let index: i32 = 0;
+    append_indent(builder, depth);
+    if (node.kind == ast.ast_var_declaration || node.kind == ast.ast_let_declaration
+        || node.kind == ast.ast_const_declaration) {
+        emit_variable_declaration(generator, builder, node, false, builder);
+    } else if (node.kind == ast.ast_expression_statement) {
+        append_expression(generator, builder, node.a, true);
+        append(builder, ";\n");
+    } else if (node.kind == ast.ast_return_statement) {
+        if (node.result_wrap) {
+            append(builder, "return ");
+            append_type(builder, node.data_type);
+            append(builder, "__create((");
+            append_type(builder, node.data_type);
+            append(builder, "){ .result = ");
+            if (node.result_is_error) {
+                append_char(builder, '(');
+                append_type(builder, node.data_type.wrapped_type);
+                append(builder, "){0}");
+            } else append_expression(generator, builder, node.a, true);
+            append(builder, ", .is_error = ");
+            if (node.result_is_error) append(builder, "true");
+            else append(builder, "false");
+            append(builder, ", .error = ");
+            if (node.result_is_error) append_expression(generator, builder, node.a, true);
+            else append(builder, "(Error){0}");
+            append(builder, " });\n");
+        } else {
+            append(builder, "return");
+            if (node.a != null) {
+                append_char(builder, ' ');
+                append_expression(generator, builder, node.a, true);
+            }
+            append(builder, ";\n");
+        }
+    } else if (node.kind == ast.ast_break_statement) append(builder, "break;\n");
+    else if (node.kind == ast.ast_continue_statement) append(builder, "continue;\n");
+    else if (node.kind == ast.ast_empty_statement) append(builder, ";\n");
+    else if (node.kind == ast.ast_block_statement) {
+        append(builder, "{\n");
+        let child: *ast.Ast = node.a;
+        while (child != null) {
+            emit_statement(generator, builder, child, depth + 1);
+            child = child.next;
+        }
+        index = 0;
+        while (index < depth) {
+            append(builder, "    ");
+            index++;
+        }
+        append(builder, "}\n");
+    } else if (node.kind == ast.ast_if_statement) {
+        append(builder, "if (");
+        append_expression(generator, builder, node.a, true);
+        append(builder, ") {\n");
+        emit_statement(generator, builder, node.b, depth + 1);
+        index = 0;
+        while (index < depth) { append(builder, "    "); index++; }
+        if (node.c == null) append(builder, "}\n");
+        else {
+            append(builder, "} else {\n");
+            emit_statement(generator, builder, node.c, depth + 1);
+            index = 0;
+            while (index < depth) { append(builder, "    "); index++; }
+            append(builder, "}\n");
+        }
+    } else if (node.kind == ast.ast_while_statement) {
+        append(builder, "while (");
+        append_expression(generator, builder, node.a, true);
+        append(builder, ") {\n");
+        emit_statement(generator, builder, node.b, depth + 1);
+        index = 0;
+        while (index < depth) { append(builder, "    "); index++; }
+        append(builder, "}\n");
+    } else if (node.kind == ast.ast_do_while_statement) {
+        append(builder, "do {\n");
+        emit_statement(generator, builder, node.a, depth + 1);
+        index = 0;
+        while (index < depth) { append(builder, "    "); index++; }
+        append(builder, "} while (");
+        append_expression(generator, builder, node.b, true);
+        append(builder, ");\n");
+    } else if (node.kind == ast.ast_for_statement) {
+        const has_variable_init: bool = node.a != null
+            && (node.a.kind == ast.ast_var_declaration
+                || node.a.kind == ast.ast_let_declaration
+                || node.a.kind == ast.ast_const_declaration);
+        if (has_variable_init) {
+            append(builder, "{\n");
+            emit_statement(generator, builder, node.a, depth + 1);
+            append_indent(builder, depth);
+        }
+        append(builder, "for (");
+        if (node.a != null && !has_variable_init) {
+            append_expression(generator, builder, node.a, true);
+        }
+        append(builder, "; ");
+        if (node.b != null) append_expression(generator, builder, node.b, true);
+        append(builder, "; ");
+        if (node.c != null) append_expression(generator, builder, node.c, true);
+        append(builder, ") {\n");
+        emit_statement(generator, builder, node.d, depth + 1);
+        append_indent(builder, depth);
+        append(builder, "}\n");
+        if (has_variable_init) {
+            append_indent(builder, depth);
+            append(builder, "}\n");
+        }
+    } else if (node.kind == ast.ast_switch_statement) {
+        append(builder, "switch (");
+        append_expression(generator, builder, node.a, true);
+        append(builder, ") {\n");
+        let switch_case: *ast.Ast = node.b;
+        while (switch_case != null) {
+            let label: *ast.Ast = switch_case.a;
+            while (label != null) {
+                index = 0;
+                while (index < depth + 1) { append(builder, "    "); index++; }
+                append(builder, "case ");
+                append_expression(generator, builder, label, true);
+                append(builder, ":\n");
+                label = label.next;
+            }
+            append_indent(builder, depth + 1);
+            append(builder, "{\n");
+            let child: *ast.Ast = switch_case.b;
+            let last_child: *ast.Ast = null;
+            while (child != null) {
+                emit_statement(generator, builder, child, depth + 2);
+                last_child = child;
+                child = child.next;
+            }
+            if (last_child == null || (last_child.kind != ast.ast_break_statement
+                && last_child.kind != ast.ast_continue_statement
+                && last_child.kind != ast.ast_return_statement)) {
+                append_indent(builder, depth + 2);
+                append(builder, "break;\n");
+            }
+            append_indent(builder, depth + 1);
+            append(builder, "}\n");
+            switch_case = switch_case.next;
+        }
+        if (node.c != null) {
+            index = 0;
+            while (index < depth + 1) { append(builder, "    "); index++; }
+            append(builder, "default:\n");
+            append_indent(builder, depth + 1);
+            append(builder, "{\n");
+            let default_statement: *ast.Ast = node.c;
+            let default_last: *ast.Ast = null;
+            while (default_statement != null) {
+                emit_statement(generator, builder, default_statement, depth + 2);
+                default_last = default_statement;
+                default_statement = default_statement.next;
+            }
+            if (default_last == null || (default_last.kind != ast.ast_break_statement
+                && default_last.kind != ast.ast_continue_statement
+                && default_last.kind != ast.ast_return_statement)) {
+                append_indent(builder, depth + 2);
+                append(builder, "break;\n");
+            }
+            append_indent(builder, depth + 1);
+            append(builder, "}\n");
+        }
+        append_indent(builder, depth);
+        append(builder, "}\n");
+    } else compile_error(generator, node, "unsupported statement in C generation");
+}
+
+fn function_name(
+    generator: *Generator,
+    node: *ast.Ast,
+    owner: str
+): str {
+    const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    if (owner != null) {
+        append(builder, owner);
+        append_char(builder, '_');
+    } else {
+        append(builder, generator.module_name);
+        append_char(builder, '_');
+    }
+    append(builder, node.a.value);
+    const name: str = builder.to_string();
+    builder.free();
+    return name;
+}
+
+fn emit_function_signature(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast,
+    owner: str
+): void {
+    append_type(builder, node.c.data_type);
+    append_char(builder, ' ');
+    const name: str = function_name(generator, node, owner);
+    append_name(generator, builder, name, node.a);
+    c.memory_free(name as *void);
+    append_char(builder, '(');
+    if (owner != null) {
+        append(builder, owner);
+        append(builder, "* self");
+        if (node.b != null) append(builder, ", ");
+    }
+    let parameter: *ast.Ast = node.b;
+    if (parameter == null && owner == null) append(builder, "void");
+    while (parameter != null) {
+        if (parameter != node.b) append(builder, ", ");
+        append_type(builder, parameter.b.data_type);
+        append_char(builder, ' ');
+        append_name(generator, builder, parameter.a.value, parameter.a);
+        parameter = parameter.next;
+    }
+    append_char(builder, ')');
+}
+
+fn emit_function(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    node: *ast.Ast,
+    owner: str
+): void {
+    append_guard_start(builder, node.generic_function_guard, "_IMPLEMENTATION");
+    line_directive(generator, builder, node);
+    emit_function_signature(generator, builder, node, owner);
+    append(builder, " {\n");
+    let statement: *ast.Ast = node.d;
+    while (statement != null) {
+        emit_statement(generator, builder, statement, 1);
+        statement = statement.next;
+    }
+    if (owner != null && core_string.string_equal(node.a.value, "free")) {
+        append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
+    }
+    append(builder, "}\n\n");
+    append_guard_end(builder, node.generic_function_guard);
+}
+
+fn emit_type_definition(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    declaration: *ast.Ast
+): void {
+    const is_union: bool = declaration.kind == ast.ast_union_declaration;
+    const data_type: *typetag.TypeTag = declaration.data_type;
+    line_directive(generator, builder, declaration);
+    if (is_union) append(builder, "struct ");
+    else append(builder, "struct ");
+    append_type(builder, data_type);
+    append(builder, " {\n");
+    if (is_union) append(builder, "    union {\n");
+    let member_node: *ast.Ast = declaration.b;
+    while (member_node != null) {
+        let member: *ast.Ast = member_node;
+        if (member.kind == ast.ast_public_modifier) member = member.a;
+        if (member.kind != ast.ast_fn_declaration) {
+            if (is_union) append(builder, "        ");
+            else append(builder, "    ");
+            if (member.c_type_override != null) append(builder, member.c_type_override);
+            else append_type(builder, member.b.data_type);
+            append_char(builder, ' ');
+            append_name(generator, builder, member.a.value, member.a);
+            append(builder, ";\n");
+        }
+        member_node = member_node.next;
+    }
+    if (is_union && declaration.b == null) {
+        append(builder, "        char _unused;\n");
+    }
+    if (is_union) append(builder, "    };\n");
+    if (data_type.has_dynamic) append(builder, "    bool dynamic;\n");
+    append(builder, "};\n\n");
+}
+
+fn find_generated_type(
+    generator: *Generator,
+    data_type: *typetag.TypeTag
+): *GeneratedType {
+    let item: *GeneratedType = generator.types;
+    while (item != null) {
+        if (typetag.same_type(item.data_type, data_type)) return item;
+        item = item.next;
+    }
+    return null;
+}
+
+fn append_generated_guard(
+    builder: *stringbuilder.StringBuilder,
+    prefix: str,
+    data_type: *typetag.TypeTag,
+    suffix: str
+): void {
+    append(builder, "#ifndef ");
+    append(builder, prefix);
+    append(builder, data_type.c_name);
+    append(builder, suffix);
+    append(builder, "\n#define ");
+    append(builder, prefix);
+    append(builder, data_type.c_name);
+    append(builder, suffix);
+    append(builder, "\n");
+}
+
+fn append_guard_start(
+    builder: *stringbuilder.StringBuilder,
+    guard: str,
+    suffix: str
+): void {
+    if (guard == null) return;
+    append(builder, "#ifndef ");
+    append(builder, guard);
+    append(builder, suffix);
+    append(builder, "\n#define ");
+    append(builder, guard);
+    append(builder, suffix);
+    append(builder, "\n");
+}
+
+fn append_guard_end(
+    builder: *stringbuilder.StringBuilder,
+    guard: str
+): void {
+    if (guard != null) append(builder, "#endif\n\n");
+}
+
+fn emit_ordered_definition(
+    generator: *Generator,
+    builder: *stringbuilder.StringBuilder,
+    item: *GeneratedType
+): void {
+    if (item == null || item.emitted || item.active) return;
+    item.active = true;
+    const data_type: *typetag.TypeTag = item.data_type;
+    if (data_type.kind == typetag.type_array) {
+        emit_ordered_definition(
+            generator, builder, find_generated_type(generator, data_type.element_type)
+        );
+    } else if (item.declaration != null) {
+        let member_node: *ast.Ast = item.declaration.b;
+        while (member_node != null) {
+            let member: *ast.Ast = member_node;
+            if (member.kind == ast.ast_public_modifier) member = member.a;
+            if (member.kind != ast.ast_fn_declaration
+                && member.b.data_type.kind != typetag.type_pointer) {
+                emit_ordered_definition(
+                    generator,
+                    builder,
+                    find_generated_type(generator, member.b.data_type)
+                );
+            }
+            member_node = member_node.next;
+        }
+    } else if (data_type.kind == typetag.type_struct || data_type.kind == typetag.type_union
+        || data_type.kind == typetag.type_result) {
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+        while (field != null) {
+            if (field.data_type.kind != typetag.type_function
+                && field.data_type.kind != typetag.type_pointer) {
+                emit_ordered_definition(
+                    generator,
+                    builder,
+                    find_generated_type(generator, field.data_type)
+                );
+            }
+            field = field.next as *typetag.TypeField;
+        }
+    }
+    if (item.declaration == null) {
+        append_generated_guard(builder, "CROW_GENERATED_TYPE_", data_type, "");
+    }
+    if (data_type.kind == typetag.type_array) {
+        emit_array_definition(builder, data_type);
+    } else if (item.declaration != null) {
+        append_guard_start(
+            builder, item.declaration.generic_type_guard, "_DEFINITION"
+        );
+        emit_type_definition(generator, builder, item.declaration);
+        append_guard_end(builder, item.declaration.generic_type_guard);
+    } else if (data_type.kind == typetag.type_struct || data_type.kind == typetag.type_union
+        || data_type.kind == typetag.type_result) {
+        append(builder, "struct ");
+        append_type(builder, data_type);
+        append(builder, " {\n");
+        let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+        if (data_type.kind == typetag.type_union) append(builder, "    union {\n");
+        while (field != null) {
+            if (field.data_type.kind != typetag.type_function) {
+                if (data_type.kind == typetag.type_union) append(builder, "        ");
+                else append(builder, "    ");
+                if (core_string.string_equal(data_type.name, "Error")
+                    && core_string.string_equal(field.name, "file")) {
+                    append(builder, "const char*");
+                } else if (core_string.string_equal(data_type.name, "Error")
+                    && (core_string.string_equal(field.name, "line")
+                        || core_string.string_equal(field.name, "column"))) {
+                    append(builder, "int");
+                } else append_type(builder, field.data_type);
+                append_char(builder, ' ');
+                append(builder, field.name);
+                append(builder, ";\n");
+            }
+            field = field.next as *typetag.TypeField;
+        }
+        if (data_type.kind == typetag.type_union && data_type.fields == null) {
+            append(builder, "        char _unused;\n");
+        }
+        if (data_type.kind == typetag.type_union) append(builder, "    };\n");
+        if (data_type.has_dynamic) append(builder, "    bool dynamic;\n");
+        append(builder, "};\n\n");
+    }
+    if (item.declaration == null) append(builder, "#endif\n\n");
+    item.active = false;
+    item.emitted = true;
+}
+
+fn type_has_method(data_type: *typetag.TypeTag, method_name: str): bool {
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+    while (field != null) {
+        if (field.data_type.kind == typetag.type_function
+            && core_string.string_equal(field.name, method_name)) return true;
+        field = field.next as *typetag.TypeField;
+    }
+    return false;
+}
+
+fn emit_helper_parameters(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *typetag.TypeTag
+): void {
+    if (!type_has_method(data_type, "construct")) return;
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+    while (field != null) {
+        if (field.data_type.kind != typetag.type_function) {
+            append(builder, ", bool provided_");
+            append(builder, field.name);
+        }
+        field = field.next as *typetag.TypeField;
+    }
+}
+
+fn emit_apply_provided_fields(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *typetag.TypeTag,
+    target: str
+): void {
+    let field: *typetag.TypeField = data_type.fields as *typetag.TypeField;
+    while (field != null) {
+        if (field.data_type.kind != typetag.type_function) {
+            append(builder, "    if (provided_");
+            append(builder, field.name);
+            append(builder, ") ");
+            append(builder, target);
+            append(builder, field.name);
+            append(builder, " = i.");
+            append(builder, field.name);
+            append(builder, ";\n");
+        }
+        field = field.next as *typetag.TypeField;
+    }
+}
+
+fn emit_struct_helpers(
+    builder: *stringbuilder.StringBuilder,
+    data_type: *typetag.TypeTag
+): void {
+    append_generated_guard(builder, "CROW_GENERATED_HELPERS_", data_type, "");
+    const has_construct: bool = type_has_method(data_type, "construct");
+    const has_dynamic: bool = data_type.has_dynamic;
+    append_type(builder, data_type);
+    append_char(builder, ' ');
+    append_type(builder, data_type);
+    append(builder, "__create(");
+    append_type(builder, data_type);
+    append(builder, " i");
+    emit_helper_parameters(builder, data_type);
+    append(builder, ") {\n");
+    if (has_construct) {
+        append_type(builder, data_type);
+        append(builder, " instance = {0};\n    ");
+        append(builder, data_type.c_name);
+        append(builder, "_construct(&instance);\n");
+        emit_apply_provided_fields(builder, data_type, "instance.");
+    } else {
+        append(builder, "    ");
+        append_type(builder, data_type);
+        append(builder, " instance = i;\n");
+    }
+    if (has_dynamic) append(builder, "    instance.dynamic = false;\n");
+    append(builder, "    return instance;\n}\n\n");
+
+    if (has_dynamic) {
+        append_type(builder, data_type);
+        append(builder, "* ");
+        append_type(builder, data_type);
+        append(builder, "__new(");
+        append_type(builder, data_type);
+        append(builder, " i");
+        emit_helper_parameters(builder, data_type);
+        append(builder, ") {\n    ");
+        append_type(builder, data_type);
+        append(builder, "* instance = (");
+        append_type(builder, data_type);
+        append(builder, "*)crow_gpa_alloc(&crowc_gpa, sizeof(");
+        append_type(builder, data_type);
+        append(builder, "));\n");
+        append(builder, "    if (instance == NULL) {\n");
+        append(builder, "        fprintf(stderr, \"%s:%d::OOM\\n\", __FILE__, __LINE__);\n");
+        append(builder, "        exit(EXIT_FAILURE);\n    }\n");
+        if (has_construct) {
+            append(builder, "    *instance = (");
+            append_type(builder, data_type);
+            append(builder, "){0};\n    ");
+            append(builder, data_type.c_name);
+            append(builder, "_construct(instance);\n");
+            emit_apply_provided_fields(builder, data_type, "instance->");
+        } else {
+            append(builder, "    *instance = i;\n");
+        }
+        append(builder, "    instance->dynamic = true;\n    return instance;\n}\n\n");
+        if (!type_has_method(data_type, "free")) {
+            append(builder, "void ");
+            append(builder, data_type.c_name);
+            append(builder, "_free(");
+            append_type(builder, data_type);
+            append(builder, "* self) {\n");
+            append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
+            append(builder, "}\n\n");
+        }
+    }
+    append(builder, "#endif\n\n");
+}
+
+fn emit_array_operation_helpers(
+    builder: *stringbuilder.StringBuilder,
+    array: *GeneratedArray
+): void {
+    const data_type: *typetag.TypeTag = array.data_type;
+    append_generated_guard(builder, "CROW_ARRAY_HELPERS_", data_type, "");
+    if (array.get_result_type != null) {
+        const result_type: *typetag.TypeTag = array.get_result_type;
+        append_type(builder, result_type);
+        append(builder, " ");
+        append_type(builder, data_type);
+        append(builder, "_get(");
+        append_type(builder, data_type);
+        append(builder, " i, size_t index, const char* file, int line, int column) {\n");
+        append(builder, "    if (index >= i.capacity) return ");
+        append_type(builder, result_type);
+        append(builder, "__create((");
+        append_type(builder, result_type);
+        append(builder, "){ .result = (");
+        append_type(builder, data_type.element_type);
+        append(builder, "){0}, .is_error = true, .error = Error__create((Error){ .file = file, .message = \"array index is out of range\", .line = line, .column = column }) });\n");
+        append(builder, "    return ");
+        append_type(builder, result_type);
+        append(builder, "__create((");
+        append_type(builder, result_type);
+        append(builder, "){ .result = i.elements[index], .is_error = false, .error = (Error){0} });\n");
+        append(builder, "}\n\n");
+    }
+    if (array.has_set) {
+        append(builder, "bool ");
+        append_type(builder, data_type);
+        append(builder, "_set(");
+        append_type(builder, data_type);
+        append(builder, "* self, size_t index, ");
+        append_type(builder, data_type.element_type);
+        append(builder, " value) {\n");
+        append(builder, "    if (index >= self->capacity) return false;\n");
+        append(builder, "    self->elements[index] = value;\n    return true;\n}\n\n");
+    }
+    append(builder, "#endif\n\n");
+}
+
+fn emit_panic_runtime(builder: *stringbuilder.StringBuilder): void {
+    append(builder, "#ifndef CROW_PANIC_IMPLEMENTATION\n#define CROW_PANIC_IMPLEMENTATION\n");
+    append(builder, "static void CROW_panic(Error err) {\n");
+    append(builder, "    fprintf(stderr, \"%s:%d:%d: %s\\n\", err.file != NULL ? err.file : \"<unknown>\", err.line, err.column, err.message != NULL ? err.message : \"<no message>\");\n");
+    append(builder, "    exit(EXIT_FAILURE);\n}\n#endif\n\n");
+}
+
+fn append_guarded_body(
+    builder: *stringbuilder.StringBuilder,
+    module_name: str,
+    body: str
+): void {
+    append(builder, "#ifndef MODULE_");
+    append(builder, module_name);
+    append(builder, "\n#define MODULE_");
+    append(builder, module_name);
+    append(builder, "\n\n");
+    append(builder, body);
+    append(builder, "\n#endif\n");
+}
+
+fn generate_program_internal(
+    state: *transformer.Transformer,
+    program: *ast.Ast,
+    is_main: bool,
+    dependency_initializers: str
+): str {
+    if (state == null || program == null || state.source_file == null
+        || state.module_name == null) return null;
+    const generator: *Generator = new Generator {
+        source_file = state.source_file,
+        module_name = state.module_name,
+        program = program
+    };
+    collect_include_metadata(state, program);
+    collect_program_arrays(generator, program);
+    collect_expression_metadata(generator, program);
+    collect_generated_types(generator, program);
+    const output: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const functions: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const typedefs: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const prototypes: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const definitions: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const variables: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const runtime: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+
+    append(body, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n");
+    append(body, "#include <stdio.h>\n#include <stdlib.h>\n");
+    if (state.gpa_runtime_required) {
+        append(body, state.gpa_runtime_header);
+        append_char(body, '\n');
+        if (is_main) {
+            append_gpa_source(body, state.gpa_runtime_source);
+            append(body, "\nGeneralPurposeAllocator crowc_gpa;\n");
+        } else {
+            append(body, "extern GeneralPurposeAllocator crowc_gpa;\n");
+        }
+    }
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if (actual.kind == ast.ast_include_declaration) {
+            const path: str = actual.a.value;
+            const decoded_header: str = decode_string_literal(path);
+            const skip_gpa_header: bool = state.gpa_header_include
+                && core_string.string_equal(decoded_header, "gpa.h");
+            c.memory_free(decoded_header as *void);
+            if (!skip_gpa_header) {
+                const length: usize = c.string_length(path);
+                append(body, "#include ");
+                if (length > 2 && path[0] == '"' && path[1] == '<') {
+                    let i: usize = 1;
+                    while (i + 1 < length) {
+                        append_char(body, path[i]);
+                        i++;
+                    }
+                } else emit_literal_string(body, path, false);
+                append_char(body, '\n');
+            }
+        }
+        declaration = declaration.next;
+    }
+    append_char(body, '\n');
+
+    declaration = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
+            || actual.kind == ast.ast_union_declaration) {
+            append_guard_start(typedefs, actual.generic_type_guard, "_TYPEDEF");
+            append(typedefs, "typedef struct ");
+            append_type(typedefs, actual.data_type);
+            append_char(typedefs, ' ');
+            append_type(typedefs, actual.data_type);
+            append(typedefs, ";\n");
+            append_guard_end(typedefs, actual.generic_type_guard);
+        }
+        declaration = declaration.next;
+    }
+    append_char(typedefs, '\n');
+    let array: *GeneratedArray = generator.arrays;
+    while (array != null) {
+        append(typedefs, "typedef struct ");
+        append_type(typedefs, array.data_type);
+        append_char(typedefs, ' ');
+        append_type(typedefs, array.data_type);
+        append(typedefs, ";\n");
+        array = array.next;
+    }
+    append_char(typedefs, '\n');
+    let type_alias: *GeneratedType = generator.types;
+    while (type_alias != null) {
+        if (type_alias.declaration == null
+            && (type_alias.data_type.kind == typetag.type_struct
+                || type_alias.data_type.kind == typetag.type_union
+                || type_alias.data_type.kind == typetag.type_result)) {
+            append(typedefs, "typedef struct ");
+            append_type(typedefs, type_alias.data_type);
+            append_char(typedefs, ' ');
+            append_type(typedefs, type_alias.data_type);
+            append(typedefs, ";\n");
+        }
+        type_alias = type_alias.next;
+    }
+    append_char(typedefs, '\n');
+
+    declaration = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null) {
+            append_guard_start(
+                prototypes, actual.generic_function_guard, "_PROTOTYPE"
+            );
+            line_directive(generator, prototypes, actual);
+            emit_function_signature(generator, prototypes, actual, null);
+            append(prototypes, ";\n");
+            append_guard_end(prototypes, actual.generic_function_guard);
+        } else if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
+            || actual.kind == ast.ast_union_declaration) {
+            let member_node: *ast.Ast = actual.b;
+            while (member_node != null) {
+                let member: *ast.Ast = member_node;
+                if (member.kind == ast.ast_public_modifier) member = member.a;
+                if (member.kind == ast.ast_fn_declaration
+                    && member.generic_parameters == null) {
+                    append_guard_start(
+                        prototypes, member.generic_function_guard, "_PROTOTYPE"
+                    );
+                    line_directive(generator, prototypes, member);
+                    emit_function_signature(
+                        generator, prototypes, member, actual.data_type.c_name
+                    );
+                    append(prototypes, ";\n");
+                    append_guard_end(prototypes, member.generic_function_guard);
+                }
+                member_node = member_node.next;
+            }
+        }
+        declaration = declaration.next;
+    }
+    append_char(prototypes, '\n');
+
+    let generated_type: *GeneratedType = generator.types;
+    while (generated_type != null) {
+        emit_ordered_definition(generator, definitions, generated_type);
+        generated_type = generated_type.next;
+    }
+    generated_type = generator.types;
+    while (generated_type != null) {
+        if (generated_type.data_type.kind == typetag.type_struct
+            || generated_type.data_type.kind == typetag.type_union
+            || generated_type.data_type.kind == typetag.type_result) {
+            emit_struct_helpers(definitions, generated_type.data_type);
+        }
+        generated_type = generated_type.next;
+    }
+    let array_helper: *GeneratedArray = generator.arrays;
+    while (array_helper != null) {
+        emit_array_operation_helpers(definitions, array_helper);
+        array_helper = array_helper.next;
+    }
+    if (generator.panic_used) emit_panic_runtime(definitions);
+
+    declaration = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if (actual.kind == ast.ast_var_declaration
+            || actual.kind == ast.ast_let_declaration
+            || actual.kind == ast.ast_const_declaration) {
+            emit_variable_declaration(generator, variables, actual, true, runtime);
+        }
+        declaration = declaration.next;
+    }
+    append_char(variables, '\n');
+
+    declaration = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if (actual.kind == ast.ast_fn_declaration
+            && actual.generic_parameters == null) {
+            emit_function(generator, functions, actual, null);
+        } else if ((actual.kind == ast.ast_struct_declaration && actual.c == null)
+            || actual.kind == ast.ast_union_declaration) {
+            let member_node: *ast.Ast = actual.b;
+            while (member_node != null) {
+                let member: *ast.Ast = member_node;
+                if (member.kind == ast.ast_public_modifier) member = member.a;
+                if (member.kind == ast.ast_fn_declaration
+                    && member.generic_parameters == null) {
+                    emit_function(generator, functions, member, actual.data_type.c_name);
+                }
+                member_node = member_node.next;
+            }
+        } else if (actual.kind == ast.ast_expression_statement
+            || actual.kind == ast.ast_block_statement
+            || actual.kind == ast.ast_if_statement
+            || actual.kind == ast.ast_switch_statement
+            || actual.kind == ast.ast_for_statement
+            || actual.kind == ast.ast_while_statement
+            || actual.kind == ast.ast_do_while_statement) {
+            emit_statement(generator, runtime, actual, 1);
+        }
+        declaration = declaration.next;
+    }
+
+    const typedefs_text: str = typedefs.to_string();
+    append(body, typedefs_text);
+    c.memory_free(typedefs_text as *void);
+    const prototypes_text: str = prototypes.to_string();
+    append(body, prototypes_text);
+    c.memory_free(prototypes_text as *void);
+    const definitions_text: str = definitions.to_string();
+    append(body, definitions_text);
+    c.memory_free(definitions_text as *void);
+    const variables_text: str = variables.to_string();
+    append(body, variables_text);
+    c.memory_free(variables_text as *void);
+    append(body, "void ");
+    append(body, state.module_name);
+    append(body, "_initializer(void);\n\n");
+    const functions_text: str = functions.to_string();
+    append(body, functions_text);
+    c.memory_free(functions_text as *void);
+    append(body, "void ");
+    append(body, state.module_name);
+    append(body, "_initializer(void) {\n");
+    append(body, "    static bool initialized = false;\n");
+    append(body, "    if (initialized) return;\n");
+    append(body, "    initialized = true;\n");
+    const runtime_text: str = runtime.to_string();
+    append(body, runtime_text);
+    c.memory_free(runtime_text as *void);
+    append(body, "}\n");
+    if (is_main) {
+        let main_function: *ast.Ast = null;
+        declaration = program.a;
+        while (declaration != null) {
+            let actual: *ast.Ast = declaration;
+            if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+            if (actual.kind == ast.ast_fn_declaration
+                && core_string.string_equal(actual.a.value, "main")) main_function = actual;
+            declaration = declaration.next;
+        }
+        if (main_function == null) {
+            compile_error(generator, program, "missing required function 'main'");
+        }
+        if (main_function.b == null) {
+            append(body, "\nint main(void) {\n");
+        } else {
+            append(body, "\nint main(int argc, char **argv) {\n");
+        }
+        if (state.gpa_runtime_required) {
+            append(body, "    crow_gpa_init(&crowc_gpa);\n");
+        }
+        append(body, dependency_initializers);
+        append(body, "    ");
+        append(body, state.module_name);
+        append(body, "_initializer();\n    ");
+        if (main_function.c.data_type.kind != typetag.type_void) {
+            if (state.gpa_runtime_required) {
+                append(body, "int crowc_main_result = ");
+            } else {
+                append(body, "return ");
+            }
+        }
+        append(body, state.module_name);
+        append(body, "_main(");
+        if (main_function.b != null) append(body, "argc, argv");
+        append(body, ");\n");
+        if (state.gpa_runtime_required) {
+            append(body, "    crow_gpa_deinit(&crowc_gpa);\n");
+        }
+        if (main_function.c.data_type.kind == typetag.type_void) {
+            append(body, "    return 0;\n");
+        } else if (state.gpa_runtime_required) {
+            append(body, "    return crowc_main_result;\n");
+        }
+        append(body, "}\n");
+    }
+    const body_text: str = body.to_string();
+    append_guarded_body(output, state.module_name, body_text);
+    c.memory_free(body_text as *void);
+    const result: str = output.to_string();
+    output.free();
+    body.free();
+    functions.free();
+    typedefs.free();
+    prototypes.free();
+    definitions.free();
+    variables.free();
+    runtime.free();
+    destroy_generator(generator);
+    return result;
+}
+
+pub fn generate_program(
+    state: *transformer.Transformer,
+    program: *ast.Ast,
+    is_main: bool
+): str {
+    return generate_program_internal(state, program, is_main, null);
+}
+
+fn path_was_generated(head: *GeneratedPath, path: str): bool {
+    let item: *GeneratedPath = head;
+    while (item != null) {
+        if (core_string.string_equal(item.path, path)) return true;
+        item = item.next;
+    }
+    return false;
+}
+
+fn merge_link_libraries(
+    destination: *transformer.Transformer,
+    source: *transformer.Transformer
+): void {
+    let library: *transformer.LinkLibrary = source.link_libraries;
+    while (library != null) {
+        transformer.add_link_library(destination, library.name);
+        library = library.next;
+    }
+}
+
+fn generate_module_dependencies(
+    module: *modules.Module,
+    visited: *GeneratedPath,
+    output: *stringbuilder.StringBuilder,
+    initializers: *stringbuilder.StringBuilder,
+    root_state: *transformer.Transformer
+): *GeneratedPath {
+    if (module == null || path_was_generated(visited, module.path)) return visited;
+    const marked: *GeneratedPath = new GeneratedPath {
+        path = module.path,
+        next = visited
+    };
+    let all_visited: *GeneratedPath = marked;
+    const module_state: *transformer.Transformer =
+        module.module_transformer as *transformer.Transformer;
+    if (!transformer.load_imports(module_state, module.program)) {
+        transformer.report_error(module_state);
+        return marked;
+    }
+    let child: *modules.Module = module_state.imports;
+    while (child != null) {
+        all_visited = generate_module_dependencies(
+            child, all_visited, output, initializers, root_state
+        );
+        child = child.next;
+    }
+    if (!transformer.transform_registered_bodies(module_state, module.program)) {
+        transformer.report_error(module_state);
+        return all_visited;
+    }
+    if (module_state.gpa_runtime_required) {
+        root_state.gpa_runtime_required = true;
+        if (root_state.gpa_runtime_header == null) {
+            root_state.gpa_runtime_header = module_state.gpa_runtime_header;
+            root_state.gpa_runtime_source = module_state.gpa_runtime_source;
+            root_state.owns_gpa_runtime_data = false;
+        }
+    }
+    const generated: str = generate_program_internal(
+        module_state, module.program, false, null
+    );
+    merge_link_libraries(root_state, module_state);
+    append(output, generated);
+    append(output, "\n");
+    c.memory_free(generated as *void);
+    append(initializers, "    ");
+    append(initializers, module.module_name);
+    append(initializers, "_initializer();\n");
+    return all_visited;
+}
+
+pub fn generate(
+    state: *transformer.Transformer,
+    program: *ast.Ast,
+    module_name: str,
+    is_main: bool
+): str {
+    if (!transformer.transform_program(state, program, module_name)) {
+        transformer.report_error(state);
+        return null;
+    }
+    const output: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    const initializers: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    let visited: *GeneratedPath = null;
+    let module: *modules.Module = state.imports;
+    while (module != null) {
+        visited = generate_module_dependencies(
+            module, visited, output, initializers, state
+        );
+        module = module.next;
+    }
+    const initializer_text: str = initializers.to_string();
+    const root: str = generate_program_internal(
+        state, program, is_main, initializer_text
+    );
+    c.memory_free(initializer_text as *void);
+    append(output, root);
+    c.memory_free(root as *void);
+    const generated: str = output.to_string();
+    output.free();
+    initializers.free();
+    let path: *GeneratedPath = visited;
+    while (path != null) {
+        const next: *GeneratedPath = path.next;
+        path.free();
+        path = next;
+    }
+    return generated;
+}

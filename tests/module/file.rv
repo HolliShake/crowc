@@ -59,9 +59,6 @@ fn return_array(): [10]i32 {
 
 import "../import_helper" as helper;
 
-include "../external.h" {
-    fn greet(): void;
-}
 
 fn main(): i32 {
     dd.tahol();
@@ -78,6 +75,7 @@ fn main(): i32 {
     helper.value;
     const vars:i32 = 100;
     my_arr.length();
-    greet();
+    v.free();
+
     return 1;
 }

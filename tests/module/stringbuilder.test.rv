@@ -1,5 +1,5 @@
-import "../../core/stringbuilder" as sb;
-import "../../core/io" as io;
+import "core:stringbuilder" as sb;
+import "core:io" as io;
 
 fn main(): i32 {
     let builder: sb.StringBuilder = sb.StringBuilder {};
