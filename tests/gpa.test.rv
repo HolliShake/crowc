@@ -7,7 +7,7 @@ import "core:c";
 
 fn main(): void {
    
-    const allocator: *gpa.GeneralPurposeAllocator = new gpa.GeneralPurposeAllocator{};
+    const allocator: gpa.GeneralPurposeAllocator = gpa.GeneralPurposeAllocator{};
 
     if (OSWIN) {
         io.println("Windows");
@@ -42,6 +42,5 @@ fn main(): void {
     }
 
     // allocator.release(v);
-    allocator.destroy();
-    allocator.free();
+ 
 }
