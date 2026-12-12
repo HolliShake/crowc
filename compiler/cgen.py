@@ -141,6 +141,76 @@ _STANDARD_HEADERS = (
     "<stdlib.h>",
 )
 
+_PLATFORM_HEADER = """\
+#if defined(_WIN32) || defined(_WIN64)
+#define OSWIN 1
+#else
+#define OSWIN 0
+#endif
+
+#if defined(__APPLE__) && defined(__MACH__)
+#define OSMAC 1
+#else
+#define OSMAC 0
+#endif
+
+#if defined(__linux__) || defined(__ANDROID__)
+#define OSLINUX 1
+#else
+#define OSLINUX 0
+#endif
+
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#define OSBSD 1
+#else
+#define OSBSD 0
+#endif
+
+#if defined(__ANDROID__)
+#define TERMUX 1
+#else
+#define TERMUX 0
+#endif
+
+#if UINTPTR_MAX == UINT32_MAX
+#define BIT32 1
+#define BIT64 0
+#elif UINTPTR_MAX == UINT64_MAX
+#define BIT32 0
+#define BIT64 1
+#else
+#define BIT32 0
+#define BIT64 0
+#endif
+
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+#define ARCH_X86 0
+#define ARCH_X86_64 1
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__i386__) || defined(_M_IX86)
+#define ARCH_X86 1
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 1
+#elif defined(__arm__) || defined(_M_ARM)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 1
+#define ARCH_AARCH64 0
+#else
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#endif
+"""
+
 _C_KEYWORDS = frozenset(
     """
     auto break case char const continue default do double else enum extern
@@ -731,6 +801,10 @@ def _array_definition(array_type: ArrayType) -> str:
         f"{_INDENT}size_t index;",
         "};",
     ])
+
+
+def _array_guard(array_type: ArrayType) -> str:
+    return f"CROW_ARRAY_{array_type.C().upper()}"
 
 
 def _array_helper_prototype(array_type: ArrayType) -> str:
@@ -1329,7 +1403,10 @@ def _include_section(program: Ast) -> str:
         for header in getattr(program, "include_headers", [])
         if header not in _STANDARD_HEADERS
     ]
-    return "\n".join(f"#include {header}" for header in (*_STANDARD_HEADERS, *extra))
+    includes = "\n".join(
+        f"#include {header}" for header in (*_STANDARD_HEADERS, *extra)
+    )
+    return f"{includes}\n\n{_PLATFORM_HEADER}"
 
 
 def _wrap_module(module_name: str, body: str) -> str:
@@ -1368,8 +1445,14 @@ def generate_program(
     # 2. Register array types.
     for array_type in program.array_types:
         name = array_type.C()
-        typedefs.append(f"typedef struct {name} {name};")
-        definitions[name] = (_array_definition(array_type), [array_type.element_type])
+        guard = _array_guard(array_type)
+        typedefs.append(
+            _guarded(f"typedef struct {name} {name};", f"{guard}_TYPEDEF")
+        )
+        definitions[name] = (
+            _guarded(_array_definition(array_type), f"{guard}_DEFINITION"),
+            [array_type.element_type],
+        )
 
     # 3. Generate functions, including methods collected from types.
     module_name = _get_module_name(p)
@@ -1388,16 +1471,41 @@ def generate_program(
 
     # Every array type gets a `__create` helper, like struct and union types.
     for array_type in program.array_types:
-        prototypes.append(_array_helper_prototype(array_type))
-        bodies.append(_array_helper_definition(array_type))
+        guard = _array_guard(array_type)
+        prototypes.append(
+            _guarded(_array_helper_prototype(array_type), f"{guard}_PROTOTYPE")
+        )
+        bodies.append(
+            _guarded(_array_helper_definition(array_type), f"{guard}_HELPERS")
+        )
 
     for array_type, result_type in getattr(program, "array_get_types", []):
-        prototypes.append(_array_get_helper_prototype(array_type, result_type))
-        bodies.append(_array_get_helper_definition(array_type, result_type))
+        guard = _array_guard(array_type)
+        prototypes.append(
+            _guarded(
+                _array_get_helper_prototype(array_type, result_type),
+                f"{guard}_GET_PROTOTYPE",
+            )
+        )
+        bodies.append(
+            _guarded(
+                _array_get_helper_definition(array_type, result_type),
+                f"{guard}_GET_HELPER",
+            )
+        )
 
     for array_type in getattr(program, "array_set_types", []):
-        prototypes.append(_array_set_helper_prototype(array_type))
-        bodies.append(_array_set_helper_definition(array_type))
+        guard = _array_guard(array_type)
+        prototypes.append(
+            _guarded(
+                _array_set_helper_prototype(array_type), f"{guard}_SET_PROTOTYPE"
+            )
+        )
+        bodies.append(
+            _guarded(
+                _array_set_helper_definition(array_type), f"{guard}_SET_HELPER"
+            )
+        )
 
     prototypes.append(f"void {init_name}(void);")
     bodies.append(_module_init(init_name, runtime))

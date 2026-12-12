@@ -130,8 +130,26 @@ fn register_builtin_types(state: *Transformer): void {
     register_builtin_type(state, "usize");
     register_builtin_type(state, "f32");
     register_builtin_type(state, "f64");
+    register_builtin_constant(state, "OSWIN");
+    register_builtin_constant(state, "OSMAC");
+    register_builtin_constant(state, "OSLINUX");
+    register_builtin_constant(state, "OSBSD");
+    register_builtin_constant(state, "TERMUX");
+    register_builtin_constant(state, "BIT32");
+    register_builtin_constant(state, "BIT64");
+    register_builtin_constant(state, "ARCH_X86");
+    register_builtin_constant(state, "ARCH_X86_64");
+    register_builtin_constant(state, "ARCH_ARM");
+    register_builtin_constant(state, "ARCH_AARCH64");
     if (scope.define(state.global_scope, "Error", state.error_type, true, false)) {
         scope.find_local(state.global_scope, "Error").is_type = true;
+    }
+}
+
+fn register_builtin_constant(state: *Transformer, name: str): void {
+    const data_type: *typetag.TypeTag = tracked_named_type(state, "bool");
+    if (data_type != null) {
+        scope.define(state.global_scope, name, data_type, true, false);
     }
 }
 

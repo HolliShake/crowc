@@ -9,10 +9,39 @@ fn main(): void {
    
     const allocator: *gpa.GeneralPurposeAllocator = new gpa.GeneralPurposeAllocator{};
 
-   
+    if (OSWIN) {
+        io.println("Windows");
+    } else if (OSMAC) {
+        io.println("MacOS");
+    } else if (OSLINUX) {
+        io.println("Linux");
+    } else if (OSBSD) {
+        io.println("BSD");
+    } else {
+        io.println("Unknown OS");
+    }
+
+    if (BIT32) {
+        io.println("32-bit");
+    } else if (BIT64) {
+        io.println("64-bit");
+    } else {
+        io.println("Unknown bitness");
+    }
+
+    if (ARCH_X86) {
+        io.println("x86");
+    } else if (ARCH_X86_64) {
+        io.println("x86_64");
+    } else if (ARCH_ARM) {
+        io.println("ARM");
+    } else if (ARCH_AARCH64) {
+        io.println("AArch64");
+    } else {
+        io.println("Unknown architecture");
+    }
 
     // allocator.release(v);
     allocator.destroy();
     allocator.free();
 }
-

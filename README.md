@@ -151,6 +151,21 @@ pub fn add(left: i32, right: i32): i32 {
 }
 ```
 
+The compiler provides target-platform boolean constants that can be used in
+conditions:
+
+```text
+if (OSWIN) {
+    // Windows-specific behavior
+}
+```
+
+Available OS constants are `OSWIN`, `OSMAC`, `OSLINUX`, `OSBSD`, and `TERMUX`.
+`BIT32` and `BIT64` report pointer width. Architecture constants are
+`ARCH_X86`, `ARCH_X86_64`, `ARCH_ARM`, and `ARCH_AARCH64`. They are evaluated
+by the C compiler for the generated program's target. `TERMUX` is true for
+Android targets, including Termux.
+
 Imports load `.rv` modules. A prefixed import such as `import "core:io" as io;`
 resolves relative to the script or executable directory as `core/io.rv`.
 Relative imports resolve from the importing file, for example

@@ -383,6 +383,75 @@ size_t crow_gpa_deinit(GeneralPurposeAllocator *gpa) {
 #include <string.h>
 #include <ctype.h>
 
+#if defined(_WIN32) || defined(_WIN64)
+#define OSWIN 1
+#else
+#define OSWIN 0
+#endif
+
+#if defined(__APPLE__) && defined(__MACH__)
+#define OSMAC 1
+#else
+#define OSMAC 0
+#endif
+
+#if defined(__linux__) || defined(__ANDROID__)
+#define OSLINUX 1
+#else
+#define OSLINUX 0
+#endif
+
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#define OSBSD 1
+#else
+#define OSBSD 0
+#endif
+
+#if defined(__ANDROID__)
+#define TERMUX 1
+#else
+#define TERMUX 0
+#endif
+
+#if UINTPTR_MAX == UINT32_MAX
+#define BIT32 1
+#define BIT64 0
+#elif UINTPTR_MAX == UINT64_MAX
+#define BIT32 0
+#define BIT64 1
+#else
+#define BIT32 0
+#define BIT64 0
+#endif
+
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+#define ARCH_X86 0
+#define ARCH_X86_64 1
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__i386__) || defined(_M_IX86)
+#define ARCH_X86 1
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 1
+#elif defined(__arm__) || defined(_M_ARM)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 1
+#define ARCH_AARCH64 0
+#else
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#endif
+
+
 #ifndef CROW_ERROR_TYPE_TYPEDEF
 #define CROW_ERROR_TYPE_TYPEDEF
 #line 1 "/home/andydevs69420/Documents/crowc/core/c.rv"
@@ -1043,6 +1112,75 @@ void c_initializer(void) {
 #include <stdio.h>
 #include <stdlib.h>
 
+#if defined(_WIN32) || defined(_WIN64)
+#define OSWIN 1
+#else
+#define OSWIN 0
+#endif
+
+#if defined(__APPLE__) && defined(__MACH__)
+#define OSMAC 1
+#else
+#define OSMAC 0
+#endif
+
+#if defined(__linux__) || defined(__ANDROID__)
+#define OSLINUX 1
+#else
+#define OSLINUX 0
+#endif
+
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#define OSBSD 1
+#else
+#define OSBSD 0
+#endif
+
+#if defined(__ANDROID__)
+#define TERMUX 1
+#else
+#define TERMUX 0
+#endif
+
+#if UINTPTR_MAX == UINT32_MAX
+#define BIT32 1
+#define BIT64 0
+#elif UINTPTR_MAX == UINT64_MAX
+#define BIT32 0
+#define BIT64 1
+#else
+#define BIT32 0
+#define BIT64 0
+#endif
+
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+#define ARCH_X86 0
+#define ARCH_X86_64 1
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__i386__) || defined(_M_IX86)
+#define ARCH_X86 1
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 1
+#elif defined(__arm__) || defined(_M_ARM)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 1
+#define ARCH_AARCH64 0
+#else
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#endif
+
+
 #line 17 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
 typedef struct gpa_FreeNode gpa_FreeNode;
 #line 21 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
@@ -1058,8 +1196,14 @@ typedef struct gpa_GeneralPurposeAllocator gpa_GeneralPurposeAllocator;
 #line 1 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
 typedef struct Error Error;
 #endif
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_TYPEDEF
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_TYPEDEF
 typedef struct Array_gpa_Bucket_9 Array_gpa_Bucket_9;
+#endif
+#ifndef CROW_ARRAY_ARRAY_UINT32_T_9_TYPEDEF
+#define CROW_ARRAY_ARRAY_UINT32_T_9_TYPEDEF
 typedef struct Array_uint32_t_9 Array_uint32_t_9;
+#endif
 
 #line 17 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
 gpa_FreeNode gpa_FreeNode__create(gpa_FreeNode i);
@@ -1126,10 +1270,16 @@ Error* Error__new(Error i);
 #line 1 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
 void Error_free(Error* self);
 #endif
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_PROTOTYPE
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_PROTOTYPE
 Array_gpa_Bucket_9 Array_gpa_Bucket_9__create(Array_gpa_Bucket_9 i);
 size_t Array_gpa_Bucket_9_length(Array_gpa_Bucket_9 i);
+#endif
+#ifndef CROW_ARRAY_ARRAY_UINT32_T_9_PROTOTYPE
+#define CROW_ARRAY_ARRAY_UINT32_T_9_PROTOTYPE
 Array_uint32_t_9 Array_uint32_t_9__create(Array_uint32_t_9 i);
 size_t Array_uint32_t_9_length(Array_uint32_t_9 i);
+#endif
 void gpa_initializer(void);
 
 #line 17 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
@@ -1163,11 +1313,14 @@ struct gpa_GpaAllocHeader {
     bool dynamic;
 };
 
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_DEFINITION
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_DEFINITION
 struct Array_gpa_Bucket_9 {
     gpa_Bucket elements[9];
     size_t capacity;
     size_t index;
 };
+#endif
 
 #line 54 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
 struct gpa_GeneralPurposeAllocator {
@@ -1193,11 +1346,14 @@ struct Error {
 };
 #endif
 
+#ifndef CROW_ARRAY_ARRAY_UINT32_T_9_DEFINITION
+#define CROW_ARRAY_ARRAY_UINT32_T_9_DEFINITION
 struct Array_uint32_t_9 {
     uint32_t elements[9];
     size_t capacity;
     size_t index;
 };
+#endif
 
 extern GeneralPurposeAllocator crowc_gpa;
 #line 41 "/home/andydevs69420/Documents/crowc/core/gpa/gpa.rv"
@@ -1498,6 +1654,8 @@ void Error_free(Error* self) {
 }
 #endif
 
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_HELPERS
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_HELPERS
 Array_gpa_Bucket_9 Array_gpa_Bucket_9__create(Array_gpa_Bucket_9 i) {
     Array_gpa_Bucket_9 instance = i;
     return instance;
@@ -1505,7 +1663,10 @@ Array_gpa_Bucket_9 Array_gpa_Bucket_9__create(Array_gpa_Bucket_9 i) {
 size_t Array_gpa_Bucket_9_length(Array_gpa_Bucket_9 i) {
     return i.capacity;
 }
+#endif
 
+#ifndef CROW_ARRAY_ARRAY_UINT32_T_9_HELPERS
+#define CROW_ARRAY_ARRAY_UINT32_T_9_HELPERS
 Array_uint32_t_9 Array_uint32_t_9__create(Array_uint32_t_9 i) {
     Array_uint32_t_9 instance = i;
     return instance;
@@ -1513,6 +1674,7 @@ Array_uint32_t_9 Array_uint32_t_9__create(Array_uint32_t_9 i) {
 size_t Array_uint32_t_9_length(Array_uint32_t_9 i) {
     return i.capacity;
 }
+#endif
 
 void gpa_initializer(void) {
     static bool initialized = false;
@@ -1535,6 +1697,75 @@ void gpa_initializer(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#if defined(_WIN32) || defined(_WIN64)
+#define OSWIN 1
+#else
+#define OSWIN 0
+#endif
+
+#if defined(__APPLE__) && defined(__MACH__)
+#define OSMAC 1
+#else
+#define OSMAC 0
+#endif
+
+#if defined(__linux__) || defined(__ANDROID__)
+#define OSLINUX 1
+#else
+#define OSLINUX 0
+#endif
+
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#define OSBSD 1
+#else
+#define OSBSD 0
+#endif
+
+#if defined(__ANDROID__)
+#define TERMUX 1
+#else
+#define TERMUX 0
+#endif
+
+#if UINTPTR_MAX == UINT32_MAX
+#define BIT32 1
+#define BIT64 0
+#elif UINTPTR_MAX == UINT64_MAX
+#define BIT32 0
+#define BIT64 1
+#else
+#define BIT32 0
+#define BIT64 0
+#endif
+
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+#define ARCH_X86 0
+#define ARCH_X86_64 1
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__i386__) || defined(_M_IX86)
+#define ARCH_X86 1
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 1
+#elif defined(__arm__) || defined(_M_ARM)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 1
+#define ARCH_AARCH64 0
+#else
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#endif
+
 
 #ifndef CROW_ERROR_TYPE_TYPEDEF
 #define CROW_ERROR_TYPE_TYPEDEF
@@ -1730,12 +1961,84 @@ void io_initializer(void) {
 #include <stdio.h>
 #include <stdlib.h>
 
+#if defined(_WIN32) || defined(_WIN64)
+#define OSWIN 1
+#else
+#define OSWIN 0
+#endif
+
+#if defined(__APPLE__) && defined(__MACH__)
+#define OSMAC 1
+#else
+#define OSMAC 0
+#endif
+
+#if defined(__linux__) || defined(__ANDROID__)
+#define OSLINUX 1
+#else
+#define OSLINUX 0
+#endif
+
+#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#define OSBSD 1
+#else
+#define OSBSD 0
+#endif
+
+#if defined(__ANDROID__)
+#define TERMUX 1
+#else
+#define TERMUX 0
+#endif
+
+#if UINTPTR_MAX == UINT32_MAX
+#define BIT32 1
+#define BIT64 0
+#elif UINTPTR_MAX == UINT64_MAX
+#define BIT32 0
+#define BIT64 1
+#else
+#define BIT32 0
+#define BIT64 0
+#endif
+
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+#define ARCH_X86 0
+#define ARCH_X86_64 1
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__i386__) || defined(_M_IX86)
+#define ARCH_X86 1
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 1
+#elif defined(__arm__) || defined(_M_ARM)
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 1
+#define ARCH_AARCH64 0
+#else
+#define ARCH_X86 0
+#define ARCH_X86_64 0
+#define ARCH_ARM 0
+#define ARCH_AARCH64 0
+#endif
+
+
 #ifndef CROW_ERROR_TYPE_TYPEDEF
 #define CROW_ERROR_TYPE_TYPEDEF
 #line 1 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
 typedef struct Error Error;
 #endif
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_TYPEDEF
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_TYPEDEF
 typedef struct Array_gpa_Bucket_9 Array_gpa_Bucket_9;
+#endif
 
 #line 8 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
 void gpa_test_main(void);
@@ -1754,8 +2057,11 @@ Error* Error__new(Error i);
 #line 1 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
 void Error_free(Error* self);
 #endif
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_PROTOTYPE
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_PROTOTYPE
 Array_gpa_Bucket_9 Array_gpa_Bucket_9__create(Array_gpa_Bucket_9 i);
 size_t Array_gpa_Bucket_9_length(Array_gpa_Bucket_9 i);
+#endif
 void gpa_test_initializer(void);
 
 #ifndef CROW_ERROR_TYPE_DEFINITION
@@ -1770,11 +2076,14 @@ struct Error {
 };
 #endif
 
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_DEFINITION
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_DEFINITION
 struct Array_gpa_Bucket_9 {
     gpa_Bucket elements[9];
     size_t capacity;
     size_t index;
 };
+#endif
 
 GeneralPurposeAllocator crowc_gpa;
 
@@ -1782,9 +2091,26 @@ GeneralPurposeAllocator crowc_gpa;
 void gpa_test_main(void) {
     #line 10 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
     gpa_GeneralPurposeAllocator* const allocator = gpa_GeneralPurposeAllocator__new((gpa_GeneralPurposeAllocator){.buckets = {.capacity = 9, .index = 0}}, false, false, false, false, false, false, false);
-    #line 15 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+    #line 12 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+    if (OSWIN) {
+        #line 13 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+        io_println("Windows");
+    } else if (OSMAC) {
+        #line 15 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+        io_println("MacOS");
+    } else if (OSLINUX) {
+        #line 17 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+        io_println("Linux");
+    } else if (OSBSD) {
+        #line 19 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+        io_println("BSD");
+    } else {
+        #line 21 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+        io_println("Unknown OS");
+    }
+    #line 25 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
     gpa_GeneralPurposeAllocator_destroy(allocator);
-    #line 16 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
+    #line 26 "/home/andydevs69420/Documents/crowc/tests/gpa.test.rv"
     gpa_GeneralPurposeAllocator_free(allocator);
 }
 
@@ -1823,6 +2149,8 @@ void Error_free(Error* self) {
 }
 #endif
 
+#ifndef CROW_ARRAY_ARRAY_GPA_BUCKET_9_HELPERS
+#define CROW_ARRAY_ARRAY_GPA_BUCKET_9_HELPERS
 Array_gpa_Bucket_9 Array_gpa_Bucket_9__create(Array_gpa_Bucket_9 i) {
     Array_gpa_Bucket_9 instance = i;
     return instance;
@@ -1830,6 +2158,7 @@ Array_gpa_Bucket_9 Array_gpa_Bucket_9__create(Array_gpa_Bucket_9 i) {
 size_t Array_gpa_Bucket_9_length(Array_gpa_Bucket_9 i) {
     return i.capacity;
 }
+#endif
 
 void gpa_test_initializer(void) {
     static bool initialized = false;

@@ -119,6 +119,20 @@ _UNSIGNED_INT_TYPES: dict[str, TypeTag] = {
     "usize": USize(),
 }
 
+_PLATFORM_CONSTANTS = (
+    "OSWIN",
+    "OSMAC",
+    "OSLINUX",
+    "OSBSD",
+    "TERMUX",
+    "BIT32",
+    "BIT64",
+    "ARCH_X86",
+    "ARCH_X86_64",
+    "ARCH_ARM",
+    "ARCH_AARCH64",
+)
+
 # These share their AstType with the literals, but here the node is a type.
 _NAMED_TYPES: dict[AstType, type[TypeTag]] = {
     AstType.BOOL: Bool,
@@ -4115,6 +4129,8 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
 
     scope = Scope(ScopeType.GLOBAL)
     t.global_scope = scope
+    for name in _PLATFORM_CONSTANTS:
+        _declare_constant(scope, name, Bool(), ast.position)
 
     declarations = _prepare_declarations(p, t, scope, ast)
     _check_reserved_global_names(p, declarations)
