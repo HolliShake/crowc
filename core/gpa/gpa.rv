@@ -4,12 +4,89 @@
 //
 // General-purpose allocator with leak reporting on destroy.
 
+import "core:c";
+
 include "gpa.h" {
     fn crow_gpa_create(): *void;
     fn crow_gpa_destroy(gpa: *void): usize;
     fn crow_gpa_alloc(gpa: *void, size: usize): *void;
     fn crow_gpa_free(gpa: *void, ptr: *void): void;
     fn crow_gpa_realloc(gpa: *void, ptr: *void, new_size: usize): *void;
+}
+
+pub struct FreeNode {
+
+}
+
+pub struct Slab {
+    pub next: *Slab;
+    pub base: *void; /* pointer returned by malloc, for freeing the slab */
+}
+
+struct Bucket {
+	pub slot_payload_size: usize; /* usable bytes per slot in this bucket */
+	pub free_list:         *FreeNode;
+	pub slabs:             *Slab;
+	pub slots_per_slab:    usize;
+}
+
+pub struct GpaAllocHeader {
+    pub prev:         *GpaAllocHeader;
+    pub next:         *GpaAllocHeader;
+    pub size:         usize;
+    pub bucket_index: i32; /* -1 IF THIS IS A LARGE ALLOCATION (direct malloc from C) */
+    pub magic:        u32; /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+}
+
+const GPA_NUM_BUCKETS:    i32 = 9;
+const GPA_MAGIC_ALIVE:    u64 = 2702229505;
+const GPA_MAGIC_FREED:    u64 = 3735928559;
+const GPA_SLOTS_PER_SLAB: u32 = 64;
+const GPA_POISON_ALLOC:   i32 = 170;
+const GPA_POISON_FREE:    i32 = 221;
+const GPA_HEADER_SIZE:  usize = (sizeof(GpaAllocHeader));
+
+const GPA_BUCKET_SIZES: [9]u32 = [ // WHERE 9 is 'const GPA_NUM_BUCKETS'
+    16, 32, 64, 128, 256, 512, 1024, 2048, 4096
+];
+
+
+pub struct GeneralPurposeAllocator {
+    buckets:   [9]Bucket;
+	live_list: *GpaAllocHeader; /* doubly linked list of all live allocations */
+
+	/* stats */
+	live_allocations:      usize;
+	total_bytes_requested: usize; /* currently live, requested bytes        */
+	total_bytes_from_os:   usize; /* malloc'd for slabs + large allocs      */
+	alloc_count:           usize; /* lifetime count of crow_gpa_alloc calls */
+	free_count:            usize; /* lifetime count of crow_gpa_free calls  */
+
+    fn construct(): void {
+        
+        for (let i: i32 = 0; i < GPA_NUM_BUCKETS; i++) {
+            self.buckets[i].slot_payload_size = GPA_BUCKET_SIZES[i];
+            self.buckets[i].free_list = null;
+            self.buckets[i].slabs = null;
+            self.buckets[i].slots_per_slab = GPA_SLOTS_PER_SLAB;
+        }
+    }
+
+    pub fn destroy(): usize {
+        return 0;
+    }
+
+    pub fn allocate(size: usize): *void {
+       return null;
+    }
+
+    pub fn release(ptr: *void): void {
+       return;
+    }
+
+    pub fn resize(ptr: *void, new_size: usize): *void {
+       return null;
+    }
 }
 
 pub fn create(): *void {

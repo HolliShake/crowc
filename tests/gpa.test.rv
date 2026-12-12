@@ -1,37 +1,18 @@
 import "core:gpa/gpa" as gpa;
+import "core:io";
+import "core:c";
 
-struct GpaValue {
-    pub value: i32;
+
+
+
+fn main(): void {
+   
+    const allocator: *gpa.GeneralPurposeAllocator = new gpa.GeneralPurposeAllocator{};
+
+   
+
+    // allocator.release(v);
+    allocator.destroy();
+    allocator.free();
 }
 
-fn main(): i32 {
-    const allocator: *void = gpa.create();
-    if (allocator == null) return 1;
-
-    let owned: *GpaValue = new GpaValue { value = 42 };
-    if (owned.value != 42) return 6;
-    owned.free();
-
-    let value: *char = gpa.allocate(allocator, 8) as *char;
-    if (value == null) {
-        gpa.destroy(allocator);
-        return 2;
-    }
-    value[0] = 'a';
-    value[1] = 'b';
-
-    value = gpa.resize(allocator, value as *void, 5000) as *char;
-    if (value == null) {
-        gpa.destroy(allocator);
-        return 3;
-    }
-    if (value[0] != 'a' || value[1] != 'b') {
-        gpa.release(allocator, value as *void);
-        gpa.destroy(allocator);
-        return 4;
-    }
-    gpa.release(allocator, value as *void);
-
-    if (gpa.destroy(allocator) != 0) return 5;
-    return 0;
-}

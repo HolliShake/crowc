@@ -157,7 +157,7 @@ _SOURCE_ESCAPES = {
 _ESCAPE_PATTERN = re.compile(r"\\(u.{4}|U.{8}|.)")
 
 # Lowercase words joined by single underscores, e.g. `read_line` or `x2`.
-_SNAKE_CASE_PATTERN = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
+_SNAKE_CASE_PATTERN = re.compile(r"[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)*")
 
 _COMPARISONS = frozenset(
     {
@@ -632,10 +632,6 @@ def _get_module_type(
     module: Module, t: Transformer, s: Scope, export_name: str
 ) -> TypeTag | None:
     """Return a struct or union that `module` exports, building it once."""
-    cached_type = module.types.get(export_name)
-    if isinstance(cached_type, TypeTag):
-        return cached_type
-
     declaration = module.exports.get(export_name)
     if declaration is None or declaration.ast_type not in (
         AstType.STRUCT_DECLARATION,
@@ -645,35 +641,86 @@ def _get_module_type(
     if declaration.ast_type == AstType.STRUCT_DECLARATION and declaration.c is not None:
         return None
 
-    declaration.b = _link_nodes(_unwrap_public(declaration.b))
-    temporary_scope = Scope(ScopeType.GLOBAL, s)
-    if declaration.ast_type == AstType.STRUCT_DECLARATION:
-        _forward_struct_declaration(
-            module.parser,
-            t,
-            temporary_scope,
-            declaration,
-            module_context=module,
+    cached_type = module.types.get(export_name)
+    if isinstance(cached_type, TypeTag):
+        return cached_type
+
+    _register_module_types(module, t, s)
+    registered_type = module.types.get(export_name)
+    return registered_type if isinstance(registered_type, TypeTag) else None
+
+
+def _register_module_types(module: Module, t: Transformer, s: Scope) -> None:
+    """Register every non-generic module type before resolving any member types."""
+    if module.types_registered:
+        return
+
+    module_scope = Scope(ScopeType.GLOBAL, s)
+    declarations = []
+    for node in _iter_nodes(module.ast.a):
+        is_public = node.ast_type == AstType.PUBLIC_MODIFIER
+        declaration = node.a if is_public else node
+        if declaration.ast_type not in (
+            AstType.STRUCT_DECLARATION,
+            AstType.UNION_DECLARATION,
+        ):
+            continue
+        if declaration.ast_type == AstType.STRUCT_DECLARATION and declaration.c is not None:
+            continue
+
+        declaration.is_public = is_public
+        declaration.b = _link_nodes(_unwrap_public(declaration.b))
+        _validate_unique_members(module.parser, declaration.b)
+        name = declaration.a.value
+        _check_type_name(module.parser, declaration.a)
+        if module_scope.exists(name, recurse=False):
+            _type_error(
+                module.parser,
+                declaration.a,
+                f"type '{name}' already exists in scope",
+            )
+
+        module_name = module.module_name
+        if declaration.ast_type == AstType.STRUCT_DECLARATION:
+            data_type = StructType(
+                module_name, name, [], is_public=is_public
+            )
+        else:
+            data_type = UnionType(
+                module_name, name, [], is_public=is_public
+            )
+        _declare_type_name(
+            module_scope,
+            name,
+            data_type,
+            declaration.position,
+            file_name=module_name,
         )
-    else:
-        _forward_union_declaration(
-            module.parser,
-            t,
-            temporary_scope,
-            declaration,
-            module_context=module,
-        )
+        module.types[name] = data_type
+        declarations.append(declaration)
 
-    variable = temporary_scope.retrieve(export_name)
-    if variable is None or type(variable.type_tag) is not TypeDef:
-        return None
-
-    imported_type = variable.type_tag.type_tag
-    if imported_type is None:
-        return None
-
-    module.types[export_name] = imported_type
-    return imported_type
+    module.type_scope = module_scope
+    module.types_registered = True
+    for declaration in declarations:
+        data_type = module.types[declaration.a.value]
+        if declaration.ast_type == AstType.STRUCT_DECLARATION:
+            _forward_struct_declaration(
+                module.parser,
+                t,
+                module_scope,
+                declaration,
+                existing_type=data_type,
+                module_context=module,
+            )
+        else:
+            _forward_union_declaration(
+                module.parser,
+                t,
+                module_scope,
+                declaration,
+                existing_type=data_type,
+                module_context=module,
+            )
 
 
 # endregion
@@ -908,6 +955,15 @@ def _get_named_type(
         return parameter_type
 
     if module is not None:
+        _register_module_types(module, t, s)
+        if module.type_scope is not None:
+            module_variable = module.type_scope.retrieve(name)
+            if (
+                module_variable is not None
+                and isinstance(module_variable.type_tag, TypeDef)
+            ):
+                return module_variable.type_tag.type_tag
+
         imported_type = _get_module_type(module, t, s, name)
         if imported_type is not None:
             return imported_type
@@ -3243,7 +3299,12 @@ def _forward_struct_declaration(
     if existing_type is None:
         _check_type_name(p, ast.a)
     struct_name = ast.a.value
-    if s.exists(struct_name, recurse=False):
+    existing_variable = s.variables.get(struct_name)
+    if existing_variable is not None and (
+        existing_type is None
+        or not isinstance(existing_variable.type_tag, TypeDef)
+        or existing_variable.type_tag.type_tag is not existing_type
+    ):
         _type_error(p, ast.a, f"struct '{struct_name}' already exists in scope")
 
     struct_scope = Scope(ScopeType.STRUCT, s)
@@ -3262,7 +3323,10 @@ def _forward_struct_declaration(
     )
 
     # Registered before its fields are resolved, so it may refer to itself.
-    _declare_type_name(s, struct_name, struct_type, ast.position, file_name=module_name)
+    if existing_variable is None:
+        _declare_type_name(
+            s, struct_name, struct_type, ast.position, file_name=module_name
+        )
 
     for member in _iter_nodes(ast.b):
         if member.ast_type == AstType.FN_DECLARATION:
@@ -3298,6 +3362,7 @@ def _forward_union_declaration(
     t: Transformer,
     s: Scope,
     ast: Ast,
+    existing_type: UnionType | None = None,
     module_context: Module | None = None,
 ) -> None:
     """Register a union type in scope before the transform pass."""
@@ -3305,13 +3370,19 @@ def _forward_union_declaration(
 
     _check_type_name(p, ast.a)
     union_name = ast.a.value
-    if s.exists(union_name, recurse=False):
+    existing_variable = s.variables.get(union_name)
+    if existing_variable is not None and (
+        existing_type is None
+        or not isinstance(existing_variable.type_tag, TypeDef)
+        or existing_variable.type_tag.type_tag is not existing_type
+    ):
         _type_error(p, ast.a, f"union '{union_name}' already exists in scope")
 
     union_scope = Scope(ScopeType.UNION, s)
     module_name = _get_module_name(p)
-    fields = []
-    union_type = UnionType(
+    fields = [] if existing_type is None else existing_type.fields
+    fields.clear()
+    union_type = existing_type or UnionType(
         module_name, union_name, fields, is_public=ast.is_public
     )
 
@@ -3324,7 +3395,8 @@ def _forward_union_declaration(
             UnionType.UnionField(member.a.value, field_type, member.is_public)
         )
 
-    _declare_type_name(s, union_name, union_type, ast.position, file_name=module_name)
+    if existing_variable is None:
+        _declare_type_name(s, union_name, union_type, ast.position, file_name=module_name)
 
 
 def _transform_method(

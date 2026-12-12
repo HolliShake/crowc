@@ -924,7 +924,7 @@ pub fn resolve_type(
             return generic_type;
         }
         const variable: *scope.Variable = scope.find(current_scope, node.value);
-        if (variable == null) return null;
+        if (variable == null || !variable.is_type) return null;
         if (core_string.string_equal(node.value, "Error")
             && !load_gpa_runtime(state, node)) return null;
         node.data_type = variable.data_type;

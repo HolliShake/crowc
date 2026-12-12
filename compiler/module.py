@@ -9,6 +9,7 @@ from compiler.error import raise_compile_error
 from compiler.keyword import is_keyword
 from compiler.parser import parser, parse
 from compiler.position import Position
+from compiler.scope import Scope
 from compiler.source_file import SourceFile
 
 
@@ -23,6 +24,8 @@ class Module:
     dependencies: list["Module"]
     exports: dict[str, Ast]
     types: dict[str, object]
+    type_scope: Scope | None = None
+    types_registered: bool = False
     imports: dict[str, "Module"] = field(default_factory=dict)
     generic_structs: dict[str, Ast] = field(default_factory=dict)
     include_declarations: list[Ast] = field(default_factory=list)
