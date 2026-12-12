@@ -1697,6 +1697,14 @@ pub fn answer(): i32 {
 pub fn greet(name: str): void {
     printf("Hello, %s\n", name);
 }</code></pre>
+            <p>Add <code>as alias</code> to a C function prototype to register an additional source-level name and emit a
+              module-qualified macro from that alias to the declared C name; the original name remains available. For
+              example, an alias of <code>c_memcpy</code> in module <code>c</code> emits
+              <code>#define c_c_memcpy memcpy</code>, so source calls to <code>c_memcpy(...)</code> call
+              <code>memcpy(...)</code>.</p>
+            <pre data-title="Aliasing a C function"><code>include "&lt;string.h&gt;" {
+    fn memcpy(dst: *void, src: *void, n: usize): *void as c_memcpy;
+}</code></pre>
             <p>The header is emitted into generated C and declared C names become available in this source module. For a
               local header, use <code>include "./local.h" { ... }</code>; an existing relative header is resolved from
               the directory containing the CROWC source file. Header declarations are local to the including source, not
@@ -2254,7 +2262,7 @@ fn main(): i32 {
               compiler-generated struct behavior. Avoid using them as ordinary identifiers.</p>
             <h3>Frequently used grammar shapes</h3>
             <pre data-title="Syntax reference"><code>import "path-or-prefix:module" as alias;
-include "header.h" { fn external(arg: i32): i32; }
+include "header.h" { fn external(arg: i32): i32 as c_external; }
 pub fn name(arg: Type): ReturnType { ... }
 struct Name&lt;T&gt; { field: T; }
 union Name { field: Type; }

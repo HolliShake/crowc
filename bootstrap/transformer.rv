@@ -4,6 +4,7 @@ import "./typetag.rv" as typetag;
 import "./source_file.rv" as source_file;
 import "./error.rv" as error;
 import "./parser.rv" as parser;
+import "./keyword.rv" as keyword;
 import "./module.rv" as modules;
 import "core:file/fileio" as fileio;
 import "core:c" as c;
@@ -116,20 +117,20 @@ pub fn create_transformer(): *Transformer {
 }
 
 fn register_builtin_types(state: *Transformer): void {
-    register_builtin_type(state, "bool");
-    register_builtin_type(state, "char");
-    register_builtin_type(state, "str");
-    register_builtin_type(state, "i8");
-    register_builtin_type(state, "i16");
-    register_builtin_type(state, "i32");
-    register_builtin_type(state, "i64");
-    register_builtin_type(state, "u8");
-    register_builtin_type(state, "u16");
-    register_builtin_type(state, "u32");
-    register_builtin_type(state, "u64");
-    register_builtin_type(state, "usize");
-    register_builtin_type(state, "f32");
-    register_builtin_type(state, "f64");
+    register_builtin_type(state, keyword.key_bool);
+    register_builtin_type(state, keyword.key_char);
+    register_builtin_type(state, keyword.key_str);
+    register_builtin_type(state, keyword.key_i8);
+    register_builtin_type(state, keyword.key_i16);
+    register_builtin_type(state, keyword.key_i32);
+    register_builtin_type(state, keyword.key_i64);
+    register_builtin_type(state, keyword.key_u8);
+    register_builtin_type(state, keyword.key_u16);
+    register_builtin_type(state, keyword.key_u32);
+    register_builtin_type(state, keyword.key_u64);
+    register_builtin_type(state, keyword.key_usize);
+    register_builtin_type(state, keyword.key_f32);
+    register_builtin_type(state, keyword.key_f64);
     register_builtin_constant(state, "OSWIN");
     register_builtin_constant(state, "OSMAC");
     register_builtin_constant(state, "OSLINUX");
@@ -147,7 +148,7 @@ fn register_builtin_types(state: *Transformer): void {
 }
 
 fn register_builtin_constant(state: *Transformer, name: str): void {
-    const data_type: *typetag.TypeTag = tracked_named_type(state, "bool");
+    const data_type: *typetag.TypeTag = tracked_named_type(state, keyword.key_bool);
     if (data_type != null) {
         scope.define(state.global_scope, name, data_type, true, false);
     }
@@ -1187,7 +1188,7 @@ fn promoted_type(
     data_type: *typetag.TypeTag
 ): *typetag.TypeTag {
     if (is_integer(data_type) && data_type.byte_size < 4) {
-        return tracked_named_type(state, "i32");
+        return tracked_named_type(state, keyword.key_i32);
     }
     return data_type;
 }
@@ -1198,10 +1199,10 @@ fn common_number_type(
     right: *typetag.TypeTag
 ): *typetag.TypeTag {
     if (left.kind == typetag.type_double || right.kind == typetag.type_double) {
-        return tracked_named_type(state, "f64");
+        return tracked_named_type(state, keyword.key_f64);
     }
     if (left.kind == typetag.type_float || right.kind == typetag.type_float) {
-        return tracked_named_type(state, "f32");
+        return tracked_named_type(state, keyword.key_f32);
     }
     left = promoted_type(state, left);
     right = promoted_type(state, right);
@@ -1221,9 +1222,9 @@ fn common_number_type(
 
 fn integer_literal_type(state: *Transformer, node: *ast.Ast): *typetag.TypeTag {
     const number: u64 = c.parse_u64_ex(node.value, null, 0);
-    if (number <= 2147483647) return tracked_named_type(state, "i32");
-    if (number <= 9223372036854775807) return tracked_named_type(state, "i64");
-    return tracked_named_type(state, "u64");
+    if (number <= 2147483647) return tracked_named_type(state, keyword.key_i32);
+    if (number <= 9223372036854775807) return tracked_named_type(state, keyword.key_i64);
+    return tracked_named_type(state, keyword.key_u64);
 }
 
 fn adapt_literal(
@@ -1314,17 +1315,17 @@ fn visit_binary_expression(
 
     if (node.kind == ast.ast_logand || node.kind == ast.ast_logor) {
         if (is_scalar(left) && is_scalar(right)) {
-            node.data_type = tracked_named_type(state, "bool");
+            node.data_type = tracked_named_type(state, keyword.key_bool);
             return node;
         }
     } else if (node.kind == ast.ast_bineq || node.kind == ast.ast_binneq) {
         if (numbers || pointers || chars || bools) {
-            node.data_type = tracked_named_type(state, "bool");
+            node.data_type = tracked_named_type(state, keyword.key_bool);
             return node;
         }
     } else if (is_comparison(node.kind)) {
         if (numbers || pointers || chars) {
-            node.data_type = tracked_named_type(state, "bool");
+            node.data_type = tracked_named_type(state, keyword.key_bool);
             return node;
         }
     } else if (node.kind == ast.ast_binadd || node.kind == ast.ast_binsub) {
@@ -1337,7 +1338,7 @@ fn visit_binary_expression(
             return node;
         }
         if (node.kind == ast.ast_binsub && pointers && typetag.same_type(left, right)) {
-            node.data_type = tracked_named_type(state, "i64");
+            node.data_type = tracked_named_type(state, keyword.key_i64);
             return node;
         }
     }
@@ -1790,7 +1791,9 @@ fn transform_intrinsic_call(
     }
     if (is_error) {
         if (!load_gpa_runtime(state, call)) return null;
-        if (!typetag.can_store(tracked_named_type(state, "str"), call.b.data_type)) {
+        if (!typetag.can_store(
+            tracked_named_type(state, keyword.key_str), call.b.data_type
+        )) {
             set_error(state, call.b, "error message must be a string");
             return null;
         }
@@ -1803,7 +1806,7 @@ fn transform_intrinsic_call(
             return null;
         }
         call.panic_call = true;
-        call.data_type = tracked_named_type(state, "void");
+        call.data_type = tracked_named_type(state, keyword.key_void);
         state.panic_used = true;
     }
     return call;
@@ -1825,7 +1828,7 @@ fn transform_method_call(
             set_error(state, call, "array.length takes no arguments");
             return null;
         }
-        call.data_type = tracked_named_type(state, "usize");
+        call.data_type = tracked_named_type(state, keyword.key_usize);
         return call;
     }
     if (owner.kind == typetag.type_array
@@ -1861,7 +1864,7 @@ fn transform_method_call(
         }
         member.a = receiver;
         call.array_helper = "set";
-        call.data_type = tracked_named_type(state, "bool");
+        call.data_type = tracked_named_type(state, keyword.key_bool);
         return call;
     }
     const receiver_is_pointer: bool = owner.kind == typetag.type_pointer;
@@ -1875,7 +1878,9 @@ fn transform_method_call(
     const intrinsic_free: bool = method_field == null
         && core_string.string_equal(member.b.value, "free");
     if (intrinsic_free) {
-        method = tracked_function_type(state, tracked_named_type(state, "void"));
+        method = tracked_function_type(
+            state, tracked_named_type(state, keyword.key_void)
+        );
         method.method_name = "free";
         typetag.append_parameter(method, "self", tracked_pointer_type(state, owner));
     } else if (method_field != null) method = method_field.data_type;
@@ -2010,25 +2015,27 @@ pub fn transform_expression(
         return node;
     }
     if (node.kind == ast.ast_num) {
-        node.data_type = tracked_named_type(state, "f64");
+        node.data_type = tracked_named_type(state, keyword.key_f64);
         return node;
     }
     if (node.kind == ast.ast_str) {
         if (node.value != null && node.value[0] == '\'') {
-            node.data_type = tracked_named_type(state, "char");
-        } else node.data_type = tracked_named_type(state, "str");
+            node.data_type = tracked_named_type(state, keyword.key_char);
+        } else node.data_type = tracked_named_type(state, keyword.key_str);
         return node;
     }
     if (node.kind == ast.ast_bool) {
-        node.data_type = tracked_named_type(state, "bool");
+        node.data_type = tracked_named_type(state, keyword.key_bool);
         return node;
     }
     if (node.kind == ast.ast_char) {
-        node.data_type = tracked_named_type(state, "char");
+        node.data_type = tracked_named_type(state, keyword.key_char);
         return node;
     }
     if (node.kind == ast.ast_null) {
-        node.data_type = tracked_pointer_type(state, tracked_named_type(state, "void"));
+        node.data_type = tracked_pointer_type(
+            state, tracked_named_type(state, keyword.key_void)
+        );
         return node;
     }
     if (node.kind == ast.ast_array) {
@@ -2045,7 +2052,7 @@ pub fn transform_expression(
             set_error(state, node.a, "sizeof requires a valid type");
             return null;
         }
-        node.data_type = tracked_named_type(state, "usize");
+        node.data_type = tracked_named_type(state, keyword.key_usize);
         return node;
     }
     if (node.kind == ast.ast_struct_literal) {
@@ -2077,7 +2084,7 @@ pub fn transform_expression(
             return node;
         }
         if (container.kind == typetag.type_str) {
-            node.data_type = tracked_named_type(state, "char");
+            node.data_type = tracked_named_type(state, keyword.key_char);
             node.is_const = true;
             return node;
         }
@@ -2130,7 +2137,7 @@ pub fn transform_expression(
             node.data_type = tracked_pointer_type(state, node.a.data_type);
         } else if (node.kind == ast.ast_unarydereference) {
             if (node.a.data_type.kind == typetag.type_str) {
-                node.data_type = tracked_named_type(state, "char");
+                node.data_type = tracked_named_type(state, keyword.key_char);
                 node.is_const = true;
             } else if (node.a.data_type.kind == typetag.type_pointer
                 && node.a.data_type.element_type.kind != typetag.type_void) {
@@ -2144,7 +2151,7 @@ pub fn transform_expression(
                 set_error(state, node, "logical negation requires a scalar operand");
                 return null;
             }
-            node.data_type = tracked_named_type(state, "bool");
+            node.data_type = tracked_named_type(state, keyword.key_bool);
         } else if (node.kind == ast.ast_unaryplus || node.kind == ast.ast_unaryminus) {
             if (!is_number(node.a.data_type)) {
                 set_error(state, node, "numeric unary operator requires a number");
@@ -2355,6 +2362,26 @@ fn register_c_include(
                 true
             )) return false;
             scope.find_local(state.global_scope, declaration.a.value).is_external = true;
+            if (declaration.c_alias != null
+                && !core_string.string_equal(
+                    declaration.c_alias, declaration.a.value
+                )) {
+                if (!scope.define(
+                    state.global_scope,
+                    declaration.c_alias,
+                    function,
+                    true,
+                    true
+                )) {
+                    set_error(state, declaration, "C function alias already exists in scope");
+                    return false;
+                }
+                const alias_variable: *scope.Variable = scope.find_local(
+                    state.global_scope, declaration.c_alias
+                );
+                alias_variable.file_name = state.module_name;
+                alias_variable.is_external = true;
+            }
         } else if (declaration.kind == ast.ast_var_declaration
             || declaration.kind == ast.ast_const_declaration) {
             const is_const: bool = declaration.kind == ast.ast_const_declaration;

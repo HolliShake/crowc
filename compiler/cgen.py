@@ -1396,7 +1396,7 @@ def _function_declaration(p: Parser, node: Ast) -> tuple[str, str]:
     return prototype, definition
 
 
-def _include_section(program: Ast) -> str:
+def _include_section(program: Ast, module_name: str) -> str:
     """List the standard headers, followed by any extra ones."""
     extra = [
         header
@@ -1406,7 +1406,12 @@ def _include_section(program: Ast) -> str:
     includes = "\n".join(
         f"#include {header}" for header in (*_STANDARD_HEADERS, *extra)
     )
-    return f"{includes}\n\n{_PLATFORM_HEADER}"
+    aliases = "\n".join(
+        f"#define {module_name}_{alias} {name}"
+        for alias, name in getattr(program, "include_aliases", [])
+    )
+    section = f"{includes}\n\n{_PLATFORM_HEADER}"
+    return f"{section}\n\n{aliases}" if aliases else section
 
 
 def _wrap_module(module_name: str, body: str) -> str:
@@ -1536,7 +1541,7 @@ def generate_program(
     # 5. Join the sections. Prototypes may name types that are only typedef'd
     # so far, even by value.
     sections = [
-        _include_section(program),
+        _include_section(program, module_name),
         "\n".join(typedefs),
         "\n".join(prototypes),
         "\n\n".join(_order_definitions(definitions)),

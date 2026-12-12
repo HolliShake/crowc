@@ -251,6 +251,8 @@ class Ast:
         self.array_get_types: list[tuple[ArrayType, ResultType]] = []
         self.array_set_types: list[ArrayType] = []
         self.include_headers: list[str] = []
+        self.include_aliases: list[tuple[str, str]] = []
+        self.c_alias: str | None = None
         self.variable: Variable | None = None
         self.allocation: Allocation | None = None
         self.error_call: bool = False
@@ -429,12 +431,14 @@ def ast_c_function_proto(
     params: Ast | None,
     return_type: Ast,
     variadic: bool = False,
+    c_alias: str | None = None,
 ) -> Ast:
     node = Ast(AstType.C_FUNCTION_PROTOTYPE, position)
     node.a = name
     node.b = params
     node.c = return_type
     node.variadic = variadic
+    node.c_alias = c_alias
     return node
 
 def ast_pointer_type(position: Position, depth: int, pointee_type: Ast) -> Ast:

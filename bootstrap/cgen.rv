@@ -1898,6 +1898,28 @@ fn generate_program_internal(
         }
         declaration = declaration.next;
     }
+    declaration = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = declaration;
+        if (actual.kind == ast.ast_public_modifier) actual = actual.a;
+        if (actual.kind == ast.ast_include_declaration) {
+            let prototype: *ast.Ast = actual.b;
+            while (prototype != null) {
+                if (prototype.kind == ast.ast_c_function_prototype
+                    && prototype.c_alias != null) {
+                    append(body, "#define ");
+                    append(body, state.module_name);
+                    append_char(body, '_');
+                    append(body, prototype.c_alias);
+                    append_char(body, ' ');
+                    append(body, prototype.a.value);
+                    append_char(body, '\n');
+                }
+                prototype = prototype.next;
+            }
+        }
+        declaration = declaration.next;
+    }
     append_char(body, '\n');
 
     declaration = program.a;

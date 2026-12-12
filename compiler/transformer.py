@@ -44,14 +44,26 @@ from compiler.ast import (
 )
 from compiler.error import emit_warning, raise_compile_error
 from compiler.keyword import (
+    KEY_BOOL,
+    KEY_CHAR,
     KEY_BREAK,
     KEY_CONTINUE,
     KEY_FALSE,
+    KEY_I8,
+    KEY_I16,
+    KEY_I32,
+    KEY_I64,
     KEY_INITIALIZER,
     KEY_NEW,
     KEY_RETURN,
     KEY_SWITCH,
     KEY_TRUE,
+    KEY_U8,
+    KEY_U16,
+    KEY_U32,
+    KEY_U64,
+    KEY_USIZE,
+    KEY_VOID,
     is_keyword,
 )
 from compiler.module import (
@@ -105,18 +117,18 @@ from compiler.typetag import (
 # ---------------------------------------------------------------------------
 
 _SIGNED_INT_TYPES: dict[str, TypeTag] = {
-    "i8": I8(),
-    "i16": I16(),
-    "i32": I32(),
-    "i64": I64(),
+    KEY_I8: I8(),
+    KEY_I16: I16(),
+    KEY_I32: I32(),
+    KEY_I64: I64(),
 }
 
 _UNSIGNED_INT_TYPES: dict[str, TypeTag] = {
-    "u8": U8(),
-    "u16": U16(),
-    "u32": U32(),
-    "u64": U64(),
-    "usize": USize(),
+    KEY_U8: U8(),
+    KEY_U16: U16(),
+    KEY_U32: U32(),
+    KEY_U64: U64(),
+    KEY_USIZE: USize(),
 }
 
 _PLATFORM_CONSTANTS = (
@@ -315,6 +327,7 @@ class Transformer:
         self.imports: dict[str, Module] = {}
         self.module_prefix: str | None = None
         self.include_headers: list[str] = []
+        self.include_aliases: list[tuple[str, str]] = []
         self.include_libraries: list[str] = []
         self.registered_module_includes: set[str] = set()
         self.gpa_runtime_required = False
@@ -1008,7 +1021,7 @@ def _get_result_type(
     error_type = _ensure_error_type(p, t, s, ast)
     value_type = _get_datatype(p, t, s, ast.a, module)
     if isinstance(value_type, Void):
-        _type_error(p, ast, "a result type cannot wrap 'void'")
+        _type_error(p, ast, f"a result type cannot wrap '{KEY_VOID}'")
 
     result_type = ResultType(
         value_type,
@@ -2996,7 +3009,7 @@ def _visit_switch_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> As
     switch_type = ast.a.data_type
 
     if not _is_integer(switch_type) and not isinstance(switch_type, Char):
-        _type_error(p, ast.a, f"'{KEY_SWITCH}' needs an integer or a 'char'")
+        _type_error(p, ast.a, f"'{KEY_SWITCH}' needs an integer or a '{KEY_CHAR}'")
 
     seen: set[int | str] = set()
 
@@ -3609,7 +3622,7 @@ def _create_struct_and_union_helper_function(
                         position=position,
                         value=f"provided_{field.name}",
                     ),
-                    vtype=_type_node(position, "bool", Bool()),
+                    vtype=_type_node(position, KEY_BOOL, Bool()),
                     value=None,
                 )
                 for field in struct_or_union_type.fields
@@ -3652,7 +3665,7 @@ def _create_free_method(struct_or_union_type: StructType | UnionType, position) 
             ast_type=AstType.IDN, position=position, value=f"{type_name}_free"
         ),
         params=self_param,
-        return_type=_type_node(position, "void", Void()),
+        return_type=_type_node(position, KEY_VOID, Void()),
         body=None,
     )
     method.helper = "free"
@@ -3843,7 +3856,7 @@ def _check_main_function(
                 "'main' parameters must be either absent or (i32, **char)",
             )
     if not isinstance(main_type.return_type, (I32, Void)):
-        _type_error(p, node.a, "'main' must return 'i32' or 'void'")
+        _type_error(p, node.a, f"'main' must return '{KEY_I32}' or '{KEY_VOID}'")
 
 
 # endregion
@@ -3902,16 +3915,41 @@ def _register_c_include_declaration(
         symbol_type = _prototype_type(p, t, s, declaration, module)
         existing = s.variables.get(name)
         if existing is not None:
-            if (
+            compatible_existing = (
                 allow_existing
                 and isinstance(existing.type_tag, FunctionType)
                 and existing.type_tag.variadic == symbol_type.variadic
                 and same_type(existing.type_tag, symbol_type)
-            ):
-                return
-            _type_error(p, name_node, f"'{name}' already exists in scope")
+            )
+            if not compatible_existing:
+                _type_error(p, name_node, f"'{name}' already exists in scope")
+        else:
+            _declare_constant(s, name, symbol_type, declaration.position)
 
-        _declare_constant(s, name, symbol_type, declaration.position)
+        alias = declaration.c_alias
+        if alias is not None and alias != name:
+            _check_user_name(p, alias, declaration.position)
+            _check_snake_case(p, alias, declaration, "C function alias")
+            alias_existing = s.variables.get(alias)
+            module_name = module.module_name if module is not None else _get_module_name(p)
+            if alias_existing is not None:
+                if (
+                    allow_existing
+                    and alias_existing.file_name == module_name
+                    and isinstance(alias_existing.type_tag, FunctionType)
+                    and alias_existing.type_tag.variadic == symbol_type.variadic
+                    and same_type(alias_existing.type_tag, symbol_type)
+                ):
+                    return
+                _type_error(p, declaration, f"'{alias}' already exists in scope")
+
+            _declare_constant(
+                s,
+                alias,
+                symbol_type,
+                declaration.position,
+                file_name=module_name,
+            )
         return
 
     if declaration.ast_type not in (
@@ -4000,6 +4038,11 @@ def _process_includes(
                 t.include_libraries.append(library)
 
         for declaration in _iter_nodes(node.b):
+            if (
+                declaration.ast_type == AstType.C_FUNCTION_PROTOTYPE
+                and declaration.c_alias is not None
+            ):
+                t.include_aliases.append((declaration.c_alias, declaration.a.value))
             _register_c_include_declaration(p, t, scope, declaration)
 
     return remaining
@@ -4061,6 +4104,7 @@ def _prepare_declarations(
     declarations = _process_imports(p, t, declarations)
     ast.a = _link_nodes(declarations)
     ast.include_headers = list(t.include_headers)
+    ast.include_aliases = list(t.include_aliases)
     ast.link_libraries = list(t.include_libraries)
     return declarations
 

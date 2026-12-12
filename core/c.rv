@@ -8,7 +8,7 @@
 
 include "<string.h>" {
     fn strlen(s: *char): usize;
-    fn memcpy(dst: *void, src: *void, n: usize): *void;
+    fn memcpy(dst: *void, src: *void, n: usize): *void as c_memcpy;
     fn memmove(dst: *void, src: *void, n: usize): *void;
     fn memset(dst: *void, value: i32, n: usize): *void;
     fn memcmp(left: *void, right: *void, n: usize): i32;
@@ -148,7 +148,7 @@ pub fn memory_free(ptr: *void): void {
  * @return (*void) The dst pointer.
  */
 pub fn memory_copy(dst: *void, src: *void, size: usize): *void {
-    return memcpy(dst, src, size);
+    return c_memcpy(dst, src, size);
 }
 
 /**

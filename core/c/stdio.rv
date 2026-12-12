@@ -1,0 +1,28 @@
+
+
+
+include "<stdio.h>" {
+    const stderr: *void;
+    fn fopen(path: *char, mode: *char): *void;
+    fn fclose(stream: *void): i32;
+    fn fread(buffer: *void, size: usize, count: usize, stream: *void): usize;
+    fn fwrite(buffer: *void, size: usize, count: usize, stream: *void): usize;
+    fn fgets(buffer: *char, size: i32, stream: *void): *char;
+    fn fputs(s: *char, stream: *void): i32;
+    fn fgetc(stream: *void): i32;
+    fn fputc(c: i32, stream: *void): i32;
+    fn fflush(stream: *void): i32;
+    fn feof(stream: *void): i32;
+    fn ferror(stream: *void): i32;
+    fn clearerr(stream: *void): void;
+    fn rewind(stream: *void): void;
+    fn remove(path: *char): i32;
+    fn rename(old_path: *char, new_path: *char): i32;
+    fn puts(s: *char): i32;
+    fn putchar(c: i32): i32;
+    fn getchar(): i32;
+    fn perror(prefix: *char): void;
+}
+
+
+
