@@ -2354,33 +2354,25 @@ fn register_c_include(
                 parameter.data_type = parameter_type;
                 parameter = parameter.next;
             }
+            let registered_name: str = declaration.a.value;
+            const has_alias: bool = declaration.c_alias != null
+                && !core_string.string_equal(
+                    declaration.c_alias, declaration.a.value
+                );
+            if (has_alias) registered_name = declaration.c_alias;
             if (!scope.define(
                 state.global_scope,
-                declaration.a.value,
+                registered_name,
                 function,
                 true,
                 true
             )) return false;
-            scope.find_local(state.global_scope, declaration.a.value).is_external = true;
-            if (declaration.c_alias != null
-                && !core_string.string_equal(
-                    declaration.c_alias, declaration.a.value
-                )) {
-                if (!scope.define(
-                    state.global_scope,
-                    declaration.c_alias,
-                    function,
-                    true,
-                    true
-                )) {
-                    set_error(state, declaration, "C function alias already exists in scope");
-                    return false;
-                }
-                const alias_variable: *scope.Variable = scope.find_local(
-                    state.global_scope, declaration.c_alias
-                );
-                alias_variable.file_name = state.module_name;
-                alias_variable.is_external = true;
+            const registered_variable: *scope.Variable = scope.find_local(
+                state.global_scope, registered_name
+            );
+            registered_variable.is_external = true;
+            if (has_alias) {
+                registered_variable.file_name = state.module_name;
             }
         } else if (declaration.kind == ast.ast_var_declaration
             || declaration.kind == ast.ast_const_declaration) {

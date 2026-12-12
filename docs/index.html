@@ -1697,9 +1697,9 @@ pub fn answer(): i32 {
 pub fn greet(name: str): void {
     printf("Hello, %s\n", name);
 }</code></pre>
-            <p>Add <code>as alias</code> to a C function prototype to register an additional source-level name and emit a
-              module-qualified macro from that alias to the declared C name; the original name remains available. For
-              example, an alias of <code>c_memcpy</code> in module <code>c</code> emits
+            <p>Add <code>as alias</code> to a C function prototype to register the alias instead of the declared name in
+              Crow scope and emit a module-qualified macro from that alias to the declared C name. For example, an alias
+              of <code>c_memcpy</code> in module <code>c</code> emits
               <code>#define c_c_memcpy memcpy</code>, so source calls to <code>c_memcpy(...)</code> call
               <code>memcpy(...)</code>.</p>
             <pre data-title="Aliasing a C function"><code>include "&lt;string.h&gt;" {

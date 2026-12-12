@@ -3913,42 +3913,40 @@ def _register_c_include_declaration(
         _check_user_name(p, name, name_node.position)
         _check_snake_case(p, name, name_node, "C function")
         symbol_type = _prototype_type(p, t, s, declaration, module)
-        existing = s.variables.get(name)
+        alias = declaration.c_alias
+        if alias is not None and alias != name:
+            _check_user_name(p, alias, declaration.position)
+            _check_snake_case(p, alias, declaration, "C function alias")
+        registered_name = alias if alias is not None else name
+        module_name = module.module_name if module is not None else _get_module_name(p)
+        existing = s.variables.get(registered_name)
         if existing is not None:
             compatible_existing = (
                 allow_existing
+                and (
+                    alias is None
+                    or alias == name
+                    or existing.file_name == module_name
+                )
                 and isinstance(existing.type_tag, FunctionType)
                 and existing.type_tag.variadic == symbol_type.variadic
                 and same_type(existing.type_tag, symbol_type)
             )
             if not compatible_existing:
-                _type_error(p, name_node, f"'{name}' already exists in scope")
+                _type_error(
+                    p,
+                    declaration if registered_name != name else name_node,
+                    f"'{registered_name}' already exists in scope",
+                )
         else:
-            _declare_constant(s, name, symbol_type, declaration.position)
-
-        alias = declaration.c_alias
-        if alias is not None and alias != name:
-            _check_user_name(p, alias, declaration.position)
-            _check_snake_case(p, alias, declaration, "C function alias")
-            alias_existing = s.variables.get(alias)
-            module_name = module.module_name if module is not None else _get_module_name(p)
-            if alias_existing is not None:
-                if (
-                    allow_existing
-                    and alias_existing.file_name == module_name
-                    and isinstance(alias_existing.type_tag, FunctionType)
-                    and alias_existing.type_tag.variadic == symbol_type.variadic
-                    and same_type(alias_existing.type_tag, symbol_type)
-                ):
-                    return
-                _type_error(p, declaration, f"'{alias}' already exists in scope")
-
             _declare_constant(
                 s,
-                alias,
+                registered_name,
                 symbol_type,
                 declaration.position,
-                file_name=module_name,
+                file_name=(
+                    module_name if alias is not None and alias != name else ""
+                ),
             )
         return
 

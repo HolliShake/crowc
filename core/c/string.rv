@@ -1,0 +1,107 @@
+include "<string.h>" {
+    fn strlen(s: *char): usize as c_strlen;
+    fn memcpy(dst: *void, src: *void, n: usize): *void as c_memcpy;
+    fn memmove(dst: *void, src: *void, n: usize): *void as c_memmove;
+    fn memset(dst: *void, value: i32, n: usize): *void as c_memset;
+    fn memcmp(left: *void, right: *void, n: usize): i32 as c_memcmp;
+    fn memchr(s: *void, value: i32, n: usize): *void as c_memchr;
+    fn strcmp(s1: *char, s2: *char): i32 as c_strcmp;
+    fn strncmp(s1: *char, s2: *char, n: usize): i32 as c_strncmp;
+    fn strcoll(s1: *char, s2: *char): i32 as c_strcoll;
+    fn strchr(s: *char, character: i32): *char as c_strchr;
+    fn strrchr(s: *char, character: i32): *char as c_strrchr;
+    fn strstr(s: *char, needle: *char): *char as c_strstr;
+    fn strpbrk(s: *char, accept: *char): *char as c_strpbrk;
+    fn strspn(s: *char, accept: *char): usize as c_strspn;
+    fn strcspn(s: *char, reject: *char): usize as c_strcspn;
+    fn strcpy(dst: *char, src: *char): *char as c_strcpy;
+    fn strncpy(dst: *char, src: *char, n: usize): *char as c_strncpy;
+    fn strcat(dst: *char, src: *char): *char as c_strcat;
+    fn strncat(dst: *char, src: *char, n: usize): *char as c_strncat;
+    fn strtok(s: *char, delimiters: *char): *char as c_strtok;
+    fn strerror(code: i32): *char as c_strerror;
+}
+
+pub fn strlen(s: *char): usize {
+    return c_strlen(s);
+}
+
+pub fn memcpy(dst: *void, src: *void, n: usize): *void {
+    return c_memcpy(dst, src, n);
+}
+
+pub fn memmove(dst: *void, src: *void, n: usize): *void {
+    return c_memmove(dst, src, n);
+}
+
+pub fn memset(dst: *void, value: i32, n: usize): *void {
+    return c_memset(dst, value, n);
+}
+
+pub fn memcmp(left: *void, right: *void, n: usize): i32 {
+    return c_memcmp(left, right, n);
+}
+
+pub fn memchr(s: *void, value: i32, n: usize): *void {
+    return c_memchr(s, value, n);
+}
+
+pub fn strcmp(s1: *char, s2: *char): i32 {
+    return c_strcmp(s1, s2);
+}
+
+pub fn strncmp(s1: *char, s2: *char, n: usize): i32 {
+    return c_strncmp(s1, s2, n);
+}
+
+pub fn strcoll(s1: *char, s2: *char): i32 {
+    return c_strcoll(s1, s2);
+}
+
+pub fn strchr(s: *char, character: i32): *char {
+    return c_strchr(s, character);
+}
+
+pub fn strrchr(s: *char, character: i32): *char {
+    return c_strrchr(s, character);
+}
+
+pub fn strstr(s: *char, needle: *char): *char {
+    return c_strstr(s, needle);
+}
+
+pub fn strpbrk(s: *char, accept: *char): *char {
+    return c_strpbrk(s, accept);
+}
+
+pub fn strspn(s: *char, accept: *char): usize {
+    return c_strspn(s, accept);
+}
+
+pub fn strcspn(s: *char, reject: *char): usize {
+    return c_strcspn(s, reject);
+}
+
+pub fn strcpy(dst: *char, src: *char): *char {
+    return c_strcpy(dst, src);
+}
+
+pub fn strncpy(dst: *char, src: *char, n: usize): *char {
+    return c_strncpy(dst, src, n);
+}
+
+pub fn strcat(dst: *char, src: *char): *char {
+    return c_strcat(dst, src);
+}
+
+pub fn strncat(dst: *char, src: *char, n: usize): *char {
+    return c_strncat(dst, src, n);
+}
+
+pub fn strtok(s: *char, delimiters: *char): *char {
+    return c_strtok(s, delimiters);
+}
+
+pub fn strerror(code: i32): *char {
+    return c_strerror(code);
+}

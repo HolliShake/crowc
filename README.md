@@ -207,10 +207,10 @@ pub fn println(s: str): void {
 
 The include body contains C function prototypes. The header is emitted in the
 generated C module, and the function names are registered in source scope.
-Append `as alias` to a prototype to register an additional source-level name
-and emit a module-qualified C macro mapping it to the declared C function; the
-original name remains available. For example, module `c` emits
-`#define c_c_memcpy memcpy`, so `c_memcpy(...)` calls `memcpy(...)`.
+Append `as alias` to a prototype to register the alias instead of the declared
+name in Crow scope and emit a module-qualified C macro mapping it to the
+declared C function. For example, module `c` emits
+`#define c_c_memcpy memcpy`, so `c_memcpy(...)` calls the C function `memcpy`.
 Append `link "m"` after a header path to have the compiler automatically link
 that library when building an executable, including when the include is in an
 imported module.
