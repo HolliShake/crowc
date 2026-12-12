@@ -1,17 +1,5 @@
-include "<stdlib.h>" {
-    fn malloc(size: usize): *void;
-    fn realloc(ptr: *void, size: usize): *void;
-    fn free(ptr: *void): void;
-}
-
-include "<string.h>" {
-    fn strlen(s: const str): usize;
-    fn strcmp(a: const str, b: const str): i32;
-    fn strstr(haystack: const str, needle: const str): *char;
-    fn memcmp(a: const str, b: const str, n: usize): i32;
-    fn memcpy(dst: *void, src: const str, n: usize): *void;
-    fn memmove(dst: *void, src: const str, n: usize): *void;
-}
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 
 /**
  * @struct StringBuilder
@@ -46,7 +34,7 @@ pub struct StringBuilder {
         self.len = 0;
         self.buffer_capacity = 0;
 
-        const allocated: *void = malloc(1);
+        const allocated: *void = stdlib.malloc(1);
         if (allocated == null) {
             return;
         }
@@ -62,7 +50,7 @@ pub struct StringBuilder {
      */
     pub fn free(): void {
         if (self.buffer != null) {
-            free(self.buffer);
+            stdlib.free(self.buffer);
         }
         self.buffer = null;
         self.len = 0;
@@ -82,11 +70,11 @@ pub struct StringBuilder {
             return null;
         }
 
-        const copy: str = malloc(self.len + 1);
+        const copy: str = stdlib.malloc(self.len + 1);
         if (copy == null) {
             return null;
         }
-        memcpy(copy, self.buffer, self.len + 1);
+        string.memcpy(copy, self.buffer, self.len + 1);
         return copy;
     }
 
@@ -112,7 +100,7 @@ pub struct StringBuilder {
         }
 
         const copied: bool = copy.append(text);
-        free(text);
+        stdlib.free(text);
         if (!copied) {
             copy.free();
         }
@@ -197,25 +185,25 @@ pub struct StringBuilder {
         let source: const str = s;
         let temp: str = null;
         if (self.owns(s)) {
-            const n0: usize = strlen(s);
-            temp = malloc(n0 + 1);
+            const n0: usize = string.strlen(s);
+            temp = stdlib.malloc(n0 + 1);
             if (temp == null) {
                 return false;
             }
-            memmove(temp, s, n0 + 1);
+            string.memmove(temp, s, n0 + 1);
             source = temp;
         }
 
-        const n: usize = strlen(source);
+        const n: usize = string.strlen(source);
         if (!self.ensure_capacity(self.len + n + 1)) {
-            if (temp != null) { free(temp); }
+            if (temp != null) { stdlib.free(temp); }
             return false;
         }
 
-        memmove(self.buffer + self.len, source, n + 1);
+        string.memmove(self.buffer + self.len, source, n + 1);
         self.len = self.len + n;
 
-        if (temp != null) { free(temp); }
+        if (temp != null) { stdlib.free(temp); }
         return true;
     }
 
@@ -245,7 +233,7 @@ pub struct StringBuilder {
      * @return true on success, false on allocation failure.
      */
     pub fn append_int(value: i32): bool {
-        const scratch: *char = malloc(12);
+        const scratch: *char = stdlib.malloc(12);
         if (scratch == null) {
             return false;
         }
@@ -277,7 +265,7 @@ pub struct StringBuilder {
         }
 
         const ok: bool = self.append(scratch + at);
-        free(scratch);
+        stdlib.free(scratch);
         return ok;
     }
 
@@ -316,38 +304,38 @@ pub struct StringBuilder {
         let source: const str = s;
         let temp: str = null;
         if (self.owns(s)) {
-            const n0: usize = strlen(s);
-            temp = malloc(n0 + 1);
+            const n0: usize = string.strlen(s);
+            temp = stdlib.malloc(n0 + 1);
             if (temp == null) {
                 return false;
             }
-            memmove(temp, s, n0 + 1);
+            string.memmove(temp, s, n0 + 1);
             source = temp;
         }
 
-        const n: usize = strlen(source);
+        const n: usize = string.strlen(source);
         if (n == 0) {
-            if (temp != null) { free(temp); }
+            if (temp != null) { stdlib.free(temp); }
             return true;
         }
         if (!self.ensure_capacity(self.len + n + 1)) {
-            if (temp != null) { free(temp); }
+            if (temp != null) { stdlib.free(temp); }
             return false;
         }
 
         if (self.len == 0) {
-            memmove(self.buffer, source, n);
+            string.memmove(self.buffer, source, n);
             self.buffer[n] = '\0';
             self.len = n;
         } else {
-            memmove(self.buffer + index + n,
+            string.memmove(self.buffer + index + n,
                     self.buffer + index,
                     self.len - index + 1);
-            memmove(self.buffer + index, source, n);
+            string.memmove(self.buffer + index, source, n);
             self.len = self.len + n;
         }
 
-        if (temp != null) { free(temp); }
+        if (temp != null) { stdlib.free(temp); }
         return true;
     }
 
@@ -368,7 +356,7 @@ pub struct StringBuilder {
         if (start == end) {
             return true;
         }
-        memmove(self.buffer + start, self.buffer + end, self.len - end + 1);
+        string.memmove(self.buffer + start, self.buffer + end, self.len - end + 1);
         self.len = self.len - (end - start);
         return true;
     }
@@ -431,8 +419,8 @@ pub struct StringBuilder {
         if (old == null || replacement == null) {
             return false;
         }
-        const old_len: usize = strlen(old);
-        const new_len: usize = strlen(replacement);
+        const old_len: usize = string.strlen(old);
+        const new_len: usize = string.strlen(replacement);
         if (old_len == 0) {
             return false;
         }
@@ -443,7 +431,7 @@ pub struct StringBuilder {
         let count: usize = 0;
         let scan: usize = 0;
         while (scan + old_len <= self.len) {
-            if (memcmp(self.buffer + scan, old, old_len) == 0) {
+            if (string.memcmp(self.buffer + scan, old, old_len) == 0) {
                 count = count + 1;
                 scan = scan + old_len;
             } else {
@@ -461,7 +449,7 @@ pub struct StringBuilder {
             final_len = self.len - count * (old_len - new_len);
         }
 
-        const out: *char = malloc(final_len + 1);
+        const out: *char = stdlib.malloc(final_len + 1);
         if (out == null) {
             return false;
         }
@@ -469,8 +457,8 @@ pub struct StringBuilder {
         let write: usize = 0;
         while (read < self.len) {
             if (read + old_len <= self.len
-                && memcmp(self.buffer + read, old, old_len) == 0) {
-                memmove(out + write, replacement, new_len);
+                && string.memcmp(self.buffer + read, old, old_len) == 0) {
+                string.memmove(out + write, replacement, new_len);
                 write = write + new_len;
                 read = read + old_len;
             } else {
@@ -481,7 +469,7 @@ pub struct StringBuilder {
         }
         out[final_len] = '\0';
 
-        free(self.buffer);
+        stdlib.free(self.buffer);
         self.buffer = out;
         self.buffer_capacity = final_len + 1;
         self.len = final_len;
@@ -525,7 +513,7 @@ pub struct StringBuilder {
         }
         const n: usize = end - start;
         if (start > 0 && n > 0) {
-            memmove(self.buffer, self.buffer + start, n);
+            string.memmove(self.buffer, self.buffer + start, n);
         }
         self.buffer[n] = '\0';
         self.len = n;
@@ -583,7 +571,7 @@ pub struct StringBuilder {
         if (s == null || self.buffer == null) {
             return -1;
         }
-        const found: *char = strstr(self.buffer, s);
+        const found: *char = string.strstr(self.buffer, s);
         if (found == null) {
             return -1;
         }
@@ -622,7 +610,7 @@ pub struct StringBuilder {
         if (s == null || self.buffer == null) {
             return -1;
         }
-        const n: usize = strlen(s);
+        const n: usize = string.strlen(s);
         if (n == 0) {
             return self.len as i32;
         }
@@ -631,7 +619,7 @@ pub struct StringBuilder {
         }
         let i: i32 = (self.len - n) as i32;
         while (i >= 0) {
-            if (memcmp(self.buffer + (i as usize), s, n) == 0) {
+            if (string.memcmp(self.buffer + (i as usize), s, n) == 0) {
                 return i;
             }
             i = i - 1;
@@ -659,14 +647,14 @@ pub struct StringBuilder {
         if (s == null) {
             return false;
         }
-        const n: usize = strlen(s);
+        const n: usize = string.strlen(s);
         if (n > self.len) {
             return false;
         }
         if (n == 0) {
             return true;
         }
-        return memcmp(self.buffer, s, n) == 0;
+        return string.memcmp(self.buffer, s, n) == 0;
     }
 
     /**
@@ -679,14 +667,14 @@ pub struct StringBuilder {
         if (s == null) {
             return false;
         }
-        const n: usize = strlen(s);
+        const n: usize = string.strlen(s);
         if (n > self.len) {
             return false;
         }
         if (n == 0) {
             return true;
         }
-        return memcmp(self.buffer + (self.len - n), s, n) == 0;
+        return string.memcmp(self.buffer + (self.len - n), s, n) == 0;
     }
 
     // ------------------------------------------------------------------
@@ -703,14 +691,14 @@ pub struct StringBuilder {
         if (other == null) {
             return false;
         }
-        const n: usize = strlen(other);
+        const n: usize = string.strlen(other);
         if (n != self.len) {
             return false;
         }
         if (n == 0) {
             return true;
         }
-        return memcmp(self.buffer, other, n) == 0;
+        return string.memcmp(self.buffer, other, n) == 0;
     }
 
     /**
@@ -724,12 +712,12 @@ pub struct StringBuilder {
             return 1;
         }
         if (self.buffer == null) {
-            if (strlen(other) == 0) {
+            if (string.strlen(other) == 0) {
                 return 0;
             }
             return -1;
         }
-        return strcmp(self.buffer, other);
+        return string.strcmp(self.buffer, other);
     }
 
     // ------------------------------------------------------------------
@@ -751,12 +739,12 @@ pub struct StringBuilder {
             return null;
         }
         const n: usize = end - start;
-        const copy: *char = malloc(n + 1);
+        const copy: *char = stdlib.malloc(n + 1);
         if (copy == null) {
             return null;
         }
         if (n > 0 && self.buffer != null) {
-            memmove(copy, self.buffer + start, n);
+            string.memmove(copy, self.buffer + start, n);
         }
         copy[n] = '\0';
         return copy;
@@ -790,7 +778,7 @@ pub struct StringBuilder {
         if (self.buffer_capacity <= needed) {
             return;
         }
-        const shrunk: str = realloc(self.buffer, needed);
+        const shrunk: str = stdlib.realloc(self.buffer, needed);
         if (shrunk == null) {
             return;
         }
@@ -820,7 +808,7 @@ pub struct StringBuilder {
         while (next < required) {
             next = next * 2;
         }
-        const grown: *void = realloc(self.buffer, next);
+        const grown: *void = stdlib.realloc(self.buffer, next);
         if (grown == null) {
             return false;
         }

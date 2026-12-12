@@ -1,4 +1,6 @@
-import "core:c" as c;
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 import "./source_file.rv" as source_file;
 
@@ -6,8 +8,8 @@ const diagnostic_padding: i32 = 4;
 
 fn formatting_failed(output: *stringbuilder.StringBuilder): void {
     output.free();
-    c.console_write_error_string("compiler error: unable to format diagnostic\n");
-    c.process_exit(1);
+    stdio.console_write_error_string("compiler error: unable to format diagnostic\n");
+    stdlib.exit(1);
 }
 
 fn append_text(output: *stringbuilder.StringBuilder, text: const str): void {
@@ -106,8 +108,8 @@ fn append_expanded_line(
 }
 
 fn invalid_position(): void {
-    c.console_write_error_string("compiler error: diagnostic position is outside the source file\n");
-    c.process_exit(1);
+    stdio.console_write_error_string("compiler error: diagnostic position is outside the source file\n");
+    stdlib.exit(1);
 }
 
 pub fn format_diagnostic(
@@ -118,13 +120,13 @@ pub fn format_diagnostic(
     severity: str
 ): str {
     if (file == null || file.file_path == null || file.file_data == null || message == null) {
-        c.console_write_error_string("compiler error: missing diagnostic input\n");
-        c.process_exit(1);
+        stdio.console_write_error_string("compiler error: missing diagnostic input\n");
+        stdlib.exit(1);
         return null;
     }
 
     const content: str = file.file_data;
-    const content_length: usize = c.string_length(content);
+    const content_length: usize = string.strlen(content);
     const total_lines: i32 = line_count(content, content_length);
     if (line < 0 || line >= total_lines || column < 0) invalid_position();
 
@@ -228,9 +230,9 @@ pub fn raise_compile_error(
     column: i32
 ): void {
     const diagnostic: str = format_error(file, message, line, column);
-    c.console_write_error_string(diagnostic);
-    c.memory_free(diagnostic);
-    c.process_exit(1);
+    stdio.console_write_error_string(diagnostic);
+    stdlib.free(diagnostic);
+    stdlib.exit(1);
 }
 
 pub fn emit_warning(
@@ -240,6 +242,6 @@ pub fn emit_warning(
     column: i32
 ): void {
     const diagnostic: str = format_warning(file, message, line, column);
-    c.console_write_error_string(diagnostic);
-    c.memory_free(diagnostic);
+    stdio.console_write_error_string(diagnostic);
+    stdlib.free(diagnostic);
 }

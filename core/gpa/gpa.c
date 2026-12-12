@@ -40,7 +40,7 @@ static void print_allocation_stack(AllocHeader *header) {
 #endif
 
 GeneralPurposeAllocator *crow_gpa_create(void) {
-    GeneralPurposeAllocator *gpa = malloc(sizeof(*gpa));
+    GeneralPurposeAllocator *gpa = (GeneralPurposeAllocator*)malloc(sizeof(*gpa));
     if (!gpa) return NULL;
     crow_gpa_init(gpa);
     return gpa;

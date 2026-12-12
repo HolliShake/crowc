@@ -1,5 +1,4 @@
-import "core:c" as c;
-
+import "core:c/stdlib" as stdlib;
 include "./core/glob/glob.h" {
     fn crowc_glob_sources(pattern: str, matches: **void): i32;
     fn crowc_glob_free(matches: *void): void;
@@ -16,12 +15,12 @@ pub struct GlobResult {
 }
 
 pub fn expand_sources(pattern: str): GlobResult {
-    const storage: **void = c.memory_alloc(sizeof(usize)) as **void;
+    const storage: **void = stdlib.malloc(sizeof(usize)) as **void;
     if (storage == null) return GlobResult { success = false };
     storage[0] = null;
     const success: bool = crowc_glob_sources(pattern, storage) == 0;
     const paths: *GlobPath = storage[0] as *GlobPath;
-    c.memory_free(storage);
+    stdlib.free(storage);
     if (!success) {
         return GlobResult { success = false };
     }

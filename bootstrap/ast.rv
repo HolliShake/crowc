@@ -1,7 +1,7 @@
 import "./typetag.rv" as typetag;
 import "./scope.rv" as scope;
-import "core:c" as c;
-
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
 pub const ast_idn: i32 = 1;
 pub const ast_int: i32 = 2;
 pub const ast_num: i32 = 3;
@@ -122,6 +122,7 @@ pub struct Ast {
     pub panic_call: bool;
     pub array_helper: str;
     pub c_type_override: str;
+    pub c_alias: str;
     pub generic_type_guard: str;
     pub generic_function_guard: str;
     pub variable: *scope.Variable;
@@ -160,6 +161,7 @@ pub struct Ast {
         self.panic_call = false;
         self.array_helper = "";
         self.c_type_override = null;
+        self.c_alias = null;
         self.generic_type_guard = null;
         self.generic_function_guard = null;
         self.variable = null;
@@ -364,13 +366,15 @@ pub fn create_c_function_prototype(
     name: *Ast,
     parameters: *Ast,
     return_type: *Ast,
-    variadic: bool
+    variadic: bool,
+    c_alias: str
 ): *Ast {
     const node: *Ast = create_ast_node(ast_c_function_prototype, line, column);
     node.a = name;
     node.b = parameters;
     node.c = return_type;
     node.variadic = variadic;
+    node.c_alias = c_alias;
     return node;
 }
 
@@ -658,7 +662,7 @@ pub fn get_operator_by_type(kind: i32): str {
     if (kind == ast_assmul) return "*=";
     if (kind == ast_assdiv) return "/=";
     if (kind == ast_assmod) return "%=";
-    c.console_write_error_string("compiler error: unknown AST operator kind\n");
-    c.process_exit(1);
+    stdio.console_write_error_string("compiler error: unknown AST operator kind\n");
+    stdlib.exit(1);
     return null;
 }

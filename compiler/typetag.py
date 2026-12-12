@@ -8,6 +8,17 @@ constants for other targets, such as 32-bit ones.
 
 from __future__ import annotations
 
+from compiler.keyword import (
+    KEY_BOOL,
+    KEY_CHAR,
+    KEY_F32,
+    KEY_F64,
+    KEY_FN,
+    KEY_STR,
+    KEY_USIZE,
+    KEY_VOID,
+)
+
 POINTER_SIZE = 8
 SIZE_T_SIZE = 8
 BOOL_SIZE = 1
@@ -104,7 +115,7 @@ class USize(IntegerType):
 
     def __init__(self):
         super().__init__()
-        self.name = "usize"
+        self.name = KEY_USIZE
         self.c = "size_t"
 
 
@@ -119,36 +130,36 @@ class F32(FloatType):
     PRECISION = 24
 
     def __init__(self):
-        super().__init__("f32", "float")
+        super().__init__(KEY_F32, "float")
 
 class F64(FloatType):
     SIZE = 8
     PRECISION = 53
 
     def __init__(self):
-        super().__init__("f64", "double")
+        super().__init__(KEY_F64, "double")
 
 class Bool(TypeTag):
     SIZE = BOOL_SIZE
 
     def __init__(self):
-        super().__init__("bool", "bool")
+        super().__init__(KEY_BOOL, KEY_BOOL)
 
 class Str(TypeTag):
     SIZE = POINTER_SIZE  # size of the `char*`, not of the text
 
     def __init__(self):
-        super().__init__("str", "char*")
+        super().__init__(KEY_STR, "char*")
 
 class Char(TypeTag):
     SIZE = 1
 
     def __init__(self):
-        super().__init__("char", "char")
+        super().__init__(KEY_CHAR, KEY_CHAR)
 
 class Void(TypeTag):
     def __init__(self):
-        super().__init__("void", "void")
+        super().__init__(KEY_VOID, KEY_VOID)
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +180,7 @@ class FunctionType(TypeTag):
         param_types: list[FunctionParam],
         variadic: bool = False,
     ):
-        super().__init__("fn", "fn")
+        super().__init__(KEY_FN, KEY_FN)
         self.return_type: TypeTag = return_type
         self.param_types: list[FunctionType.FunctionParam] = param_types
         self.variadic: bool = variadic

@@ -7,14 +7,14 @@
 //
 // Ownership: every function that returns a `str` returns a NEW heap
 // allocation (or null if allocation fails). Release it with
-// `io.free_string(...)` or `c.memory_free(...)` when you are finished.
+// `io.free_string(...)` or `stdlib.free(...)` when you are finished.
 //
 // Both '/' and '\\' are accepted as separators on input. Output produced by
 // `join` and `normalize` uses '/'. Drive prefixes such as "C:" are not
 // treated specially.
 
-import "core:c" as c;
-
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 include "./core/path/path.h" {
     fn crowc_absolute_path(path: str): str;
     fn crowc_create_parent_directories(path: str): i32;
@@ -40,7 +40,7 @@ pub const separator: char = '/';
 // ---------------------------------------------------------------------------
 
 fn length_of(value: str): i32 {
-    return c.string_length(value) as i32;
+    return string.strlen(value) as i32;
 }
 
 fn is_sep(ch: char): bool {
@@ -50,7 +50,7 @@ fn is_sep(ch: char): bool {
 // Copies bytes [start, end) of `value` into a new null-terminated string.
 fn slice(value: str, start: i32, end: i32): str {
     let count: i32 = end > start ? end - start : 0;
-    let out: *char = c.memory_alloc((count + 1) as usize);
+    let out: *char = stdlib.malloc((count + 1) as usize);
     if (out == null) {
         return null;
     }
@@ -87,7 +87,7 @@ fn component_start(value: str, end: i32): i32 {
 // A leading dot (".bashrc") and the names "." and ".." have no extension.
 fn dot_index(name: str): i32 {
     let size: i32 = length_of(name);
-    if (c.string_compare(name, "..") == 0) {
+    if (string.strcmp(name, "..") == 0) {
         return -1;
     }
     let index: i32 = size - 1;
@@ -155,7 +155,7 @@ pub fn extension(value: str): str {
     }
     let dot: i32 = dot_index(name);
     let result: str = dot < 0 ? duplicate("") : slice(name, dot, length_of(name));
-    c.memory_free(name);
+    stdlib.free(name);
     return result;
 }
 
@@ -170,7 +170,7 @@ pub fn stem(value: str): str {
         return name;
     }
     let result: str = slice(name, 0, dot);
-    c.memory_free(name);
+    stdlib.free(name);
     return result;
 }
 
@@ -181,7 +181,7 @@ pub fn has_extension(value: str): bool {
         return false;
     }
     let found: bool = dot_index(name) >= 0;
-    c.memory_free(name);
+    stdlib.free(name);
     return found;
 }
 
@@ -202,7 +202,7 @@ pub fn join(left: str, right: str): str {
     let need_sep: bool = !is_sep(left[left_size - 1]);
     let total: i32 = left_size + right_size + (need_sep ? 1 : 0);
 
-    let out: *char = c.memory_alloc((total + 1) as usize);
+    let out: *char = stdlib.malloc((total + 1) as usize);
     if (out == null) {
         return null;
     }
@@ -230,7 +230,7 @@ pub fn join(left: str, right: str): str {
 //   normalize("../a")        -> "../a"    normalize("")      -> "."
 pub fn normalize(value: str): str {
     let size: i32 = length_of(value);
-    let out: *char = c.memory_alloc((size + 2) as usize);
+    let out: *char = stdlib.malloc((size + 2) as usize);
     if (out == null) {
         return null;
     }

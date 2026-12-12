@@ -1380,6 +1380,49 @@ let character: char = 65 as char;</code></pre>
               semicolon:</p>
             <pre data-title="Colon branch"><code>if (enabled): result = 1;
 else: result = 0;</code></pre>
+            <h3>Target platform and architecture</h3>
+            <p>The compiler provides boolean flags for the generated program's target. Test
+              <code>TERMUX</code> before <code>OSLINUX</code>, since Termux targets Android and both flags are true
+              there.</p>
+            <pre data-title="Platform, bitness, and architecture flags"><code>import "core:io";
+
+if (OSWIN) {
+    io.println("Windows");
+} else if (OSMAC) {
+    io.println("MacOS");
+} else if (TERMUX) {
+    io.println("Termux");
+} else if (OSLINUX) {
+    io.println("Linux");
+} else if (OSBSD) {
+    io.println("BSD");
+} else {
+    io.println("Unknown OS");
+}
+
+if (BIT32) {
+    io.println("32-bit");
+} else if (BIT64) {
+    io.println("64-bit");
+} else {
+    io.println("Unknown bitness");
+}
+
+if (ARCH_X86) {
+    io.println("x86");
+} else if (ARCH_X86_64) {
+    io.println("x86_64");
+} else if (ARCH_ARM) {
+    io.println("ARM");
+} else if (ARCH_AARCH64) {
+    io.println("AArch64");
+} else {
+    io.println("Unknown architecture");
+}</code></pre>
+            <p><code>OSWIN</code>, <code>OSMAC</code>, <code>OSLINUX</code>, <code>OSBSD</code>, and
+              <code>TERMUX</code> identify the target OS; <code>BIT32</code> and <code>BIT64</code> report pointer
+              width. Architecture flags include <code>ARCH_X86</code>, <code>ARCH_X86_64</code>,
+              <code>ARCH_ARM</code>, and <code>ARCH_AARCH64</code>.</p>
             <h3><code>switch</code></h3>
             <p>A switch selects among comma-separated case expressions and an optional <code>default</code>. Each case
               body continues until the next case, default, or closing brace. Use <code>break;</code> when the case
@@ -1653,6 +1696,14 @@ pub fn answer(): i32 {
 
 pub fn greet(name: str): void {
     printf("Hello, %s\n", name);
+}</code></pre>
+            <p>Add <code>as alias</code> to a C function prototype to register the alias instead of the declared name in
+              Crow scope and emit a module-qualified macro from that alias to the declared C name. For example, an alias
+              of <code>c_memcpy</code> in module <code>c</code> emits
+              <code>#define c_c_memcpy memcpy</code>, so source calls to <code>c_memcpy(...)</code> call
+              <code>memcpy(...)</code>.</p>
+            <pre data-title="Aliasing a C function"><code>include "&lt;string.h&gt;" {
+    fn memcpy(dst: *void, src: *void, n: usize): *void as c_memcpy;
 }</code></pre>
             <p>The header is emitted into generated C and declared C names become available in this source module. For a
               local header, use <code>include "./local.h" { ... }</code>; an existing relative header is resolved from
@@ -2211,7 +2262,7 @@ fn main(): i32 {
               compiler-generated struct behavior. Avoid using them as ordinary identifiers.</p>
             <h3>Frequently used grammar shapes</h3>
             <pre data-title="Syntax reference"><code>import "path-or-prefix:module" as alias;
-include "header.h" { fn external(arg: i32): i32; }
+include "header.h" { fn external(arg: i32): i32 as c_external; }
 pub fn name(arg: Type): ReturnType { ... }
 struct Name&lt;T&gt; { field: T; }
 union Name { field: Type; }

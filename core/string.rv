@@ -1,18 +1,9 @@
-include "<string.h>" {
-    fn strlen(s: *char): usize;
-    fn memcpy(dst: *void, src: *void, n: usize): *void;
-    fn strcmp(s1: *char, s2: *char): i32;
-}
-
-include "<stdlib.h>" {
-    fn malloc(size: usize): *void;
-    fn realloc(buffer: *void, size: usize): *void;
-    fn free(p: *void): void;
-}
+import "core:c/string" as string;
+import "core:c/stdlib" as stdlib;
 
 pub fn string_equal(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
-    return strcmp(left, right) == 0;
+    return string.strcmp(left, right) == 0;
 }
 
 /**
@@ -62,7 +53,7 @@ pub struct String {
      * @return true if the contents are identical, false otherwise.
      */
     pub fn equal(other: *char): bool {
-        return strcmp(self.buffer, other) == 0;
+        return string.strcmp(self.buffer, other) == 0;
     }
 
     /**
@@ -93,11 +84,11 @@ pub struct String {
             return null;
         }
 
-        const copy: str = malloc(self.len + 1);
+        const copy: str = stdlib.malloc(self.len + 1);
         if (copy == null) {
             return null;
         }
-        memcpy(copy, self.buffer, self.len + 1);
+        string.memcpy(copy, self.buffer, self.len + 1);
         return copy;
     }
 
@@ -112,21 +103,21 @@ pub struct String {
      * @return true on success, false if memory allocation failed.
      */
     pub fn append(other: *char): bool {
-        const other_len: usize = strlen(other);
+        const other_len: usize = string.strlen(other);
         const needed: usize = self.len + other_len + 1;
 
         if (needed > self.capacity) {
             let new_cap: usize = self.capacity * 2;
             if (new_cap < needed) { new_cap = needed; }
 
-            const p: *char = realloc(self.buffer, new_cap);
+            const p: *char = stdlib.realloc(self.buffer, new_cap);
             if (p == null) { return false; }   // original buffer still valid
 
             self.buffer = p;
             self.capacity = new_cap;
         }
 
-        memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
+        string.memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
         self.len = self.len + other_len;
         return true;
     }
@@ -151,7 +142,7 @@ pub struct String {
     pub fn destroy(): void {
         if (self.destroyed) return;
         self.destroyed = true;
-        free(self.buffer);
+        stdlib.free(self.buffer);
         self.buffer = null;
         self.len = 0;
         self.capacity = 0;

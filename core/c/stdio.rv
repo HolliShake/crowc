@@ -1,0 +1,109 @@
+
+include "<stdio.h>" {
+    const stderr: *void;
+    fn fopen(path: *char, mode: *char): *void as c_fopen;
+    fn printf(format: *char, ...): i32 as c_printf;
+    fn fclose(stream: *void): i32 as c_fclose;
+    fn fread(buffer: *void, size: usize, count: usize, stream: *void): usize as c_fread;
+    fn fwrite(buffer: *void, size: usize, count: usize, stream: *void): usize as c_fwrite;
+    fn fgets(buffer: *char, size: i32, stream: *void): *char as c_fgets;
+    fn fputs(s: *char, stream: *void): i32 as c_fputs;
+    fn fgetc(stream: *void): i32 as c_fgetc;
+    fn fputc(c: i32, stream: *void): i32 as c_fputc;
+    fn fflush(stream: *void): i32 as c_fflush;
+    fn feof(stream: *void): i32 as c_feof;
+    fn ferror(stream: *void): i32 as c_ferror;
+    fn clearerr(stream: *void): void as c_clearerr;
+    fn rewind(stream: *void): void as c_rewind;
+    fn remove(path: *char): i32 as c_remove;
+    fn rename(old_path: *char, new_path: *char): i32 as c_rename;
+    fn puts(s: *char): i32 as c_puts;
+    fn putchar(c: i32): i32 as c_putchar;
+    fn getchar(): i32 as c_getchar;
+    fn perror(prefix: *char): void as c_perror;
+}
+
+pub fn fopen(path: *char, mode: *char): *void {
+    return c_fopen(path, mode);
+}
+
+pub fn printf(format: *char, value: *char): i32 {
+    return c_printf(format, value);
+}
+
+pub fn fclose(stream: *void): i32 {
+    return c_fclose(stream);
+}
+
+pub fn fread(buffer: *void, size: usize, count: usize, stream: *void): usize {
+    return c_fread(buffer, size, count, stream);
+}
+
+pub fn fwrite(buffer: *void, size: usize, count: usize, stream: *void): usize {
+    return c_fwrite(buffer, size, count, stream);
+}
+
+pub fn fgets(buffer: *char, size: i32, stream: *void): *char {
+    return c_fgets(buffer, size, stream);
+}
+
+pub fn fputs(s: *char, stream: *void): i32 {
+    return c_fputs(s, stream);
+}
+
+pub fn fgetc(stream: *void): i32 {
+    return c_fgetc(stream);
+}
+
+pub fn fputc(c: i32, stream: *void): i32 {
+    return c_fputc(c, stream);
+}
+
+pub fn fflush(stream: *void): i32 {
+    return c_fflush(stream);
+}
+
+pub fn feof(stream: *void): i32 {
+    return c_feof(stream);
+}
+
+pub fn ferror(stream: *void): i32 {
+    return c_ferror(stream);
+}
+
+pub fn clearerr(stream: *void): void {
+    c_clearerr(stream);
+}
+
+pub fn rewind(stream: *void): void {
+    c_rewind(stream);
+}
+
+pub fn remove(path: *char): i32 {
+    return c_remove(path);
+}
+
+pub fn rename(old_path: *char, new_path: *char): i32 {
+    return c_rename(old_path, new_path);
+}
+
+pub fn puts(s: *char): i32 {
+    return c_puts(s);
+}
+
+pub fn putchar(c: i32): i32 {
+    return c_putchar(c);
+}
+
+pub fn getchar(): i32 {
+    return c_getchar();
+}
+
+pub fn perror(prefix: *char): void {
+    c_perror(prefix);
+}
+
+pub fn console_write_error_string(value: *char): i32 {
+    return c_fputs(value, stderr);
+}
+

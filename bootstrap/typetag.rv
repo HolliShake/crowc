@@ -1,4 +1,5 @@
 import "core:string" as core_string;
+import "./keyword.rv" as keyword;
 
 pub const type_unknown: i32 = 0;
 pub const type_void: i32 = 1;
@@ -137,21 +138,21 @@ pub fn append_parameter(
 }
 
 pub fn named_type(name: str): *TypeTag {
-    if (core_string.string_equal(name, "void")) return create_type(type_void, name, name, 0);
-    if (core_string.string_equal(name, "bool")) return create_type(type_bool, name, name, 1);
-    if (core_string.string_equal(name, "char")) return create_type(type_char, name, name, 1);
-    if (core_string.string_equal(name, "str")) return create_type(type_str, name, "char*", 8);
-    if (core_string.string_equal(name, "i8")) return create_integer_type(type_signed_int, name, "int8_t", 1, true);
-    if (core_string.string_equal(name, "i16")) return create_integer_type(type_signed_int, name, "int16_t", 2, true);
-    if (core_string.string_equal(name, "i32")) return create_integer_type(type_signed_int, name, "int32_t", 4, true);
-    if (core_string.string_equal(name, "i64")) return create_integer_type(type_signed_int, name, "int64_t", 8, true);
-    if (core_string.string_equal(name, "u8")) return create_integer_type(type_unsigned_int, name, "uint8_t", 1, false);
-    if (core_string.string_equal(name, "u16")) return create_integer_type(type_unsigned_int, name, "uint16_t", 2, false);
-    if (core_string.string_equal(name, "u32")) return create_integer_type(type_unsigned_int, name, "uint32_t", 4, false);
-    if (core_string.string_equal(name, "u64")) return create_integer_type(type_unsigned_int, name, "uint64_t", 8, false);
-    if (core_string.string_equal(name, "usize")) return create_integer_type(type_unsigned_int, name, "size_t", 8, false);
-    if (core_string.string_equal(name, "f32")) return create_type(type_float, name, "float", 4);
-    if (core_string.string_equal(name, "f64")) return create_type(type_double, name, "double", 8);
+    if (core_string.string_equal(name, keyword.key_void)) return create_type(type_void, name, name, 0);
+    if (core_string.string_equal(name, keyword.key_bool)) return create_type(type_bool, name, name, 1);
+    if (core_string.string_equal(name, keyword.key_char)) return create_type(type_char, name, name, 1);
+    if (core_string.string_equal(name, keyword.key_str)) return create_type(type_str, name, "char*", 8);
+    if (core_string.string_equal(name, keyword.key_i8)) return create_integer_type(type_signed_int, name, "int8_t", 1, true);
+    if (core_string.string_equal(name, keyword.key_i16)) return create_integer_type(type_signed_int, name, "int16_t", 2, true);
+    if (core_string.string_equal(name, keyword.key_i32)) return create_integer_type(type_signed_int, name, "int32_t", 4, true);
+    if (core_string.string_equal(name, keyword.key_i64)) return create_integer_type(type_signed_int, name, "int64_t", 8, true);
+    if (core_string.string_equal(name, keyword.key_u8)) return create_integer_type(type_unsigned_int, name, "uint8_t", 1, false);
+    if (core_string.string_equal(name, keyword.key_u16)) return create_integer_type(type_unsigned_int, name, "uint16_t", 2, false);
+    if (core_string.string_equal(name, keyword.key_u32)) return create_integer_type(type_unsigned_int, name, "uint32_t", 4, false);
+    if (core_string.string_equal(name, keyword.key_u64)) return create_integer_type(type_unsigned_int, name, "uint64_t", 8, false);
+    if (core_string.string_equal(name, keyword.key_usize)) return create_integer_type(type_unsigned_int, name, "size_t", 8, false);
+    if (core_string.string_equal(name, keyword.key_f32)) return create_type(type_float, name, "float", 4);
+    if (core_string.string_equal(name, keyword.key_f64)) return create_type(type_double, name, "double", 8);
     return null;
 }
 
@@ -189,7 +190,7 @@ pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
         return null;
     }
     let index: usize = 0;
-    const element_name_length: usize = c.string_length(element_type.c_name);
+    const element_name_length: usize = string.strlen(element_type.c_name);
     while (index < element_name_length) {
         if (element_type.c_name[index] == '*') {
             if (!builder.append("__ptr")) {
@@ -233,7 +234,7 @@ pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
 
 pub fn function_type(return_type: *TypeTag): *TypeTag {
     if (return_type == null) return null;
-    const result: *TypeTag = create_type(type_function, "fn", "fn", 0);
+    const result: *TypeTag = create_type(type_function, keyword.key_fn, keyword.key_fn, 0);
     result.return_type = return_type;
     return result;
 }
@@ -241,10 +242,10 @@ pub fn function_type(return_type: *TypeTag): *TypeTag {
 pub fn error_type(): *TypeTag {
     const result: *TypeTag = create_type(type_struct, "Error", "Error", 0);
     result.has_dynamic = true;
-    append_field(result, create_field("file", named_type("str"), true));
-    append_field(result, create_field("message", named_type("str"), true));
-    append_field(result, create_field("line", named_type("i32"), true));
-    append_field(result, create_field("column", named_type("i32"), true));
+    append_field(result, create_field("file", named_type(keyword.key_str), true));
+    append_field(result, create_field("message", named_type(keyword.key_str), true));
+    append_field(result, create_field("line", named_type(keyword.key_i32), true));
+    append_field(result, create_field("column", named_type(keyword.key_i32), true));
     return result;
 }
 
@@ -312,10 +313,10 @@ pub fn finish_destroyer(destroyer: *TypeDestroyer): void {
             binding = next_binding;
         }
         if (data_type.owns_name && data_type.name != null) {
-            c.memory_free(data_type.name as *void);
+            stdlib.free(data_type.name as *void);
         }
         if (data_type.owns_c_name && data_type.c_name != null) {
-            c.memory_free(data_type.c_name as *void);
+            stdlib.free(data_type.c_name as *void);
         }
         data_type.free();
         data_type = next;
@@ -394,7 +395,7 @@ pub fn result_type(wrapped_type: *TypeTag, error: *TypeTag): *TypeTag {
     result.owns_c_name = true;
     result.wrapped_type = wrapped_type;
     append_field(result, create_field("result", wrapped_type, true));
-    append_field(result, create_field("is_error", named_type("bool"), true));
+    append_field(result, create_field("is_error", named_type(keyword.key_bool), true));
     append_field(result, create_field("error", error, true));
     return result;
 }
@@ -500,6 +501,7 @@ pub fn can_cast(source: *TypeTag, destination: *TypeTag): bool {
         || (source_pointer && destination_integral)
         || (source_integral && destination_pointer);
 }
-import "core:c" as c;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 

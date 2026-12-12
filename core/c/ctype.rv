@@ -1,0 +1,67 @@
+include "<ctype.h>" {
+    fn isalnum(c: i32): i32 as c_isalnum;
+    fn isalpha(c: i32): i32 as c_isalpha;
+    fn iscntrl(c: i32): i32 as c_iscntrl;
+    fn isdigit(c: i32): i32 as c_isdigit;
+    fn isgraph(c: i32): i32 as c_isgraph;
+    fn islower(c: i32): i32 as c_islower;
+    fn isprint(c: i32): i32 as c_isprint;
+    fn ispunct(c: i32): i32 as c_ispunct;
+    fn isspace(c: i32): i32 as c_isspace;
+    fn isupper(c: i32): i32 as c_isupper;
+    fn isxdigit(c: i32): i32 as c_isxdigit;
+    fn tolower(c: i32): i32 as c_tolower;
+    fn toupper(c: i32): i32 as c_toupper;
+}
+
+pub fn isalnum(c: i32): i32 {
+    return c_isalnum(c);
+}
+
+pub fn isalpha(c: i32): i32 {
+    return c_isalpha(c);
+}
+
+pub fn iscntrl(c: i32): i32 {
+    return c_iscntrl(c);
+}
+
+pub fn isdigit(c: i32): i32 {
+    return c_isdigit(c);
+}
+
+pub fn isgraph(c: i32): i32 {
+    return c_isgraph(c);
+}
+
+pub fn islower(c: i32): i32 {
+    return c_islower(c);
+}
+
+pub fn isprint(c: i32): i32 {
+    return c_isprint(c);
+}
+
+pub fn ispunct(c: i32): i32 {
+    return c_ispunct(c);
+}
+
+pub fn isspace(c: i32): i32 {
+    return c_isspace(c);
+}
+
+pub fn isupper(c: i32): i32 {
+    return c_isupper(c);
+}
+
+pub fn isxdigit(c: i32): i32 {
+    return c_isxdigit(c);
+}
+
+pub fn tolower(c: i32): i32 {
+    return c_tolower(c);
+}
+
+pub fn toupper(c: i32): i32 {
+    return c_toupper(c);
+}

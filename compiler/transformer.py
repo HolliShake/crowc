@@ -44,14 +44,26 @@ from compiler.ast import (
 )
 from compiler.error import emit_warning, raise_compile_error
 from compiler.keyword import (
+    KEY_BOOL,
+    KEY_CHAR,
     KEY_BREAK,
     KEY_CONTINUE,
     KEY_FALSE,
+    KEY_I8,
+    KEY_I16,
+    KEY_I32,
+    KEY_I64,
     KEY_INITIALIZER,
     KEY_NEW,
     KEY_RETURN,
     KEY_SWITCH,
     KEY_TRUE,
+    KEY_U8,
+    KEY_U16,
+    KEY_U32,
+    KEY_U64,
+    KEY_USIZE,
+    KEY_VOID,
     is_keyword,
 )
 from compiler.module import (
@@ -105,19 +117,33 @@ from compiler.typetag import (
 # ---------------------------------------------------------------------------
 
 _SIGNED_INT_TYPES: dict[str, TypeTag] = {
-    "i8": I8(),
-    "i16": I16(),
-    "i32": I32(),
-    "i64": I64(),
+    KEY_I8: I8(),
+    KEY_I16: I16(),
+    KEY_I32: I32(),
+    KEY_I64: I64(),
 }
 
 _UNSIGNED_INT_TYPES: dict[str, TypeTag] = {
-    "u8": U8(),
-    "u16": U16(),
-    "u32": U32(),
-    "u64": U64(),
-    "usize": USize(),
+    KEY_U8: U8(),
+    KEY_U16: U16(),
+    KEY_U32: U32(),
+    KEY_U64: U64(),
+    KEY_USIZE: USize(),
 }
+
+_PLATFORM_CONSTANTS = (
+    "OSWIN",
+    "OSMAC",
+    "OSLINUX",
+    "OSBSD",
+    "TERMUX",
+    "BIT32",
+    "BIT64",
+    "ARCH_X86",
+    "ARCH_X86_64",
+    "ARCH_ARM",
+    "ARCH_AARCH64",
+)
 
 # These share their AstType with the literals, but here the node is a type.
 _NAMED_TYPES: dict[AstType, type[TypeTag]] = {
@@ -157,7 +183,7 @@ _SOURCE_ESCAPES = {
 _ESCAPE_PATTERN = re.compile(r"\\(u.{4}|U.{8}|.)")
 
 # Lowercase words joined by single underscores, e.g. `read_line` or `x2`.
-_SNAKE_CASE_PATTERN = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
+_SNAKE_CASE_PATTERN = re.compile(r"[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)*")
 
 _COMPARISONS = frozenset(
     {
@@ -301,6 +327,7 @@ class Transformer:
         self.imports: dict[str, Module] = {}
         self.module_prefix: str | None = None
         self.include_headers: list[str] = []
+        self.include_aliases: list[tuple[str, str]] = []
         self.include_libraries: list[str] = []
         self.registered_module_includes: set[str] = set()
         self.gpa_runtime_required = False
@@ -632,10 +659,6 @@ def _get_module_type(
     module: Module, t: Transformer, s: Scope, export_name: str
 ) -> TypeTag | None:
     """Return a struct or union that `module` exports, building it once."""
-    cached_type = module.types.get(export_name)
-    if isinstance(cached_type, TypeTag):
-        return cached_type
-
     declaration = module.exports.get(export_name)
     if declaration is None or declaration.ast_type not in (
         AstType.STRUCT_DECLARATION,
@@ -645,35 +668,86 @@ def _get_module_type(
     if declaration.ast_type == AstType.STRUCT_DECLARATION and declaration.c is not None:
         return None
 
-    declaration.b = _link_nodes(_unwrap_public(declaration.b))
-    temporary_scope = Scope(ScopeType.GLOBAL, s)
-    if declaration.ast_type == AstType.STRUCT_DECLARATION:
-        _forward_struct_declaration(
-            module.parser,
-            t,
-            temporary_scope,
-            declaration,
-            module_context=module,
+    cached_type = module.types.get(export_name)
+    if isinstance(cached_type, TypeTag):
+        return cached_type
+
+    _register_module_types(module, t, s)
+    registered_type = module.types.get(export_name)
+    return registered_type if isinstance(registered_type, TypeTag) else None
+
+
+def _register_module_types(module: Module, t: Transformer, s: Scope) -> None:
+    """Register every non-generic module type before resolving any member types."""
+    if module.types_registered:
+        return
+
+    module_scope = Scope(ScopeType.GLOBAL, s)
+    declarations = []
+    for node in _iter_nodes(module.ast.a):
+        is_public = node.ast_type == AstType.PUBLIC_MODIFIER
+        declaration = node.a if is_public else node
+        if declaration.ast_type not in (
+            AstType.STRUCT_DECLARATION,
+            AstType.UNION_DECLARATION,
+        ):
+            continue
+        if declaration.ast_type == AstType.STRUCT_DECLARATION and declaration.c is not None:
+            continue
+
+        declaration.is_public = is_public
+        declaration.b = _link_nodes(_unwrap_public(declaration.b))
+        _validate_unique_members(module.parser, declaration.b)
+        name = declaration.a.value
+        _check_type_name(module.parser, declaration.a)
+        if module_scope.exists(name, recurse=False):
+            _type_error(
+                module.parser,
+                declaration.a,
+                f"type '{name}' already exists in scope",
+            )
+
+        module_name = module.module_name
+        if declaration.ast_type == AstType.STRUCT_DECLARATION:
+            data_type = StructType(
+                module_name, name, [], is_public=is_public
+            )
+        else:
+            data_type = UnionType(
+                module_name, name, [], is_public=is_public
+            )
+        _declare_type_name(
+            module_scope,
+            name,
+            data_type,
+            declaration.position,
+            file_name=module_name,
         )
-    else:
-        _forward_union_declaration(
-            module.parser,
-            t,
-            temporary_scope,
-            declaration,
-            module_context=module,
-        )
+        module.types[name] = data_type
+        declarations.append(declaration)
 
-    variable = temporary_scope.retrieve(export_name)
-    if variable is None or type(variable.type_tag) is not TypeDef:
-        return None
-
-    imported_type = variable.type_tag.type_tag
-    if imported_type is None:
-        return None
-
-    module.types[export_name] = imported_type
-    return imported_type
+    module.type_scope = module_scope
+    module.types_registered = True
+    for declaration in declarations:
+        data_type = module.types[declaration.a.value]
+        if declaration.ast_type == AstType.STRUCT_DECLARATION:
+            _forward_struct_declaration(
+                module.parser,
+                t,
+                module_scope,
+                declaration,
+                existing_type=data_type,
+                module_context=module,
+            )
+        else:
+            _forward_union_declaration(
+                module.parser,
+                t,
+                module_scope,
+                declaration,
+                existing_type=data_type,
+                module_context=module,
+            )
 
 
 # endregion
@@ -908,6 +982,15 @@ def _get_named_type(
         return parameter_type
 
     if module is not None:
+        _register_module_types(module, t, s)
+        if module.type_scope is not None:
+            module_variable = module.type_scope.retrieve(name)
+            if (
+                module_variable is not None
+                and isinstance(module_variable.type_tag, TypeDef)
+            ):
+                return module_variable.type_tag.type_tag
+
         imported_type = _get_module_type(module, t, s, name)
         if imported_type is not None:
             return imported_type
@@ -938,7 +1021,7 @@ def _get_result_type(
     error_type = _ensure_error_type(p, t, s, ast)
     value_type = _get_datatype(p, t, s, ast.a, module)
     if isinstance(value_type, Void):
-        _type_error(p, ast, "a result type cannot wrap 'void'")
+        _type_error(p, ast, f"a result type cannot wrap '{KEY_VOID}'")
 
     result_type = ResultType(
         value_type,
@@ -2926,7 +3009,7 @@ def _visit_switch_statement(p: Parser, t: Transformer, s: Scope, ast: Ast) -> As
     switch_type = ast.a.data_type
 
     if not _is_integer(switch_type) and not isinstance(switch_type, Char):
-        _type_error(p, ast.a, f"'{KEY_SWITCH}' needs an integer or a 'char'")
+        _type_error(p, ast.a, f"'{KEY_SWITCH}' needs an integer or a '{KEY_CHAR}'")
 
     seen: set[int | str] = set()
 
@@ -3243,7 +3326,12 @@ def _forward_struct_declaration(
     if existing_type is None:
         _check_type_name(p, ast.a)
     struct_name = ast.a.value
-    if s.exists(struct_name, recurse=False):
+    existing_variable = s.variables.get(struct_name)
+    if existing_variable is not None and (
+        existing_type is None
+        or not isinstance(existing_variable.type_tag, TypeDef)
+        or existing_variable.type_tag.type_tag is not existing_type
+    ):
         _type_error(p, ast.a, f"struct '{struct_name}' already exists in scope")
 
     struct_scope = Scope(ScopeType.STRUCT, s)
@@ -3262,7 +3350,10 @@ def _forward_struct_declaration(
     )
 
     # Registered before its fields are resolved, so it may refer to itself.
-    _declare_type_name(s, struct_name, struct_type, ast.position, file_name=module_name)
+    if existing_variable is None:
+        _declare_type_name(
+            s, struct_name, struct_type, ast.position, file_name=module_name
+        )
 
     for member in _iter_nodes(ast.b):
         if member.ast_type == AstType.FN_DECLARATION:
@@ -3298,6 +3389,7 @@ def _forward_union_declaration(
     t: Transformer,
     s: Scope,
     ast: Ast,
+    existing_type: UnionType | None = None,
     module_context: Module | None = None,
 ) -> None:
     """Register a union type in scope before the transform pass."""
@@ -3305,13 +3397,19 @@ def _forward_union_declaration(
 
     _check_type_name(p, ast.a)
     union_name = ast.a.value
-    if s.exists(union_name, recurse=False):
+    existing_variable = s.variables.get(union_name)
+    if existing_variable is not None and (
+        existing_type is None
+        or not isinstance(existing_variable.type_tag, TypeDef)
+        or existing_variable.type_tag.type_tag is not existing_type
+    ):
         _type_error(p, ast.a, f"union '{union_name}' already exists in scope")
 
     union_scope = Scope(ScopeType.UNION, s)
     module_name = _get_module_name(p)
-    fields = []
-    union_type = UnionType(
+    fields = [] if existing_type is None else existing_type.fields
+    fields.clear()
+    union_type = existing_type or UnionType(
         module_name, union_name, fields, is_public=ast.is_public
     )
 
@@ -3324,7 +3422,8 @@ def _forward_union_declaration(
             UnionType.UnionField(member.a.value, field_type, member.is_public)
         )
 
-    _declare_type_name(s, union_name, union_type, ast.position, file_name=module_name)
+    if existing_variable is None:
+        _declare_type_name(s, union_name, union_type, ast.position, file_name=module_name)
 
 
 def _transform_method(
@@ -3523,7 +3622,7 @@ def _create_struct_and_union_helper_function(
                         position=position,
                         value=f"provided_{field.name}",
                     ),
-                    vtype=_type_node(position, "bool", Bool()),
+                    vtype=_type_node(position, KEY_BOOL, Bool()),
                     value=None,
                 )
                 for field in struct_or_union_type.fields
@@ -3566,7 +3665,7 @@ def _create_free_method(struct_or_union_type: StructType | UnionType, position) 
             ast_type=AstType.IDN, position=position, value=f"{type_name}_free"
         ),
         params=self_param,
-        return_type=_type_node(position, "void", Void()),
+        return_type=_type_node(position, KEY_VOID, Void()),
         body=None,
     )
     method.helper = "free"
@@ -3757,7 +3856,7 @@ def _check_main_function(
                 "'main' parameters must be either absent or (i32, **char)",
             )
     if not isinstance(main_type.return_type, (I32, Void)):
-        _type_error(p, node.a, "'main' must return 'i32' or 'void'")
+        _type_error(p, node.a, f"'main' must return '{KEY_I32}' or '{KEY_VOID}'")
 
 
 # endregion
@@ -3814,18 +3913,41 @@ def _register_c_include_declaration(
         _check_user_name(p, name, name_node.position)
         _check_snake_case(p, name, name_node, "C function")
         symbol_type = _prototype_type(p, t, s, declaration, module)
-        existing = s.variables.get(name)
+        alias = declaration.c_alias
+        if alias is not None and alias != name:
+            _check_user_name(p, alias, declaration.position)
+            _check_snake_case(p, alias, declaration, "C function alias")
+        registered_name = alias if alias is not None else name
+        module_name = module.module_name if module is not None else _get_module_name(p)
+        existing = s.variables.get(registered_name)
         if existing is not None:
-            if (
+            compatible_existing = (
                 allow_existing
+                and (
+                    alias is None
+                    or alias == name
+                    or existing.file_name == module_name
+                )
                 and isinstance(existing.type_tag, FunctionType)
                 and existing.type_tag.variadic == symbol_type.variadic
                 and same_type(existing.type_tag, symbol_type)
-            ):
-                return
-            _type_error(p, name_node, f"'{name}' already exists in scope")
-
-        _declare_constant(s, name, symbol_type, declaration.position)
+            )
+            if not compatible_existing:
+                _type_error(
+                    p,
+                    declaration if registered_name != name else name_node,
+                    f"'{registered_name}' already exists in scope",
+                )
+        else:
+            _declare_constant(
+                s,
+                registered_name,
+                symbol_type,
+                declaration.position,
+                file_name=(
+                    module_name if alias is not None and alias != name else ""
+                ),
+            )
         return
 
     if declaration.ast_type not in (
@@ -3914,6 +4036,11 @@ def _process_includes(
                 t.include_libraries.append(library)
 
         for declaration in _iter_nodes(node.b):
+            if (
+                declaration.ast_type == AstType.C_FUNCTION_PROTOTYPE
+                and declaration.c_alias is not None
+            ):
+                t.include_aliases.append((declaration.c_alias, declaration.a.value))
             _register_c_include_declaration(p, t, scope, declaration)
 
     return remaining
@@ -3975,6 +4102,7 @@ def _prepare_declarations(
     declarations = _process_imports(p, t, declarations)
     ast.a = _link_nodes(declarations)
     ast.include_headers = list(t.include_headers)
+    ast.include_aliases = list(t.include_aliases)
     ast.link_libraries = list(t.include_libraries)
     return declarations
 
@@ -4043,6 +4171,8 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
 
     scope = Scope(ScopeType.GLOBAL)
     t.global_scope = scope
+    for name in _PLATFORM_CONSTANTS:
+        _declare_constant(scope, name, Bool(), ast.position)
 
     declarations = _prepare_declarations(p, t, scope, ast)
     _check_reserved_global_names(p, declarations)

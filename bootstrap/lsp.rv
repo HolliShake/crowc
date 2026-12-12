@@ -1,4 +1,6 @@
-import "core:c" as c;
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 import "./parser.rv" as parser;
 
@@ -45,7 +47,7 @@ fn whitespace(value: char): bool {
 
 fn skip_space(source: str, index: usize): usize {
     let at: usize = index;
-    while (at < c.string_length(source) && whitespace(source[at])) at++;
+    while (at < string.strlen(source) && whitespace(source[at])) at++;
     return at;
 }
 
@@ -75,10 +77,10 @@ fn append_codepoint(builder: *stringbuilder.StringBuilder, value: i32): bool {
 
 fn parse_string(source: str, start: usize): ParsedString {
     let result: ParsedString = ParsedString { value = null, end = start, valid = false };
-    if (start >= c.string_length(source) || source[start] != '"') return result;
+    if (start >= string.strlen(source) || source[start] != '"') return result;
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     let at: usize = start + 1;
-    while (at < c.string_length(source)) {
+    while (at < string.strlen(source)) {
         const character: char = source[at];
         at++;
         if (character == '"') {
@@ -89,7 +91,7 @@ fn parse_string(source: str, start: usize): ParsedString {
             return result;
         }
         if (character == '\\') {
-            if (at >= c.string_length(source)) break;
+            if (at >= string.strlen(source)) break;
             const escaped: char = source[at];
             at++;
             if (escaped == '"' || escaped == '\\' || escaped == '/') {
@@ -105,7 +107,7 @@ fn parse_string(source: str, start: usize): ParsedString {
             } else if (escaped == 't') {
                 builder.append_char('\t');
             } else if (escaped == 'u') {
-                if (at + 4 > c.string_length(source)) break;
+                if (at + 4 > string.strlen(source)) break;
                 let codepoint: i32 = 0;
                 let digit: i32 = 0;
                 let valid_hex: bool = true;
@@ -118,7 +120,7 @@ fn parse_string(source: str, start: usize): ParsedString {
                 if (!valid_hex) break;
                 at = at + 4;
                 if (codepoint >= 0xd800 && codepoint <= 0xdbff
-                    && at + 6 <= c.string_length(source)
+                    && at + 6 <= string.strlen(source)
                     && source[at] == '\\' && source[at + 1] == 'u') {
                     let low: i32 = 0;
                     digit = 0;
@@ -149,12 +151,12 @@ fn parse_string(source: str, start: usize): ParsedString {
 
 fn skip_value(source: str, start: usize): usize {
     let at: usize = skip_space(source, start);
-    const length: usize = c.string_length(source);
+    const length: usize = string.strlen(source);
     if (at >= length) return at;
     if (source[at] == '"') {
         const parsed: ParsedString = parse_string(source, at);
         if (parsed.valid) {
-            c.memory_free(parsed.value);
+            stdlib.free(parsed.value);
             return parsed.end;
         }
         return length;
@@ -186,7 +188,7 @@ fn skip_value(source: str, start: usize): usize {
 fn object_property(source: str, object_start: usize, key: str): Span {
     let missing: Span = Span { start = 0, end = 0, found = false };
     let at: usize = skip_space(source, object_start);
-    const length: usize = c.string_length(source);
+    const length: usize = string.strlen(source);
     if (at >= length || source[at] != '{') return missing;
     at++;
     while (at < length) {
@@ -196,13 +198,13 @@ fn object_property(source: str, object_start: usize, key: str): Span {
         if (!parsed_key.valid) return missing;
         at = skip_space(source, parsed_key.end);
         if (at >= length || source[at] != ':') {
-            c.memory_free(parsed_key.value);
+            stdlib.free(parsed_key.value);
             return missing;
         }
         const value_start: usize = skip_space(source, at + 1);
         const value_end: usize = skip_value(source, value_start);
-        const matches: bool = c.string_compare(parsed_key.value, key) == 0;
-        c.memory_free(parsed_key.value);
+        const matches: bool = string.strcmp(parsed_key.value, key) == 0;
+        stdlib.free(parsed_key.value);
         if (matches) {
             return Span { start = value_start, end = value_end, found = true };
         }
@@ -218,7 +220,7 @@ fn string_in_span(source: str, span: Span): str {
     if (!span.found) return null;
     const parsed: ParsedString = parse_string(source, span.start);
     if (!parsed.valid || parsed.end != span.end) {
-        if (parsed.value != null) c.memory_free(parsed.value);
+        if (parsed.value != null) stdlib.free(parsed.value);
         return null;
     }
     return parsed.value;
@@ -234,7 +236,7 @@ fn integer_in_span(source: str, span: Span): ParsedInteger {
         if (source[at] < '0' || source[at] > '9') return invalid;
         at++;
     }
-    let number: *char = c.memory_alloc(span.end - span.start + 1);
+    let number: *char = stdlib.malloc(span.end - span.start + 1);
     if (number == null) return invalid;
     let i: usize = 0;
     at = span.start;
@@ -244,15 +246,15 @@ fn integer_in_span(source: str, span: Span): ParsedInteger {
         at++;
     }
     number[i] = '\0';
-    const parsed: ParsedInteger = ParsedInteger { value = c.parse_i32(number), valid = true };
-    c.memory_free(number);
+    const parsed: ParsedInteger = ParsedInteger { value = stdlib.atoi(number), valid = true };
+    stdlib.free(number);
     return parsed;
 }
 
 fn append_json_string(builder: *stringbuilder.StringBuilder, value: str): bool {
     if (value == null || !builder.append_char('"')) return false;
     let at: usize = 0;
-    while (at < c.string_length(value)) {
+    while (at < string.strlen(value)) {
         const character: char = value[at];
         if (character == '"' || character == '\\') {
             builder.append_char('\\');
@@ -283,23 +285,23 @@ fn append_json_string(builder: *stringbuilder.StringBuilder, value: str): bool {
 fn send_body(body: str): void {
     const header: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     header.append("Content-Length: ");
-    header.append_int(c.string_length(body) as i32);
+    header.append_int(string.strlen(body) as i32);
     header.append("\r\n\r\n");
     const header_text: str = header.to_string();
     if (header_text != null) {
         let i: usize = 0;
-        while (i < c.string_length(header_text)) {
-            c.console_write_char(header_text[i] as i32);
+        while (i < string.strlen(header_text)) {
+            stdio.putchar(header_text[i] as i32);
             i++;
         }
-        c.memory_free(header_text);
+        stdlib.free(header_text);
     }
     let at: usize = 0;
-    while (at < c.string_length(body)) {
-        c.console_write_char(body[at] as i32);
+    while (at < string.strlen(body)) {
+        stdio.putchar(body[at] as i32);
         at++;
     }
-    c.file_flush(null);
+    stdio.fflush(null);
     header.free();
 }
 
@@ -313,7 +315,7 @@ fn send_result(id: str, result: str): void {
     const text: str = body.to_string();
     if (text != null) {
         send_body(text);
-        c.memory_free(text);
+        stdlib.free(text);
     }
     body.free();
 }
@@ -330,7 +332,7 @@ fn send_error(id: str, code: i32, message: str): void {
     const text: str = body.to_string();
     if (text != null) {
         send_body(text);
-        c.memory_free(text);
+        stdlib.free(text);
     }
     body.free();
 }
@@ -359,7 +361,7 @@ fn utf16_column(text: str, start: usize, end: usize): i32 {
 fn diagnostic_start(text: str, target_line: i32): usize {
     let at: usize = 0;
     let line: i32 = 0;
-    while (at < c.string_length(text) && line < target_line) {
+    while (at < string.strlen(text) && line < target_line) {
         if (text[at] == '\n') line++;
         at++;
     }
@@ -374,7 +376,7 @@ fn publish_diagnostics(uri: str, text: str, version: i32, has_version: bool): vo
     append_json_string(body, uri);
     body.append(",\"diagnostics\":[");
     if (parsed != null && parsed.error != null) {
-        const length: usize = c.string_length(text);
+        const length: usize = string.strlen(text);
         let line: i32 = parsed.error_line;
         if (line < 0) line = 0;
         const start: usize = diagnostic_start(text, line);
@@ -412,7 +414,7 @@ fn publish_diagnostics(uri: str, text: str, version: i32, has_version: bool): vo
     const message: str = body.to_string();
     if (message != null) {
         send_body(message);
-        c.memory_free(message);
+        stdlib.free(message);
     }
     body.free();
 }
@@ -420,7 +422,7 @@ fn publish_diagnostics(uri: str, text: str, version: i32, has_version: bool): vo
 fn find_document(server: *Server, uri: str): *Document {
     let document: *Document = server.documents;
     while (document != null) {
-        if (c.string_compare(document.uri, uri) == 0) return document;
+        if (string.strcmp(document.uri, uri) == 0) return document;
         document = document.next;
     }
     return null;
@@ -430,11 +432,11 @@ fn remove_document(server: *Server, uri: str): void {
     let previous: *Document = null;
     let document: *Document = server.documents;
     while (document != null) {
-        if (c.string_compare(document.uri, uri) == 0) {
+        if (string.strcmp(document.uri, uri) == 0) {
             if (previous == null) server.documents = document.next;
             else previous.next = document.next;
-            c.memory_free(document.uri);
-            c.memory_free(document.text);
+            stdlib.free(document.uri);
+            stdlib.free(document.text);
             document.free();
             return;
         }
@@ -462,14 +464,14 @@ fn process_change(source: str, changes: Span): ChangedText {
         if (!text_field.found) return result;
         const replacement: str = string_in_span(source, text_field);
         if (replacement == null) {
-            if (result.text != null) c.memory_free(result.text);
+            if (result.text != null) stdlib.free(result.text);
             return result;
         }
-        if (result.text != null) c.memory_free(result.text);
+        if (result.text != null) stdlib.free(result.text);
         result.text = replacement;
         changed = true;
         if (value_end <= at) {
-            if (result.text != null) c.memory_free(result.text);
+            if (result.text != null) stdlib.free(result.text);
             result.text = null;
             return result;
         }
@@ -488,17 +490,17 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
         return;
     }
 
-    if (c.string_compare(method, "initialize") == 0) {
+    if (string.strcmp(method, "initialize") == 0) {
         if (is_request) {
             send_result(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"crowc\",\"version\":\"0.1.0\"}}");
         }
-    } else if (c.string_compare(method, "shutdown") == 0) {
+    } else if (string.strcmp(method, "shutdown") == 0) {
         server.shutdown_requested = true;
         if (is_request) send_result(id, "null");
-    } else if (c.string_compare(method, "exit") == 0) {
+    } else if (string.strcmp(method, "exit") == 0) {
         server.exit_requested = true;
         if (is_request) send_result(id, "null");
-    } else if (c.string_compare(method, "textDocument/didOpen") == 0) {
+    } else if (string.strcmp(method, "textDocument/didOpen") == 0) {
         const document_field: Span = object_property(source, params.start, "textDocument");
         const uri_field: Span = object_property(source, document_field.start, "uri");
         const text_field: Span = object_property(source, document_field.start, "text");
@@ -509,12 +511,12 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
         let version: i32 = parsed_version.value;
         const has_version: bool = version_field.found && source[version_field.start] != 'n';
         if (uri == null || text == null || (has_version && !parsed_version.valid)) {
-            if (uri != null) c.memory_free(uri);
-            if (text != null) c.memory_free(text);
+            if (uri != null) stdlib.free(uri);
+            if (text != null) stdlib.free(text);
             if (is_request) send_error(id, -32602, "textDocument requires string uri and text");
         } else {
             remove_document(server, uri);
-            const document: *Document = c.memory_alloc(sizeof(Document));
+            const document: *Document = stdlib.malloc(sizeof(Document));
             if (document != null) {
                 document.uri = uri;
                 document.text = text;
@@ -525,7 +527,7 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
                 publish_diagnostics(uri, text, version, has_version);
             }
         }
-    } else if (c.string_compare(method, "textDocument/didChange") == 0) {
+    } else if (string.strcmp(method, "textDocument/didChange") == 0) {
         const document_field: Span = object_property(source, params.start, "textDocument");
         const uri_field: Span = object_property(source, document_field.start, "uri");
         const version_field: Span = object_property(source, document_field.start, "version");
@@ -535,23 +537,23 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
         const version: i32 = parsed_version.value;
         const valid_version: bool = parsed_version.valid;
         if (uri == null || !valid_version || !changes.found) {
-            if (uri != null) c.memory_free(uri);
+            if (uri != null) stdlib.free(uri);
             if (is_request) send_error(id, -32602, "textDocument and contentChanges are required");
         } else {
             const document: *Document = find_document(server, uri);
             if (document != null && (!document.has_version || version >= document.version)) {
                 const changed: ChangedText = process_change(source, changes);
                 if (changed.valid && changed.changed) {
-                    c.memory_free(document.text);
+                    stdlib.free(document.text);
                     document.text = changed.text;
                     document.version = version;
                     document.has_version = true;
                     publish_diagnostics(document.uri, document.text, version, true);
                 }
             }
-            c.memory_free(uri);
+            stdlib.free(uri);
         }
-    } else if (c.string_compare(method, "textDocument/didClose") == 0) {
+    } else if (string.strcmp(method, "textDocument/didClose") == 0) {
         const document_field: Span = object_property(source, params.start, "textDocument");
         const uri_field: Span = object_property(source, document_field.start, "uri");
         const uri: str = string_in_span(source, uri_field);
@@ -566,13 +568,13 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
             const message_body: str = body.to_string();
             if (message_body != null) {
                 send_body(message_body);
-                c.memory_free(message_body);
+                stdlib.free(message_body);
             }
             body.free();
-            c.memory_free(uri);
+            stdlib.free(uri);
         }
-    } else if (c.string_compare(method, "initialized") != 0
-        && c.string_compare(method, "textDocument/didSave") != 0) {
+    } else if (string.strcmp(method, "initialized") != 0
+        && string.strcmp(method, "textDocument/didSave") != 0) {
         if (is_request) {
             const error_body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
             error_body.append("method not found: ");
@@ -580,14 +582,14 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
             const error_text: str = error_body.to_string();
             if (error_text != null) {
                 send_error(id, -32601, error_text);
-                c.memory_free(error_text);
+                stdlib.free(error_text);
             }
             error_body.free();
         }
     } else if (is_request) {
         send_result(id, "null");
     }
-    c.memory_free(method);
+    stdlib.free(method);
 }
 
 fn read_lsp_message(): str {
@@ -596,11 +598,11 @@ fn read_lsp_message(): str {
     while (in_header) {
         const line: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
         let got_data: bool = false;
-        let character: i32 = c.console_read_char();
+        let character: i32 = stdio.getchar();
         while (character != -1 && character != 10) {
             if (character != 13) line.append_char(character as char);
             got_data = true;
-            character = c.console_read_char();
+            character = stdio.getchar();
         }
         if (character == -1 && !got_data) {
             line.free();
@@ -611,8 +613,8 @@ fn read_lsp_message(): str {
         } else {
             const line_text: str = line.to_string();
             if (line_text != null) {
-                if (c.string_ncompare(line_text, "Content-Length:", 15) == 0
-                    || c.string_ncompare(line_text, "content-length:", 15) == 0) {
+                if (string.strncmp(line_text, "Content-Length:", 15) == 0
+                    || string.strncmp(line_text, "content-length:", 15) == 0) {
                     let value_at: usize = 15;
                     while (whitespace(line_text[value_at])) value_at++;
                     content_length = 0;
@@ -622,7 +624,7 @@ fn read_lsp_message(): str {
                         value_at++;
                     }
                 }
-                c.memory_free(line_text);
+                stdlib.free(line_text);
             }
         }
         line.free();
@@ -634,7 +636,7 @@ fn read_lsp_message(): str {
     const body: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     let remaining: i32 = content_length;
     while (remaining > 0) {
-        const character: i32 = c.console_read_char();
+        const character: i32 = stdio.getchar();
         if (character < 0) {
             body.free();
             return null;
@@ -649,21 +651,21 @@ fn read_lsp_message(): str {
 
 fn handle_message(server: *Server, source: str): void {
     const root: usize = skip_space(source, 0);
-    if (root >= c.string_length(source) || source[root] != '{') return;
+    if (root >= string.strlen(source) || source[root] != '{') return;
     const version_field: Span = object_property(source, root, "jsonrpc");
     const version: str = string_in_span(source, version_field);
-    if (version == null || c.string_compare(version, "2.0") != 0) {
-        c.memory_free(version);
+    if (version == null || string.strcmp(version, "2.0") != 0) {
+        stdlib.free(version);
         send_error("null", -32600, "Invalid Request");
         return;
     }
-    c.memory_free(version);
+    stdlib.free(version);
     const id_field: Span = object_property(source, root, "id");
     const has_id: bool = id_field.found;
     let id: *char = "null";
     if (has_id) {
         const id_size: usize = id_field.end - id_field.start;
-        id = c.memory_alloc(id_size + 1);
+        id = stdlib.malloc(id_size + 1);
         if (id != null) {
             let id_index: usize = 0;
             while (id_index < id_size) {
@@ -681,7 +683,7 @@ fn handle_message(server: *Server, source: str): void {
     } else {
         dispatch(server, source, root, params, id, has_id);
     }
-    if (has_id && id != null) c.memory_free(id);
+    if (has_id && id != null) stdlib.free(id);
 }
 
 pub fn serve(): i32 {
@@ -694,13 +696,13 @@ pub fn serve(): i32 {
         const message: str = read_lsp_message();
         if (message == null) break;
         handle_message(server, message);
-        c.memory_free(message);
+        stdlib.free(message);
     }
     let document: *Document = server.documents;
     while (document != null) {
         const next: *Document = document.next;
-        c.memory_free(document.uri);
-        c.memory_free(document.text);
+        stdlib.free(document.uri);
+        stdlib.free(document.text);
         document.free();
         document = next;
     }

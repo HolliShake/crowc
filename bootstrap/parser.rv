@@ -1,4 +1,5 @@
-import "core:c" as c;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "./ast.rv" as ast;
 import "./token.rv" as tokens;
 import "./keyword.rv" as keyword;
@@ -48,7 +49,7 @@ fn is_space(c: char): bool {
 
 fn string_is(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
-    return c.string_compare(left, right) == 0;
+    return string.strcmp(left, right) == 0;
 }
 
 fn peek(p: *Parser, offset: usize): char {
@@ -71,7 +72,7 @@ fn advance(p: *Parser): char {
 
 fn slice(p: *Parser, start: usize, end: usize): str {
     const size: usize = end - start;
-    let value: *char = c.memory_alloc(size + 1);
+    let value: *char = stdlib.malloc(size + 1);
     if (value == null) return null;
     let i: usize = 0;
     while (i < size) {
@@ -90,7 +91,7 @@ fn make_token(
     column: i32,
     owns_value: bool
 ): *tokens.ParserToken {
-    const token: *tokens.ParserToken = c.memory_alloc(sizeof(tokens.ParserToken));
+    const token: *tokens.ParserToken = stdlib.malloc(sizeof(tokens.ParserToken));
     if (token == null) return null;
     token.kind = kind;
     token.value = value;
@@ -366,7 +367,7 @@ fn append_ast(list: *AstList, item: *ast.Ast): void {
 }
 
 fn new_list(p: *Parser): *AstList {
-    const list: *AstList = c.memory_alloc(sizeof(AstList));
+    const list: *AstList = stdlib.malloc(sizeof(AstList));
     if (list == null) return null;
     list.head = null;
     list.tail = null;
@@ -453,7 +454,7 @@ fn parse_generic_close(p: *Parser): void {
 }
 
 fn parse_type(p: *Parser): *ast.Ast {
-    if (check(p, "const")) take(p);
+    if (check(p, keyword.key_const)) take(p);
     if (check(p, "!")) {
         const token: *tokens.ParserToken = take(p);
         const value_type: *ast.Ast = parse_type(p);
@@ -490,14 +491,20 @@ fn parse_type(p: *Parser): *ast.Ast {
     const token: *tokens.ParserToken = current_token(p);
     let type_kind: i32 = 0;
     if (token.kind == tokens.token_key) {
-        if (string_is(token.value, "i8") || string_is(token.value, "i16") || string_is(token.value, "i32") || string_is(token.value, "i64")) type_kind = ast.ast_signed_int;
-        else if (string_is(token.value, "u8") || string_is(token.value, "u16") || string_is(token.value, "u32") || string_is(token.value, "u64") || string_is(token.value, "usize")) type_kind = ast.ast_unsigned_int;
-        else if (string_is(token.value, "f32")) type_kind = ast.ast_float;
-        else if (string_is(token.value, "f64")) type_kind = ast.ast_double;
-        else if (string_is(token.value, "bool")) type_kind = ast.ast_bool;
-        else if (string_is(token.value, "char")) type_kind = ast.ast_char;
-        else if (string_is(token.value, "str")) type_kind = ast.ast_str;
-        else if (string_is(token.value, "void")) type_kind = ast.ast_void;
+        if (string_is(token.value, keyword.key_i8) || string_is(token.value, keyword.key_i16)
+            || string_is(token.value, keyword.key_i32)
+            || string_is(token.value, keyword.key_i64)) type_kind = ast.ast_signed_int;
+        else if (string_is(token.value, keyword.key_u8)
+            || string_is(token.value, keyword.key_u16)
+            || string_is(token.value, keyword.key_u32)
+            || string_is(token.value, keyword.key_u64)
+            || string_is(token.value, keyword.key_usize)) type_kind = ast.ast_unsigned_int;
+        else if (string_is(token.value, keyword.key_f32)) type_kind = ast.ast_float;
+        else if (string_is(token.value, keyword.key_f64)) type_kind = ast.ast_double;
+        else if (string_is(token.value, keyword.key_bool)) type_kind = ast.ast_bool;
+        else if (string_is(token.value, keyword.key_char)) type_kind = ast.ast_char;
+        else if (string_is(token.value, keyword.key_str)) type_kind = ast.ast_str;
+        else if (string_is(token.value, keyword.key_void)) type_kind = ast.ast_void;
     }
     if (type_kind != 0) {
         take(p);
@@ -609,7 +616,7 @@ fn parse_primary(p: *Parser): *ast.Ast {
             p, ast.create_array(token.line, token.column, items.head)
         );
     }
-    if (check(p, "sizeof")) {
+    if (check(p, keyword.key_sizeof)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, "(");
         const type_node: *ast.Ast = parse_type(p);
@@ -618,7 +625,7 @@ fn parse_primary(p: *Parser): *ast.Ast {
             p, ast.create_sizeof(token.line, token.column, type_node)
         );
     }
-    if (check(p, "new")) {
+    if (check(p, keyword.key_new)) {
         const token: *tokens.ParserToken = take(p);
         const type_name: *ast.Ast = parse_type(p);
         const literal: *ast.Ast = parse_struct_literal(p, type_name);
@@ -648,14 +655,15 @@ fn parse_primary(p: *Parser): *ast.Ast {
     }
 
     if (check_kind(p, tokens.token_int) || check_kind(p, tokens.token_num)
-        || check_kind(p, tokens.token_str) || check(p, "true")
-        || check(p, "false") || check(p, "null")) {
+        || check_kind(p, tokens.token_str) || check(p, keyword.key_true)
+        || check(p, keyword.key_false) || check(p, keyword.key_null)) {
         const token: *tokens.ParserToken = take(p);
         let kind: i32 = ast.ast_int;
         if (token.kind == tokens.token_num) kind = ast.ast_num;
         else if (token.kind == tokens.token_str) kind = ast.ast_str;
-        else if (string_is(token.value, "true") || string_is(token.value, "false")) kind = ast.ast_bool;
-        else if (string_is(token.value, "null")) kind = ast.ast_null;
+        else if (string_is(token.value, keyword.key_true)
+            || string_is(token.value, keyword.key_false)) kind = ast.ast_bool;
+        else if (string_is(token.value, keyword.key_null)) kind = ast.ast_null;
         return track_ast_node(
             p, ast.create_terminal(kind, token.line, token.column, token.value)
         );
@@ -725,7 +733,7 @@ fn parse_unary(p: *Parser): *ast.Ast {
             node = track_ast_node(
                 p, ast.create_postfix(kind, node.line, node.column, node)
             );
-        } else if (check(p, "as")) {
+        } else if (check(p, keyword.key_as)) {
             const token: *tokens.ParserToken = take(p);
             const target_type: *ast.Ast = parse_type(p);
             node = track_ast_node(
@@ -774,9 +782,9 @@ fn parse_expression(p: *Parser, minimum: i32): *ast.Ast {
     return left;
 }
 
-fn declaration_kind(keyword: str): i32 {
-    if (string_is(keyword, "var")) return ast.ast_var_declaration;
-    if (string_is(keyword, "let")) return ast.ast_let_declaration;
+fn declaration_kind(keyword_text: str): i32 {
+    if (string_is(keyword_text, keyword.key_var)) return ast.ast_var_declaration;
+    if (string_is(keyword_text, keyword.key_let)) return ast.ast_let_declaration;
     return ast.ast_const_declaration;
 }
 
@@ -875,9 +883,9 @@ fn parse_function(p: *Parser, allow_generics: bool): *ast.Ast {
 }
 
 fn parse_field(p: *Parser): *ast.Ast {
-    if (check(p, "pub")) {
+    if (check(p, keyword.key_pub)) {
         const pub_token: *tokens.ParserToken = take(p);
-        if (check(p, "fn")) {
+        if (check(p, keyword.key_fn)) {
             const method: *ast.Ast = parse_function(p, true);
             return track_ast_node(
                 p, ast.create_public_modifier(
@@ -890,7 +898,7 @@ fn parse_field(p: *Parser): *ast.Ast {
             p, ast.create_public_modifier(pub_token.line, pub_token.column, field)
         );
     }
-    if (check(p, "fn")) return parse_function(p, true);
+    if (check(p, keyword.key_fn)) return parse_function(p, true);
     const name: *ast.Ast = identifier(p);
     expect(p, ":");
     const type: *ast.Ast = parse_type(p);
@@ -922,7 +930,8 @@ fn parse_struct(p: *Parser): *ast.Ast {
     expect(p, "{");
     const fields: *AstList = new_list(p);
     while (!check(p, "}") && current_token(p).kind != tokens.token_eof && p.error == null) {
-        if (check(p, "fn") || check(p, "pub") || check_kind(p, tokens.token_idn)) {
+        if (check(p, keyword.key_fn) || check(p, keyword.key_pub)
+            || check_kind(p, tokens.token_idn)) {
             append_ast(fields, parse_field(p));
         } else {
             fail(p, "expected field or method");
@@ -942,12 +951,12 @@ fn parse_union(p: *Parser): *ast.Ast {
     expect(p, "{");
     const fields: *AstList = new_list(p);
     while (!check(p, "}") && current_token(p).kind != tokens.token_eof && p.error == null) {
-        if (check(p, "fn")) {
+        if (check(p, keyword.key_fn)) {
             fail(p, "unions cannot declare methods");
             break;
         }
         let public_token: *tokens.ParserToken = null;
-        if (check(p, "pub")) public_token = take(p);
+        if (check(p, keyword.key_pub)) public_token = take(p);
         const field_name: *ast.Ast = identifier(p);
         expect(p, ":");
         const field_type: *ast.Ast = parse_type(p);
@@ -978,7 +987,7 @@ fn parse_import(p: *Parser): *ast.Ast {
     const token: *tokens.ParserToken = take(p);
     const path: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected import path");
     let alias: *ast.Ast = null;
-    if (check(p, "as")) {
+    if (check(p, keyword.key_as)) {
         take(p);
         alias = identifier(p);
     }
@@ -995,7 +1004,7 @@ fn parse_include(p: *Parser): *ast.Ast {
     const token: *tokens.ParserToken = take(p);
     const path: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected include path");
     let link_node: *ast.Ast = null;
-    if (check(p, "link")) {
+    if (check(p, keyword.key_link)) {
         take(p);
         const link_token: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected link library");
         link_node = track_ast_node(
@@ -1007,9 +1016,9 @@ fn parse_include(p: *Parser): *ast.Ast {
     expect(p, "{");
     const declarations: *AstList = new_list(p);
     while (!check(p, "}") && current_token(p).kind != tokens.token_eof && p.error == null) {
-        if (check(p, "var") || check(p, "const")) {
+        if (check(p, keyword.key_var) || check(p, keyword.key_const)) {
             append_ast(declarations, parse_variable_declaration(p, current_token(p).value));
-        } else if (check(p, "fn")) {
+        } else if (check(p, keyword.key_fn)) {
             const fn_token: *tokens.ParserToken = take(p);
             const name: *ast.Ast = identifier(p);
             expect(p, "(");
@@ -1036,10 +1045,16 @@ fn parse_include(p: *Parser): *ast.Ast {
             expect(p, ")");
             expect(p, ":");
             const result: *ast.Ast = parse_type(p);
+            let c_alias: str = null;
+            if (check(p, keyword.key_as)) {
+                take(p);
+                c_alias = identifier(p).value;
+            }
             expect(p, ";");
             const proto: *ast.Ast = track_ast_node(
                 p, ast.create_c_function_prototype(
-                    fn_token.line, fn_token.column, name, params.head, result, variadic
+                    fn_token.line, fn_token.column, name, params.head, result,
+                    variadic, c_alias
                 )
             );
             append_ast(declarations, proto);
@@ -1077,7 +1092,7 @@ fn parse_if_branch(p: *Parser): *ast.Ast {
 }
 
 fn parse_control_statement(p: *Parser): *ast.Ast {
-    if (check(p, "if")) {
+    if (check(p, keyword.key_if)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, "(");
         const condition: *ast.Ast = parse_expression(p, 1);
@@ -1085,7 +1100,7 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
         const then_branch: *ast.Ast = parse_if_branch(p);
         if (then_branch == null) fail(p, "expected statement after if condition");
         let else_branch: *ast.Ast = null;
-        if (check(p, "else")) {
+        if (check(p, keyword.key_else)) {
             take(p);
             else_branch = parse_if_branch(p);
             if (else_branch == null) fail(p, "expected statement after else");
@@ -1096,7 +1111,7 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             )
         );
     }
-    if (check(p, "while")) {
+    if (check(p, keyword.key_while)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, "(");
         const condition: *ast.Ast = parse_expression(p, 1);
@@ -1109,11 +1124,11 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             )
         );
     }
-    if (check(p, "do")) {
+    if (check(p, keyword.key_do)) {
         const token: *tokens.ParserToken = take(p);
         const body: *ast.Ast = parse_statement(p);
         if (body == null) fail(p, "expected statement after do");
-        expect(p, "while");
+        expect(p, keyword.key_while);
         expect(p, "(");
         const condition: *ast.Ast = parse_expression(p, 1);
         expect(p, ")");
@@ -1124,11 +1139,12 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             )
         );
     }
-    if (check(p, "for")) {
+    if (check(p, keyword.key_for)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, "(");
         let init: *ast.Ast = null;
-        if (check(p, "var") || check(p, "let") || check(p, "const")) {
+        if (check(p, keyword.key_var) || check(p, keyword.key_let)
+            || check(p, keyword.key_const)) {
             init = parse_variable_declaration(p, current_token(p).value);
         } else {
             init = parse_expression(p, 1);
@@ -1146,7 +1162,7 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             )
         );
     }
-    if (check(p, "switch")) {
+    if (check(p, keyword.key_switch)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, "(");
         const expression: *ast.Ast = parse_expression(p, 1);
@@ -1157,13 +1173,13 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
         let has_default: bool = false;
         while (!check(p, "}") && current_token(p).kind != tokens.token_eof && p.error == null) {
             const case_token: *tokens.ParserToken = p.lookahead;
-            const is_default: bool = check(p, "default");
+            const is_default: bool = check(p, keyword.key_default);
             if (is_default) {
                 if (has_default) fail(p, "duplicate default case");
                 has_default = true;
                 take(p);
             }
-            else if (check(p, "case")) take(p);
+            else if (check(p, keyword.key_case)) take(p);
             else {
                 fail(p, "expected case or default");
                 break;
@@ -1183,7 +1199,7 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
             }
             expect(p, ":");
             const body: *AstList = new_list(p);
-            while (!check(p, "case") && !check(p, "default")
+            while (!check(p, keyword.key_case) && !check(p, keyword.key_default)
                 && !check(p, "}") && p.error == null) {
                 const statement: *ast.Ast = parse_statement(p);
                 if (statement == null) {
@@ -1215,26 +1231,28 @@ fn parse_control_statement(p: *Parser): *ast.Ast {
 
 fn parse_statement(p: *Parser): *ast.Ast {
     if (check(p, "{")) return parse_block(p);
-    if (check(p, "var") || check(p, "let") || check(p, "const")) {
+    if (check(p, keyword.key_var) || check(p, keyword.key_let)
+        || check(p, keyword.key_const)) {
         return parse_variable_declaration(p, current_token(p).value);
     }
-    if (check(p, "if") || check(p, "switch") || check(p, "for")
-        || check(p, "while") || check(p, "do")) return parse_control_statement(p);
-    if (check(p, "continue")) {
+    if (check(p, keyword.key_if) || check(p, keyword.key_switch)
+        || check(p, keyword.key_for) || check(p, keyword.key_while)
+        || check(p, keyword.key_do)) return parse_control_statement(p);
+    if (check(p, keyword.key_continue)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, ";");
         return track_ast_node(
             p, ast.create_continue_statement(token.line, token.column)
         );
     }
-    if (check(p, "break")) {
+    if (check(p, keyword.key_break)) {
         const token: *tokens.ParserToken = take(p);
         expect(p, ";");
         return track_ast_node(
             p, ast.create_break_statement(token.line, token.column)
         );
     }
-    if (check(p, "return")) {
+    if (check(p, keyword.key_return)) {
         const token: *tokens.ParserToken = take(p);
         let value: *ast.Ast = null;
         if (!check(p, ";")) value = parse_expression(p, 1);
@@ -1262,12 +1280,13 @@ fn parse_statement(p: *Parser): *ast.Ast {
 }
 
 fn parse_top_level(p: *Parser): *ast.Ast {
-    if (check(p, "import")) return parse_import(p);
-    if (check(p, "include")) return parse_include(p);
-    if (check(p, "pub")) {
+    if (check(p, keyword.key_import)) return parse_import(p);
+    if (check(p, keyword.key_include)) return parse_include(p);
+    if (check(p, keyword.key_pub)) {
         const token: *tokens.ParserToken = take(p);
-        if (!check(p, "struct") && !check(p, "union") && !check(p, "fn")
-            && !check(p, "var") && !check(p, "const")) {
+        if (!check(p, keyword.key_struct) && !check(p, keyword.key_union)
+            && !check(p, keyword.key_fn) && !check(p, keyword.key_var)
+            && !check(p, keyword.key_const)) {
             fail(p, "expected declaration after pub");
             return null;
         }
@@ -1279,20 +1298,20 @@ fn parse_top_level(p: *Parser): *ast.Ast {
             )
         );
     }
-    if (check(p, "struct")) return parse_struct(p);
-    if (check(p, "union")) return parse_union(p);
-    if (check(p, "fn")) return parse_function(p, false);
-    if (check(p, "var") || check(p, "const")) {
+    if (check(p, keyword.key_struct)) return parse_struct(p);
+    if (check(p, keyword.key_union)) return parse_union(p);
+    if (check(p, keyword.key_fn)) return parse_function(p, false);
+    if (check(p, keyword.key_var) || check(p, keyword.key_const)) {
         return parse_variable_declaration(p, current_token(p).value);
     }
     return parse_statement(p);
 }
 
 pub fn parser(content: str): *Parser {
-    const p: *Parser = c.memory_alloc(sizeof(Parser));
+    const p: *Parser = stdlib.malloc(sizeof(Parser));
     if (p == null) return null;
     p.content = content;
-    p.length = c.string_length(content);
+    p.length = string.strlen(content);
     p.index = 0;
     p.line = 0;
     p.column = 0;
@@ -1331,7 +1350,7 @@ pub fn destroy(p: *Parser): void {
     while (node != null) {
         const next: *ast.Ast = node.allocation_next;
         if (node.owns_value && node.value != null) {
-            c.memory_free(node.value as *void);
+            stdlib.free(node.value as *void);
         }
         node.free();
         node = next;
@@ -1340,7 +1359,7 @@ pub fn destroy(p: *Parser): void {
     let list: *AstList = p.allocated_lists;
     while (list != null) {
         const next: *AstList = list.next_allocated;
-        c.memory_free(list as *void);
+        stdlib.free(list as *void);
         list = next;
     }
 
@@ -1348,11 +1367,11 @@ pub fn destroy(p: *Parser): void {
     while (token != null) {
         const next: *tokens.ParserToken = token.next;
         if (token.owns_value && token.value != null) {
-            c.memory_free(token.value as *void);
+            stdlib.free(token.value as *void);
         }
         if (token.position != null) token.position.free();
-        c.memory_free(token as *void);
+        stdlib.free(token as *void);
         token = next;
     }
-    c.memory_free(p as *void);
+    stdlib.free(p as *void);
 }

@@ -1,25 +1,20 @@
-import "core:c" as c;
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
 
 pub fn print(s: str): void {
-    let length: usize = c.string_length(s);
-    let index: usize = 0;
-    while (index < length) {
-        c.console_write_char(s[index] as i32);
-        index++;
-    }
+    stdio.printf("%s", s);
 }
 
 pub fn println(s: str): void {
-    print(s);
-    c.console_write_char(10);
+    stdio.printf("%s\n", s);
 }
 
 pub fn scan(prompt: str): str {
     print(prompt);
-    c.file_flush(null);
+    stdio.fflush(null);
 
     let capacity: usize = 16;
-    let buffer: *char = c.memory_alloc(capacity);
+    let buffer: *char = stdlib.malloc(capacity);
     if (buffer == null) {
         return null;
     }
@@ -28,18 +23,18 @@ pub fn scan(prompt: str): str {
     buffer[0] = '\0';
 
     let length: usize = 0;
-    let character: i32 = c.console_read_char();
+    let character: i32 = stdio.getchar();
     while (character != -1 && character != 10) {
         if (length + 1 >= capacity) {
             let new_capacity: usize = capacity * 2;
             if (new_capacity <= capacity) {
-                c.memory_free(buffer);
+                stdlib.free(buffer);
                 return null;
             }
 
-            let allocated: *void = c.memory_realloc(buffer, new_capacity);
+            let allocated: *void = stdlib.realloc(buffer, new_capacity);
             if (allocated == null) {
-                c.memory_free(buffer);
+                stdlib.free(buffer);
                 return null;
             }
 
@@ -51,12 +46,12 @@ pub fn scan(prompt: str): str {
         buffer[length] = character as char;
         length++;
         buffer[length] = '\0';
-        character = c.console_read_char();
+        character = stdio.getchar();
     }
 
     return result;
 }
 
 pub fn free_string(s: str): void {
-    c.memory_free(s);
+    stdlib.free(s);
 }

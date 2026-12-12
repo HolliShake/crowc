@@ -1,0 +1,92 @@
+include "<stdlib.h>" {
+    fn malloc(size: usize): *void as c_malloc;
+    fn calloc(count: usize, size: usize): *void as c_calloc;
+    fn realloc(buffer: *void, size: usize): *void as c_realloc;
+    fn free(p: *void): void as c_free;
+    fn abs(value: i32): i32 as c_abs;
+    fn llabs(value: i64): i64 as c_llabs;
+    fn atoi(s: *char): i32 as c_atoi;
+    fn atoll(s: *char): i64 as c_atoll;
+    fn atof(s: *char): f64 as c_atof;
+    fn strtoll(s: *char, end: **char, radix: i32): i64 as c_strtoll;
+    fn strtoull(s: *char, end: **char, radix: i32): u64 as c_strtoull;
+    fn strtod(s: *char, end: **char): f64 as c_strtod;
+    fn rand(): i32 as c_rand;
+    fn srand(seed: u32): void as c_srand;
+    fn getenv(name: *char): *char as c_getenv;
+    fn system(command: *char): i32 as c_system;
+    fn exit(code: i32): void as c_exit;
+    fn abort(): void as c_abort;
+}
+
+pub fn malloc(size: usize): *void {
+    return c_malloc(size);
+}
+
+pub fn calloc(count: usize, size: usize): *void {
+    return c_calloc(count, size);
+}
+
+pub fn realloc(buffer: *void, size: usize): *void {
+    return c_realloc(buffer, size);
+}
+
+pub fn free(p: *void): void {
+    c_free(p);
+}
+
+pub fn abs(value: i32): i32 {
+    return c_abs(value);
+}
+
+pub fn llabs(value: i64): i64 {
+    return c_llabs(value);
+}
+
+pub fn atoi(s: *char): i32 {
+    return c_atoi(s);
+}
+
+pub fn atoll(s: *char): i64 {
+    return c_atoll(s);
+}
+
+pub fn atof(s: *char): f64 {
+    return c_atof(s);
+}
+
+pub fn strtoll(s: *char, end: **char, radix: i32): i64 {
+    return c_strtoll(s, end, radix);
+}
+
+pub fn strtoull(s: *char, end: **char, radix: i32): u64 {
+    return c_strtoull(s, end, radix);
+}
+
+pub fn strtod(s: *char, end: **char): f64 {
+    return c_strtod(s, end);
+}
+
+pub fn rand(): i32 {
+    return c_rand();
+}
+
+pub fn srand(seed: u32): void {
+    c_srand(seed);
+}
+
+pub fn getenv(name: *char): *char {
+    return c_getenv(name);
+}
+
+pub fn system(command: *char): i32 {
+    return c_system(command);
+}
+
+pub fn exit(code: i32): void {
+    c_exit(code);
+}
+
+pub fn abort(): void {
+    c_abort();
+}

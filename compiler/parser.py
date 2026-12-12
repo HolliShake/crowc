@@ -1079,7 +1079,11 @@ def _parse_top_level_statement(p: Parser) -> Optional[Ast]:
         modifier_position = p.lookahead.position
         _expect(p, KEY_PUB)
         if not _check_multiple(p, (KEY_STRUCT, KEY_UNION, KEY_FN, KEY_VAR, KEY_CONST)):
-            _raise_expected(p, "'struct', 'union', 'fn', 'var' or 'const' after 'pub'")
+            _raise_expected(
+                p,
+                f"'{KEY_STRUCT}', '{KEY_UNION}', '{KEY_FN}', '{KEY_VAR}' or "
+                f"'{KEY_CONST}' after '{KEY_PUB}'",
+            )
         return ast_public_modifier(modifier_position, _parse_top_level_statement(p))
     elif _check(p, KEY_STRUCT):
         return _parse_struct_declaration(p)
@@ -1168,6 +1172,10 @@ def _parse_include_statement(p: Parser) -> Ast:
         _expect(p, ")")
         _expect(p, ":")
         return_type = _parse_type(p)
+        c_alias = None
+        if _check(p, KEY_AS):
+            _expect(p, KEY_AS)
+            c_alias = _parse_identifier(p, optional=False).value
         _expect(p, ";")
         return ast_c_function_proto(
             fnpos,
@@ -1175,6 +1183,7 @@ def _parse_include_statement(p: Parser) -> Ast:
             fnparam,
             return_type,
             variadict,
+            c_alias,
         )
 
     #[internal_helper]
@@ -1226,7 +1235,7 @@ def _parse_struct_declaration(p: Parser) -> Ast:
             return _parse_field_declaration(p, modifier_position)
 
         if modifier_position is not None:
-            _raise_expected(p, "field or method after 'pub'")
+            _raise_expected(p, f"field or method after '{KEY_PUB}'")
         return None
 
     pos = p.lookahead.position
@@ -1275,7 +1284,7 @@ def _parse_union_declaration(p: Parser) -> Ast:
             return _parse_field_declaration(p, modifier_position)
 
         if modifier_position is not None:
-            _raise_expected(p, "field after 'pub'")
+            _raise_expected(p, f"field after '{KEY_PUB}'")
         return None
 
     pos = p.lookahead.position
@@ -1439,7 +1448,7 @@ def _parse_switch_statement(p: Parser) -> Ast:
             has_default = True
         else:
             if not _check(p, "}"):
-                _raise_expected(p, "'case', 'default' or '}'")
+                _raise_expected(p, f"'{KEY_CASE}', '{KEY_DEFAULT}' or '}}'")
             break
     _expect(p, "}")
     return ast_switch_statement(pos, expression, cases_head, default_case)
