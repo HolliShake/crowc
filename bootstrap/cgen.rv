@@ -4,7 +4,9 @@ import "./transformer.rv" as transformer;
 import "./module.rv" as modules;
 import "./typetag.rv" as typetag;
 import "./error.rv" as error;
-import "core:c" as c;
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:string" as core_string;
 import "core:stringbuilder" as stringbuilder;
 
@@ -58,15 +60,15 @@ fn destroy_generator(generator: *Generator): void {
 
 fn append(builder: *stringbuilder.StringBuilder, text: str): void {
     if (text != null && !builder.append(text)) {
-        c.console_write_error_string("code generation failed: out of memory\n");
-        c.process_exit(1);
+        stdio.console_write_error_string("code generation failed: out of memory\n");
+        stdlib.exit(1);
     }
 }
 
 fn append_char(builder: *stringbuilder.StringBuilder, value: char): void {
     if (!builder.append_char(value)) {
-        c.console_write_error_string("code generation failed: out of memory\n");
-        c.process_exit(1);
+        stdio.console_write_error_string("code generation failed: out of memory\n");
+        stdlib.exit(1);
     }
 }
 
@@ -95,7 +97,7 @@ fn append_gpa_source(
     if (source == null) return;
     let index: usize = 0;
     const header_include: str = "#include \"gpa.h\"";
-    if (c.string_ncompare(source, header_include, 16) == 0) {
+    if (string.strncmp(source, header_include, 16) == 0) {
         while (source[index] != '\0' && source[index] != '\n') index++;
         if (source[index] == '\n') index++;
     }
@@ -107,8 +109,8 @@ fn append_gpa_source(
 
 fn append_int(builder: *stringbuilder.StringBuilder, value: i32): void {
     if (!builder.append_int(value)) {
-        c.console_write_error_string("code generation failed: out of memory\n");
-        c.process_exit(1);
+        stdio.console_write_error_string("code generation failed: out of memory\n");
+        stdlib.exit(1);
     }
 }
 
@@ -243,7 +245,7 @@ fn emit_literal_string(
     character: bool
 ): void {
     let index: usize = 1;
-    const length: usize = c.string_length(token);
+    const length: usize = string.strlen(token);
     if (character) append_char(builder, '\'');
     else append_char(builder, '"');
     while (index + 1 < length) {
@@ -367,7 +369,7 @@ fn append_number_literal(
 
 fn decode_string_literal(token: str): str {
     if (token == null) return null;
-    const length: usize = c.string_length(token);
+    const length: usize = string.strlen(token);
     if (length < 2) return null;
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
@@ -406,7 +408,7 @@ fn collect_include_metadata(
         if (actual.kind == ast.ast_include_declaration && actual.c != null) {
             const library: str = decode_string_literal(actual.c.value);
             transformer.add_link_library(state, library);
-            c.memory_free(library as *void);
+            stdlib.free(library as *void);
         }
         declaration = declaration.next;
     }
@@ -1436,7 +1438,7 @@ fn emit_function_signature(
     append_char(builder, ' ');
     const name: str = function_name(generator, node, owner);
     append_name(generator, builder, name, node.a);
-    c.memory_free(name as *void);
+    stdlib.free(name as *void);
     append_char(builder, '(');
     if (owner != null) {
         append(builder, owner);
@@ -1820,15 +1822,34 @@ fn emit_panic_runtime(builder: *stringbuilder.StringBuilder): void {
     append(builder, "    exit(EXIT_FAILURE);\n}\n#endif\n\n");
 }
 
+fn append_module_guard_name(
+    builder: *stringbuilder.StringBuilder,
+    module_path: str
+): void {
+    let index: usize = 0;
+    const length: usize = string.strlen(module_path);
+    while (index < length) {
+        const character: char = module_path[index];
+        if ((character >= 'a' && character <= 'z')
+            || (character >= 'A' && character <= 'Z')
+            || (character >= '0' && character <= '9')) {
+            append_char(builder, character);
+        } else {
+            append_char(builder, '_');
+        }
+        index++;
+    }
+}
+
 fn append_guarded_body(
     builder: *stringbuilder.StringBuilder,
-    module_name: str,
+    module_path: str,
     body: str
 ): void {
     append(builder, "#ifndef MODULE_");
-    append(builder, module_name);
+    append_module_guard_name(builder, module_path);
     append(builder, "\n#define MODULE_");
-    append(builder, module_name);
+    append_module_guard_name(builder, module_path);
     append(builder, "\n\n");
     append(builder, body);
     append(builder, "\n#endif\n");
@@ -1838,10 +1859,13 @@ fn generate_program_internal(
     state: *transformer.Transformer,
     program: *ast.Ast,
     is_main: bool,
-    dependency_initializers: str
+    dependency_initializers: str,
+    initializer_alias: str
 ): str {
     if (state == null || program == null || state.source_file == null
         || state.module_name == null) return null;
+    let initializer_prefix: str = state.module_name;
+    if (initializer_alias != null) initializer_prefix = initializer_alias;
     const generator: *Generator = new Generator {
         source_file = state.source_file,
         module_name = state.module_name,
@@ -1882,9 +1906,9 @@ fn generate_program_internal(
             const decoded_header: str = decode_string_literal(path);
             const skip_gpa_header: bool = state.gpa_header_include
                 && core_string.string_equal(decoded_header, "gpa.h");
-            c.memory_free(decoded_header as *void);
+            stdlib.free(decoded_header as *void);
             if (!skip_gpa_header) {
-                const length: usize = c.string_length(path);
+                const length: usize = string.strlen(path);
                 append(body, "#include ");
                 if (length > 2 && path[0] == '"' && path[1] == '<') {
                     let i: usize = 1;
@@ -2070,31 +2094,31 @@ fn generate_program_internal(
 
     const typedefs_text: str = typedefs.to_string();
     append(body, typedefs_text);
-    c.memory_free(typedefs_text as *void);
+    stdlib.free(typedefs_text as *void);
     const prototypes_text: str = prototypes.to_string();
     append(body, prototypes_text);
-    c.memory_free(prototypes_text as *void);
+    stdlib.free(prototypes_text as *void);
     const definitions_text: str = definitions.to_string();
     append(body, definitions_text);
-    c.memory_free(definitions_text as *void);
+    stdlib.free(definitions_text as *void);
     const variables_text: str = variables.to_string();
     append(body, variables_text);
-    c.memory_free(variables_text as *void);
+    stdlib.free(variables_text as *void);
     append(body, "void ");
-    append(body, state.module_name);
+    append(body, initializer_prefix);
     append(body, "_initializer(void);\n\n");
     const functions_text: str = functions.to_string();
     append(body, functions_text);
-    c.memory_free(functions_text as *void);
+    stdlib.free(functions_text as *void);
     append(body, "void ");
-    append(body, state.module_name);
+    append(body, initializer_prefix);
     append(body, "_initializer(void) {\n");
     append(body, "    static bool initialized = false;\n");
     append(body, "    if (initialized) return;\n");
     append(body, "    initialized = true;\n");
     const runtime_text: str = runtime.to_string();
     append(body, runtime_text);
-    c.memory_free(runtime_text as *void);
+    stdlib.free(runtime_text as *void);
     append(body, "}\n");
     if (is_main) {
         let main_function: *ast.Ast = null;
@@ -2143,8 +2167,8 @@ fn generate_program_internal(
         append(body, "}\n");
     }
     const body_text: str = body.to_string();
-    append_guarded_body(output, state.module_name, body_text);
-    c.memory_free(body_text as *void);
+    append_guarded_body(output, state.source_file.file_path, body_text);
+    stdlib.free(body_text as *void);
     const result: str = output.to_string();
     output.free();
     body.free();
@@ -2163,7 +2187,7 @@ pub fn generate_program(
     program: *ast.Ast,
     is_main: bool
 ): str {
-    return generate_program_internal(state, program, is_main, null);
+    return generate_program_internal(state, program, is_main, null, null);
 }
 
 fn path_was_generated(head: *GeneratedPath, path: str): bool {
@@ -2225,14 +2249,14 @@ fn generate_module_dependencies(
         }
     }
     const generated: str = generate_program_internal(
-        module_state, module.program, false, null
+        module_state, module.program, false, null, module.alias
     );
     merge_link_libraries(root_state, module_state);
     append(output, generated);
     append(output, "\n");
-    c.memory_free(generated as *void);
+    stdlib.free(generated as *void);
     append(initializers, "    ");
-    append(initializers, module.module_name);
+    append(initializers, module.alias);
     append(initializers, "_initializer();\n");
     return all_visited;
 }
@@ -2260,11 +2284,11 @@ pub fn generate(
     }
     const initializer_text: str = initializers.to_string();
     const root: str = generate_program_internal(
-        state, program, is_main, initializer_text
+        state, program, is_main, initializer_text, null
     );
-    c.memory_free(initializer_text as *void);
+    stdlib.free(initializer_text as *void);
     append(output, root);
-    c.memory_free(root as *void);
+    stdlib.free(root as *void);
     const generated: str = output.to_string();
     output.free();
     initializers.free();

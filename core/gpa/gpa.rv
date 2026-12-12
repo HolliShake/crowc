@@ -4,7 +4,6 @@
 //
 // General-purpose allocator with leak reporting on destroy.
 
-import "core:c";
 
 include "gpa.h" {
     fn crow_gpa_create(): *void;

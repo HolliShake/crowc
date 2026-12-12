@@ -7,7 +7,9 @@ import "./parser.rv" as parser;
 import "./keyword.rv" as keyword;
 import "./module.rv" as modules;
 import "core:file/fileio" as fileio;
-import "core:c" as c;
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:path/path" as path;
 import "core:string" as core_string;
 import "core:stringbuilder" as stringbuilder;
@@ -52,8 +54,8 @@ pub struct Transformer {
 
 fn copy_string(value: str): str {
     if (value == null) return null;
-    const length: usize = c.string_length(value);
-    const result: *char = c.memory_alloc(length + 1) as *char;
+    const length: usize = string.strlen(value);
+    const result: *char = stdlib.malloc(length + 1) as *char;
     if (result == null) return null;
     let index: usize = 0;
     while (index < length) {
@@ -220,7 +222,7 @@ fn collect_destroy(
         const next: *ast.Ast = node.allocation_next;
         typetag.add_to_destroyer(destroyer, node.data_type);
         if (node.owns_value && node.value != null) {
-            c.memory_free(node.value as *void);
+            stdlib.free(node.value as *void);
         }
         node.free();
         node = next;
@@ -236,16 +238,16 @@ fn collect_destroy(
             );
             if (module.parser != null) parser.destroy(module.parser);
             if (module.source_file != null) {
-                c.memory_free(module.source_file.file_data as *void);
+                stdlib.free(module.source_file.file_data as *void);
                 module.source_file.free();
             }
             if (module.module_name != null) {
-                c.memory_free(module.module_name as *void);
+                stdlib.free(module.module_name as *void);
             }
         }
-        if (module.path != null) c.memory_free(module.path as *void);
+        if (module.path != null) stdlib.free(module.path as *void);
         if (module.owns_alias && module.alias != null) {
-            c.memory_free(module.alias as *void);
+            stdlib.free(module.alias as *void);
         }
         module.free();
         module = next;
@@ -254,13 +256,13 @@ fn collect_destroy(
     let library: *LinkLibrary = state.link_libraries;
     while (library != null) {
         const next: *LinkLibrary = library.next;
-        c.memory_free(library.name as *void);
+        stdlib.free(library.name as *void);
         library.free();
         library = next;
     }
     if (state.owns_gpa_runtime_data) {
-        c.memory_free(state.gpa_runtime_header as *void);
-        c.memory_free(state.gpa_runtime_source as *void);
+        stdlib.free(state.gpa_runtime_header as *void);
+        stdlib.free(state.gpa_runtime_source as *void);
     }
     state.free();
 }
@@ -302,8 +304,8 @@ fn set_error(state: *Transformer, node: *ast.Ast, message: str): void {
 pub fn report_error(state: *Transformer): void {
     if (state == null || state.error_message == null) return;
     if (state.source_file == null) {
-        c.console_write_error_string("compiler error: no source file for diagnostic\n");
-        c.process_exit(1);
+        stdio.console_write_error_string("compiler error: no source file for diagnostic\n");
+        stdlib.exit(1);
         return;
     }
     error.raise_compile_error(
@@ -378,19 +380,19 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
     while (index < directory_end) {
         if (!builder.append_char(module_path[index])) {
             builder.free();
-            c.memory_free(module_path as *void);
+            stdlib.free(module_path as *void);
             return null;
         }
         index++;
     }
     if (!builder.append(filename)) {
         builder.free();
-        c.memory_free(module_path as *void);
+        stdlib.free(module_path as *void);
         return null;
     }
     const path: str = builder.to_string();
     builder.free();
-    c.memory_free(module_path as *void);
+    stdlib.free(module_path as *void);
     return path;
 }
 
@@ -403,7 +405,7 @@ fn is_gpa_module_source(state: *Transformer): bool {
     const matches: bool = core_string.string_equal(
         state.source_file.file_path, runtime_path
     );
-    c.memory_free(runtime_path as *void);
+    stdlib.free(runtime_path as *void);
     return matches;
 }
 
@@ -415,57 +417,57 @@ fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
     const header: str = modules.decode_string(include_node.a.value);
     if (core_string.string_equal(header, "gpa.h")
         && is_gpa_module_source(state)) {
-        c.memory_free(header as *void);
+        stdlib.free(header as *void);
         return true;
     }
-    if (header == null || c.string_find(header, "gpa.h") == null) {
-        c.memory_free(header as *void);
+    if (header == null || string.strstr(header, "gpa.h") == null) {
+        stdlib.free(header as *void);
         return false;
     }
 
     const source_directory: str = path.dirname(state.source_file.file_path);
     if (source_directory == null) {
-        c.memory_free(header as *void);
+        stdlib.free(header as *void);
         set_error(state, include_node, "unable to resolve GPA header include path");
         return false;
     }
     const joined_header: str = path.join(source_directory, header);
-    c.memory_free(header as *void);
+    stdlib.free(header as *void);
     if (joined_header == null) {
-        c.memory_free(source_directory as *void);
+        stdlib.free(source_directory as *void);
         set_error(state, include_node, "unable to resolve GPA header include path");
         return false;
     }
     const include_path: str = path.absolute(joined_header);
     if (include_path == null) {
-        c.memory_free(source_directory as *void);
-        c.memory_free(joined_header as *void);
+        stdlib.free(source_directory as *void);
+        stdlib.free(joined_header as *void);
         set_error(state, include_node, "unable to resolve GPA header include path");
         return false;
     }
     const runtime_header: str = gpa_runtime_file_path(state, "gpa.h");
     if (runtime_header == null) {
-        c.memory_free(source_directory as *void);
-        c.memory_free(joined_header as *void);
-        c.memory_free(include_path as *void);
+        stdlib.free(source_directory as *void);
+        stdlib.free(joined_header as *void);
+        stdlib.free(include_path as *void);
         set_error(state, include_node, "unable to resolve GPA header include path");
         return false;
     }
     const expected_path: str = path.absolute(runtime_header);
     if (expected_path == null) {
         set_error(state, include_node, "unable to resolve GPA header include path");
-        c.memory_free(source_directory as *void);
-        c.memory_free(joined_header as *void);
-        c.memory_free(include_path as *void);
-        c.memory_free(runtime_header as *void);
+        stdlib.free(source_directory as *void);
+        stdlib.free(joined_header as *void);
+        stdlib.free(include_path as *void);
+        stdlib.free(runtime_header as *void);
         return false;
     }
     const matches: bool = core_string.string_equal(include_path, expected_path);
-    c.memory_free(source_directory as *void);
-    c.memory_free(joined_header as *void);
-    c.memory_free(include_path as *void);
-    c.memory_free(runtime_header as *void);
-    c.memory_free(expected_path as *void);
+    stdlib.free(source_directory as *void);
+    stdlib.free(joined_header as *void);
+    stdlib.free(include_path as *void);
+    stdlib.free(runtime_header as *void);
+    stdlib.free(expected_path as *void);
     return matches;
 }
 
@@ -495,8 +497,8 @@ fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     const header_path: str = gpa_runtime_file_path(state, "gpa.h");
     const source_path: str = gpa_runtime_file_path(state, "gpa.c");
     if (header_path == null || source_path == null) {
-        c.memory_free(header_path as *void);
-        c.memory_free(source_path as *void);
+        stdlib.free(header_path as *void);
+        stdlib.free(source_path as *void);
         set_error(state, node, "unable to resolve Pexe_path/core/gpa runtime files");
         return false;
     }
@@ -505,8 +507,8 @@ fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     header_file.read();
     if (header_file.file_data == null) {
         set_gpa_runtime_missing_error(state, node, header_path);
-        c.memory_free(header_path as *void);
-        c.memory_free(source_path as *void);
+        stdlib.free(header_path as *void);
+        stdlib.free(source_path as *void);
         return false;
     }
     let runtime_source: fileio.File = fileio.file(source_path);
@@ -514,16 +516,16 @@ fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     if (runtime_source.file_data == null) {
         set_gpa_runtime_missing_error(state, node, source_path);
         header_file.destroy();
-        c.memory_free(header_path as *void);
-        c.memory_free(source_path as *void);
+        stdlib.free(header_path as *void);
+        stdlib.free(source_path as *void);
         return false;
     }
 
     state.gpa_runtime_header = header_file.file_data;
     state.gpa_runtime_source = runtime_source.file_data;
     state.owns_gpa_runtime_data = true;
-    c.memory_free(header_path as *void);
-    c.memory_free(source_path as *void);
+    stdlib.free(header_path as *void);
+    stdlib.free(source_path as *void);
     state.gpa_runtime_required = true;
     return true;
 }
@@ -551,13 +553,13 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 owns_alias = true;
             }
             if (alias == null) {
-                c.memory_free(import_path as *void);
+                stdlib.free(import_path as *void);
                 set_error(state, import_node, "unable to determine imported module alias");
                 return false;
             }
             if (find_module(state, alias) != null) {
-                c.memory_free(import_path as *void);
-                if (owns_alias) c.memory_free(alias as *void);
+                stdlib.free(import_path as *void);
+                if (owns_alias) stdlib.free(alias as *void);
                 declaration = declaration.next;
                 continue;
             }
@@ -565,8 +567,8 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 state.source_file.file_path, import_path
             );
             if (path == null) {
-                c.memory_free(import_path as *void);
-                if (owns_alias) c.memory_free(alias as *void);
+                stdlib.free(import_path as *void);
+                if (owns_alias) stdlib.free(alias as *void);
                 set_error(state, import_node, "unable to resolve import path");
                 return false;
             }
@@ -583,25 +585,25 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                     owns_alias = owns_alias
                 };
                 append_module(state, alias_module);
-                c.memory_free(import_path as *void);
+                stdlib.free(import_path as *void);
                 declaration = declaration.next;
                 continue;
             }
             let module_file: fileio.File = fileio.file(path);
             module_file.read();
             if (module_file.file_data == null) {
-                c.memory_free(path as *void);
-                c.memory_free(import_path as *void);
-                if (owns_alias) c.memory_free(alias as *void);
+                stdlib.free(path as *void);
+                stdlib.free(import_path as *void);
+                if (owns_alias) stdlib.free(alias as *void);
                 set_error(state, import_node, "unable to read imported module");
                 return false;
             }
             const module_parser: *parser.Parser = parser.parser(module_file.file_data);
             if (module_parser == null) {
                 module_file.destroy();
-                c.memory_free(path as *void);
-                c.memory_free(import_path as *void);
-                if (owns_alias) c.memory_free(alias as *void);
+                stdlib.free(path as *void);
+                stdlib.free(import_path as *void);
+                if (owns_alias) stdlib.free(alias as *void);
                 set_error(state, import_node, "unable to create imported module parser");
                 return false;
             }
@@ -609,9 +611,9 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             if (module_ast == null) {
                 parser.destroy(module_parser);
                 module_file.destroy();
-                c.memory_free(path as *void);
-                c.memory_free(import_path as *void);
-                if (owns_alias) c.memory_free(alias as *void);
+                stdlib.free(path as *void);
+                stdlib.free(import_path as *void);
+                if (owns_alias) stdlib.free(alias as *void);
                 set_error(state, import_node, "unable to parse imported module");
                 return false;
             }
@@ -619,9 +621,9 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             if (module_name == null) {
                 parser.destroy(module_parser);
                 module_file.destroy();
-                c.memory_free(path as *void);
-                c.memory_free(import_path as *void);
-                if (owns_alias) c.memory_free(alias as *void);
+                stdlib.free(path as *void);
+                stdlib.free(import_path as *void);
+                if (owns_alias) stdlib.free(alias as *void);
                 set_error(state, import_node, "unable to determine imported module name");
                 return false;
             }
@@ -648,7 +650,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 owns_alias = owns_alias
             };
             append_module(state, module);
-            c.memory_free(import_path as *void);
+            stdlib.free(import_path as *void);
             if (!load_imports(module_state, module_ast)) {
                 if (module_state.error_message != null) {
                     set_error(state, import_node, module_state.error_message);
@@ -899,7 +901,7 @@ pub fn resolve_type(
 
     if (node.kind == ast.ast_array_type) {
         if (node.a == null || node.a.kind != ast.ast_int) return null;
-        const length: i64 = c.parse_i64(node.a.value);
+        const length: i64 = stdlib.atoll(node.a.value);
         if (length <= 0) return null;
         const element_type: *typetag.TypeTag = resolve_type(state, current_scope, node.b);
         if (element_type == null) return null;
@@ -1221,7 +1223,7 @@ fn common_number_type(
 }
 
 fn integer_literal_type(state: *Transformer, node: *ast.Ast): *typetag.TypeTag {
-    const number: u64 = c.parse_u64_ex(node.value, null, 0);
+    const number: u64 = stdlib.strtoull(node.value, null, 0);
     if (number <= 2147483647) return tracked_named_type(state, keyword.key_i32);
     if (number <= 9223372036854775807) return tracked_named_type(state, keyword.key_i64);
     return tracked_named_type(state, keyword.key_u64);
@@ -1234,7 +1236,7 @@ fn adapt_literal(
 ): bool {
     if (node == null || destination == null) return false;
     if (node.kind == ast.ast_int && is_integer(destination)) {
-        const number: u64 = c.parse_u64_ex(node.value, null, 0);
+        const number: u64 = stdlib.strtoull(node.value, null, 0);
         const bits: usize = destination.byte_size * 8;
         if (destination.is_signed) {
             if (bits == 8 && number > 127) return false;
@@ -1541,7 +1543,7 @@ fn specialize_generic_method(
     }
     const existing: *typetag.TypeField = find_type_field(owner, specialized_name);
     if (existing != null) {
-        c.memory_free(specialized_name as *void);
+        stdlib.free(specialized_name as *void);
         free_type_bindings(bindings);
         return existing.data_type;
     }
@@ -1550,7 +1552,7 @@ fn specialize_generic_method(
         state, method.return_type, bindings
     );
     if (return_type == null) {
-        c.memory_free(specialized_name as *void);
+        stdlib.free(specialized_name as *void);
         free_type_bindings(bindings);
         set_error(state, member, "unable to specialize generic method return type");
         return null;
@@ -1567,7 +1569,7 @@ fn specialize_generic_method(
         );
         if (parameter_type == null) {
             specialized.method_name = null;
-            c.memory_free(specialized_name as *void);
+            stdlib.free(specialized_name as *void);
             set_error(state, member, "unable to specialize generic method parameter");
             return null;
         }
@@ -1579,7 +1581,7 @@ fn specialize_generic_method(
         method.generic_declaration as *ast.Ast;
     if (source_declaration == null) {
         specialized.method_name = null;
-        c.memory_free(specialized_name as *void);
+        stdlib.free(specialized_name as *void);
         set_error(state, member, "generic method has no declaration");
         return null;
     }

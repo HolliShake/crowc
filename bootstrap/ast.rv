@@ -1,7 +1,7 @@
 import "./typetag.rv" as typetag;
 import "./scope.rv" as scope;
-import "core:c" as c;
-
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
 pub const ast_idn: i32 = 1;
 pub const ast_int: i32 = 2;
 pub const ast_num: i32 = 3;
@@ -662,7 +662,7 @@ pub fn get_operator_by_type(kind: i32): str {
     if (kind == ast_assmul) return "*=";
     if (kind == ast_assdiv) return "/=";
     if (kind == ast_assmod) return "%=";
-    c.console_write_error_string("compiler error: unknown AST operator kind\n");
-    c.process_exit(1);
+    stdio.console_write_error_string("compiler error: unknown AST operator kind\n");
+    stdlib.exit(1);
     return null;
 }

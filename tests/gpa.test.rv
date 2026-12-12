@@ -1,9 +1,5 @@
 import "core:gpa/gpa" as gpa;
 import "core:io";
-import "core:c";
-
-
-
 
 fn main(): void {
    

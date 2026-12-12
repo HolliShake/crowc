@@ -1,42 +1,42 @@
 
 
-import "core:c";
-
+import "core:c/stdio" as stdio;
+import "core:c/stdlib" as stdlib;
 fn read_file(path: str): str {
-    let stream: *void = c.file_open(path, "rb");
+    let stream: *void = stdio.fopen(path, "rb");
     if (stream == null) {
         return null;
     }
 
     let chunk: usize = 4096;
-    let buffer: *char = c.memory_alloc(chunk);
+    let buffer: *char = stdlib.malloc(chunk);
     if (buffer == null) {
-        c.file_close(stream);
+        stdio.fclose(stream);
         return null;
     }
 
     // pass 1: measure the file, reusing one scratch buffer
-    let first: usize = c.file_read(buffer, 1, chunk, stream);
+    let first: usize = stdio.fread(buffer, 1, chunk, stream);
     let size: usize = first;
     let count: usize = first;
 
     while (count == chunk) {
-        count = c.file_read(buffer, 1, chunk, stream);
+        count = stdio.fread(buffer, 1, chunk, stream);
         size += count;
     }
 
-    if (c.file_has_error(stream) != 0) {
-        c.memory_free(buffer);
-        c.file_close(stream);
+    if (stdio.ferror(stream) != 0) {
+        stdlib.free(buffer);
+        stdio.fclose(stream);
         return null;
     }
 
     // small file: it's already in the buffer, so just shrink to fit
     if (first < chunk) {
-        c.file_close(stream);
-        let exact: *void = c.memory_realloc(buffer, size + 1);
+        stdio.fclose(stream);
+        let exact: *void = stdlib.realloc(buffer, size + 1);
         if (exact == null) {
-            c.memory_free(buffer);
+            stdlib.free(buffer);
             return null;
         }
         buffer = exact;
@@ -45,20 +45,20 @@ fn read_file(path: str): str {
     }
 
     // large file: drop the scratch buffer, then allocate the exact size
-    c.memory_free(buffer);
-    buffer = c.memory_alloc(size + 1);
+    stdlib.free(buffer);
+    buffer = stdlib.malloc(size + 1);
     if (buffer == null) {
-        c.file_close(stream);
+        stdio.fclose(stream);
         return null;
     }
 
     // pass 2: read it all in one call
-    c.file_rewind(stream);
-    let bytes_read: usize = c.file_read(buffer, 1, size, stream);
-    c.file_close(stream);
+    stdio.rewind(stream);
+    let bytes_read: usize = stdio.fread(buffer, 1, size, stream);
+    stdio.fclose(stream);
 
     if (bytes_read != size) {
-        c.memory_free(buffer);
+        stdlib.free(buffer);
         return null;
     }
 
@@ -77,13 +77,13 @@ pub struct File {
 
     pub fn read(): void {
         if (self == null) return;
-        if (self.file_data != null) c.memory_free(self.file_data);
+        if (self.file_data != null) stdlib.free(self.file_data);
         self.file_data = null;
         self.file_data = read_file(self.file_path);
     }
 
     pub fn destroy(): void {
-        c.memory_free(self.file_data);
+        stdlib.free(self.file_data);
         self.file_path = null;
         self.file_data = null;
     }

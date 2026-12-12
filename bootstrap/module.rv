@@ -2,7 +2,8 @@ import "./ast.rv" as ast;
 import "./keyword.rv" as keyword;
 import "./source_file.rv" as source_file;
 import "./parser.rv" as parser;
-import "core:c" as c;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 
 pub struct Module {
@@ -36,7 +37,7 @@ fn append_path_part(
     end: usize
 ): bool {
     const size: usize = end - start;
-    let value: *char = c.memory_alloc(size + 1);
+    let value: *char = stdlib.malloc(size + 1);
     if (value == null) return false;
     let index: usize = 0;
     while (index < size) {
@@ -58,7 +59,7 @@ fn remove_last_path_part(parts: *PathList): void {
     parts.tail = removed.previous;
     if (parts.tail == null) parts.head = null;
     else parts.tail.next = null;
-    c.memory_free(removed.value);
+    stdlib.free(removed.value);
     removed.free();
 }
 
@@ -70,7 +71,7 @@ fn destroy_path_parts(parts: *PathList): void {
 
 fn normalize_path(path: str): str {
     if (path == null) return null;
-    const length: usize = c.string_length(path);
+    const length: usize = string.strlen(path);
     const absolute: bool = length > 0
         && (path[0] == '/' || path[0] == '\\'
             || (length > 2 && path[1] == ':' && (path[2] == '/' || path[2] == '\\')));
@@ -91,7 +92,7 @@ fn normalize_path(path: str): str {
         if (size == 1 && path[start] == '.') continue;
         if (size == 2 && path[start] == '.' && path[start + 1] == '.') {
             if (parts.tail != null && !(
-                c.string_length(parts.tail.value) == 2
+                string.strlen(parts.tail.value) == 2
                 && parts.tail.value[0] == '.' && parts.tail.value[1] == '.'
             )) {
                 remove_last_path_part(parts);
@@ -165,7 +166,7 @@ fn normalize_path(path: str): str {
 }
 
 fn has_rv_extension(path: str): bool {
-    const length: usize = c.string_length(path);
+    const length: usize = string.strlen(path);
     if (length < 3) return false;
     const dot: char = path[length - 3];
     const r: char = path[length - 2];
@@ -175,7 +176,7 @@ fn has_rv_extension(path: str): bool {
 
 pub fn decode_string(token: str): str {
     if (token == null) return null;
-    const length: usize = c.string_length(token);
+    const length: usize = string.strlen(token);
     if (length < 2) return null;
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
@@ -206,7 +207,7 @@ pub fn decode_string(token: str): str {
 
 pub fn module_name_from_path(path: str): str {
     if (path == null) return null;
-    const length: usize = c.string_length(path);
+    const length: usize = string.strlen(path);
     let start: usize = 0;
     let index: usize = 0;
     while (index < length) {
@@ -263,7 +264,7 @@ pub fn module_name_from_path(path: str): str {
 
 pub fn default_alias(spec: str): str {
     if (spec == null) return null;
-    const length: usize = c.string_length(spec);
+    const length: usize = string.strlen(spec);
     let start: usize = 0;
     let index: usize = 0;
     while (index < length) {
@@ -294,9 +295,9 @@ pub fn resolve_module_path(importer_path: str, spec: str): str {
     if (importer_path == null || spec == null) return null;
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
-    const length: usize = c.string_length(spec);
+    const length: usize = string.strlen(spec);
     let index: usize = 0;
-    if (length >= 5 && c.string_ncompare(spec, "core:", 5) == 0) {
+    if (length >= 5 && string.strncmp(spec, "core:", 5) == 0) {
         if (!builder.append("core/")) {
             builder.free();
             return null;
@@ -312,7 +313,7 @@ pub fn resolve_module_path(importer_path: str, spec: str): str {
             index++;
         }
     } else {
-        const source_length: usize = c.string_length(importer_path);
+        const source_length: usize = string.strlen(importer_path);
         let directory_end: usize = 0;
         index = 0;
         while (index < source_length) {
@@ -352,18 +353,18 @@ pub fn resolve_module_path(importer_path: str, spec: str): str {
         if (!result_builder.append(source_path)
             || !result_builder.append(".rv")) {
             result_builder.free();
-            c.memory_free(path as *void);
+            stdlib.free(path as *void);
             return null;
         }
         source_path = result_builder.to_string();
         result_builder.free();
         if (source_path == null) {
-            c.memory_free(path as *void);
+            stdlib.free(path as *void);
             return null;
         }
     }
     const normalized_path: str = normalize_path(source_path);
-    if (source_path != path) c.memory_free(source_path as *void);
-    c.memory_free(path as *void);
+    if (source_path != path) stdlib.free(source_path as *void);
+    stdlib.free(path as *void);
     return normalized_path;
 }

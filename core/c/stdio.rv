@@ -100,4 +100,7 @@ pub fn perror(prefix: *char): void {
     c_perror(prefix);
 }
 
+pub fn console_write_error_string(value: *char): i32 {
+    return c_fputs(value, stderr);
+}
 

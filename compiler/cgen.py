@@ -1414,9 +1414,20 @@ def _include_section(program: Ast, module_name: str) -> str:
     return f"{section}\n\n{aliases}" if aliases else section
 
 
-def _wrap_module(module_name: str, body: str) -> str:
+def _module_guard_name(module_path: str) -> str:
+    path = os.path.realpath(module_path).replace("\\", "/")
+    identifier = "".join(
+        character
+        if character.isascii() and character.isalnum()
+        else "_"
+        for character in path
+    )
+    return f"MODULE_{identifier}"
+
+
+def _wrap_module(module_path: str, body: str) -> str:
     """Wrap a module's code in an include guard."""
-    return _guarded(f"\n{body}\n", f"MODULE_{module_name}") + "\n"
+    return _guarded(f"\n{body}\n", _module_guard_name(module_path)) + "\n"
 
 
 def generate_program(
@@ -1549,7 +1560,7 @@ def generate_program(
         "\n\n".join(bodies),
     ]
 
-    return _wrap_module(module_name, "\n\n".join(filter(None, sections)))
+    return _wrap_module(p.source_file.path, "\n\n".join(filter(None, sections)))
 
 
 # endregion

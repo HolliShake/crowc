@@ -1,14 +1,14 @@
 import "./error.rv" as error;
 import "./source_file.rv" as source_file;
-import "core:c" as c;
-
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 fn is_digit(value: char): bool {
     return value >= '0' && value <= '9';
 }
 
 fn find_substring(value: str, needle: str, start: usize): usize {
-    const value_length: usize = c.string_length(value);
-    const needle_length: usize = c.string_length(needle);
+    const value_length: usize = string.strlen(value);
+    const needle_length: usize = string.strlen(needle);
     let index: usize = start;
     while (index + needle_length <= value_length) {
         let offset: usize = 0;
@@ -37,7 +37,7 @@ fn parse_decimal(value: str, start: usize, end: usize): i32 {
 fn copy_range(value: str, start: usize, end: usize): str {
     if (end < start) return null;
     const size: usize = end - start;
-    let result: *char = c.memory_alloc(size + 1);
+    let result: *char = stdlib.malloc(size + 1);
     if (result == null) return null;
     let index: usize = 0;
     while (index < size) {
@@ -53,7 +53,7 @@ pub fn remap_source_error(
     file: *source_file.SourceFile
 ): str {
     if (message == null || file == null || file.file_path == null) return message;
-    const length: usize = c.string_length(message);
+    const length: usize = string.strlen(message);
     let severity_start: usize = find_substring(message, "error:", 0);
     let severity: str = "error";
     let marker_length: usize = 6;
@@ -99,12 +99,12 @@ pub fn remap_source_error(
 
     const path: str = copy_range(message, 0, path_end);
     if (path == null) return message;
-    if (c.string_compare(path, "<string>") != 0
-        && c.string_compare(path, file.file_path) != 0) {
-        c.memory_free(path);
+    if (string.strcmp(path, "<string>") != 0
+        && string.strcmp(path, file.file_path) != 0) {
+        stdlib.free(path);
         return message;
     }
-    c.memory_free(path);
+    stdlib.free(path);
     if (file.file_data == null) return message;
 
     const detail: str = copy_range(message, detail_start, length);
@@ -112,6 +112,6 @@ pub fn remap_source_error(
     const formatted: str = error.format_diagnostic(
         file, detail, line - 1, column - 1, severity
     );
-    c.memory_free(detail);
+    stdlib.free(detail);
     return formatted;
 }

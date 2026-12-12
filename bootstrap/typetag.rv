@@ -190,7 +190,7 @@ pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
         return null;
     }
     let index: usize = 0;
-    const element_name_length: usize = c.string_length(element_type.c_name);
+    const element_name_length: usize = string.strlen(element_type.c_name);
     while (index < element_name_length) {
         if (element_type.c_name[index] == '*') {
             if (!builder.append("__ptr")) {
@@ -313,10 +313,10 @@ pub fn finish_destroyer(destroyer: *TypeDestroyer): void {
             binding = next_binding;
         }
         if (data_type.owns_name && data_type.name != null) {
-            c.memory_free(data_type.name as *void);
+            stdlib.free(data_type.name as *void);
         }
         if (data_type.owns_c_name && data_type.c_name != null) {
-            c.memory_free(data_type.c_name as *void);
+            stdlib.free(data_type.c_name as *void);
         }
         data_type.free();
         data_type = next;
@@ -501,6 +501,7 @@ pub fn can_cast(source: *TypeTag, destination: *TypeTag): bool {
         || (source_pointer && destination_integral)
         || (source_integral && destination_pointer);
 }
-import "core:c" as c;
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 
