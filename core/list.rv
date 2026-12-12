@@ -1,7 +1,4 @@
-include "<stdlib.h>" {
-    fn realloc(ptr: *void, size: usize): *void;
-    fn free(ptr: *void): void;
-}
+import "core:c/stdlib" as stdlib;
 
 pub struct List<T> {
     elements: *T;
@@ -34,7 +31,7 @@ pub struct List<T> {
                 return false;
             }
 
-            const allocated: *T = realloc(self.elements, new_size);
+            const allocated: *T = stdlib.realloc(self.elements, new_size);
             if (allocated == null) {
                 return false;
             }
@@ -85,7 +82,7 @@ pub struct List<T> {
      * Releases the backing allocation and resets the list for reuse.
      */
     pub fn destroy(): void {
-        free(self.elements);
+        stdlib.free(self.elements);
         self.elements = null;
         self.len = 0;
         self.capacity = 0;

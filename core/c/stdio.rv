@@ -1,9 +1,8 @@
 
-
-
 include "<stdio.h>" {
     const stderr: *void;
     fn fopen(path: *char, mode: *char): *void as c_fopen;
+    fn printf(format: *char, ...): i32 as c_printf;
     fn fclose(stream: *void): i32 as c_fclose;
     fn fread(buffer: *void, size: usize, count: usize, stream: *void): usize as c_fread;
     fn fwrite(buffer: *void, size: usize, count: usize, stream: *void): usize as c_fwrite;
@@ -26,6 +25,10 @@ include "<stdio.h>" {
 
 pub fn fopen(path: *char, mode: *char): *void {
     return c_fopen(path, mode);
+}
+
+pub fn printf(format: *char, value: *char): i32 {
+    return c_printf(format, value);
 }
 
 pub fn fclose(stream: *void): i32 {

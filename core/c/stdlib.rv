@@ -3,6 +3,8 @@ include "<stdlib.h>" {
     fn calloc(count: usize, size: usize): *void as c_calloc;
     fn realloc(buffer: *void, size: usize): *void as c_realloc;
     fn free(p: *void): void as c_free;
+    fn abs(value: i32): i32 as c_abs;
+    fn llabs(value: i64): i64 as c_llabs;
     fn atoi(s: *char): i32 as c_atoi;
     fn atoll(s: *char): i64 as c_atoll;
     fn atof(s: *char): f64 as c_atof;
@@ -31,6 +33,14 @@ pub fn realloc(buffer: *void, size: usize): *void {
 
 pub fn free(p: *void): void {
     c_free(p);
+}
+
+pub fn abs(value: i32): i32 {
+    return c_abs(value);
+}
+
+pub fn llabs(value: i64): i64 {
+    return c_llabs(value);
 }
 
 pub fn atoi(s: *char): i32 {

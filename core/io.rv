@@ -1,18 +1,12 @@
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
-import "core:c/string" as string;
+
 pub fn print(s: str): void {
-    let length: usize = string.strlen(s);
-    let index: usize = 0;
-    while (index < length) {
-        stdio.putchar(s[index] as i32);
-        index++;
-    }
+    stdio.printf("%s", s);
 }
 
 pub fn println(s: str): void {
-    print(s);
-    stdio.putchar(10);
+    stdio.printf("%s\n", s);
 }
 
 pub fn scan(prompt: str): str {
