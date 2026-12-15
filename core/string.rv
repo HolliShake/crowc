@@ -1,9 +1,9 @@
-import "core:c/string" as strlib;
+import "core:c/string" as string;
 import "core:c/stdlib" as stdlib;
 
 pub fn string_equal(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
-    return strlib.strcmp(left, right) == 0;
+    return string.strcmp(left, right) == 0;
 }
 
 /**
@@ -53,7 +53,7 @@ pub struct String {
      * @return true if the contents are identical, false otherwise.
      */
     pub fn equal(other: *char): bool {
-        return strlib.strcmp(self.buffer, other) == 0;
+        return string.strcmp(self.buffer, other) == 0;
     }
 
     /**
@@ -88,7 +88,7 @@ pub struct String {
         if (copy == null) {
             return null;
         }
-        strlib.memcpy(copy, self.buffer, self.len + 1);
+        string.memcpy(copy, self.buffer, self.len + 1);
         return copy;
     }
 
@@ -103,7 +103,7 @@ pub struct String {
      * @return true on success, false if memory allocation failed.
      */
     pub fn append(other: *char): bool {
-        const other_len: usize = strlib.strlen(other);
+        const other_len: usize = string.strlen(other);
         const needed: usize = self.len + other_len + 1;
 
         if (needed > self.capacity) {
@@ -117,7 +117,7 @@ pub struct String {
             self.capacity = new_cap;
         }
 
-        strlib.memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
+        string.memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
         self.len = self.len + other_len;
         return true;
     }

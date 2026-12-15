@@ -945,6 +945,7 @@ def _c_main(
     if gpa_runtime_required:
         allocator_type = f"{gpa_prefix}_GeneralPurposeAllocator"
         body.extend([
+            f"{gpa_prefix}_initializer();",
             f"gpa_runtime_allocator = malloc(sizeof({allocator_type}));",
             "if (gpa_runtime_allocator == NULL) {",
             f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',

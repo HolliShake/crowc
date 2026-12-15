@@ -2119,6 +2119,9 @@ fn generate_program_internal(
             append(body, "\nint main(int argc, char **argv) {\n");
         }
         if (state.gpa_runtime_required) {
+            append(body, "    ");
+            append(body, state.gpa_runtime_prefix);
+            append(body, "_initializer();\n");
             append(body, "    gpa_runtime_allocator = malloc(sizeof(");
             append(body, state.gpa_runtime_prefix);
             append(body, "_GeneralPurposeAllocator));\n");
