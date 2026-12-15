@@ -1067,8 +1067,9 @@ python -m pip install -r requirements.txt</code></pre>
 
 # macOS/Linux
 ./release/crowc -f ./path/to/program.rv -r</code></pre>
-            <p><code>core:math</code> declares its math library with <code>link "m"</code>, so CROWC adds it
-              automatically when building an executable.</p>
+            <p>Import <code>core:c/math</code> for C math functions such as
+              <code>math.sin()</code> and <code>math.sqrt()</code>. It includes <code>&lt;math.h&gt;</code> and links
+              the platform math library.</p>
             <h3>Reuse existing build outputs</h3>
             <ul>
               <li><code>--skip-tinycc</code> reuses the platform runtime library already present in
@@ -1865,7 +1866,8 @@ fn main(): i32 {
               string functions. Allocation sizes are byte counts expressed as <code>usize</code>; generic memory
               functions accept <code>*void</code>, while string functions work with null-terminated <code>*char</code>
               values.</p>
-            <p>Math wrappers are provided separately by <code>core:math</code>.</p>
+            <p>Import <code>core:c/math</code> to use C math functions from <code>&lt;math.h&gt;</code>, for example
+              <code>math.sin()</code> and <code>math.sqrt()</code>.</p>
             <div class="table-wrap">
               <table>
                 <thead>

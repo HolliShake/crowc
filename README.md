@@ -82,9 +82,10 @@ or another directory with a source path:
 ./release/crowc -f ./path/to/program.rv -r
 ```
 
-`core:math` declares its math library with `link "m"`, so CROWC adds it
-automatically when building an executable. The packaging script can reuse
-existing platform outputs with `--skip-tinycc` and `--skip-pyinstaller`.
+Import `core:c/math` for C math functions such as `math.sin()` and `math.sqrt()`;
+the module includes `<math.h>` and links the platform math library. The
+packaging script can reuse existing platform outputs with `--skip-tinycc` and
+`--skip-pyinstaller`.
 
 ## Command line
 
