@@ -16,22 +16,18 @@
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
 import "core:c/string" as string;
-include "./core/path/path.h" {
-    fn crowc_absolute_path(path: str): str;
-    fn crowc_create_parent_directories(path: str): i32;
-    fn crowc_runtime_rpath_option(): str;
-}
+import "core:extern/extern" as extern;
 
 pub fn absolute(path: str): str {
-    return crowc_absolute_path(path);
+    return extern.absolute_path(path);
 }
 
 pub fn create_parent_directories(path: str): bool {
-    return crowc_create_parent_directories(path) != 0;
+    return extern.create_parent_directories(path) != 0;
 }
 
 pub fn runtime_rpath_option(): str {
-    return crowc_runtime_rpath_option();
+    return extern.runtime_rpath_option();
 }
 
 pub const separator: char = '/';

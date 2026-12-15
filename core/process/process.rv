@@ -1,9 +1,6 @@
 import "core:crow/mem" as mem;
-
-include "./core/process/process.h" {
-    fn crowc_process_run(path: str): i32;
-}
+import "core:extern/extern" as extern;
 
 pub fn run(path: str): i32 {
-    return crowc_process_run(path);
+    return extern.process_run(path);
 }

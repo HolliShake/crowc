@@ -3,6 +3,7 @@
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
+
 fn read_file(path: str): str {
     let stream: *void = stdio.fopen(path, "rb");
     if (stream == null) {

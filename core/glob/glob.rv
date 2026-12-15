@@ -1,9 +1,6 @@
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
-include "./core/glob/glob.h" {
-    fn crowc_glob_sources(pattern: str, matches: **void): i32;
-    fn crowc_glob_free(matches: *void): void;
-}
+import "core:extern/extern" as extern;
 
 pub struct GlobPath {
     pub value: str;
@@ -19,7 +16,7 @@ pub fn expand_sources(pattern: str): GlobResult {
     const storage: **void = mem.allocate(sizeof(usize)) as **void;
     if (storage == null) return GlobResult { success = false };
     storage[0] = null;
-    const success: bool = crowc_glob_sources(pattern, storage) == 0;
+    const success: bool = extern.glob_sources(pattern, storage) == 0;
     const paths: *GlobPath = storage[0] as *GlobPath;
     mem.free(storage);
     if (!success) {
@@ -29,5 +26,5 @@ pub fn expand_sources(pattern: str): GlobResult {
 }
 
 pub fn free_sources(matches: *GlobPath): void {
-    crowc_glob_free(matches as *void);
+    extern.glob_free(matches as *void);
 }
