@@ -1,11 +1,12 @@
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "../bootstrap/lsp" as lsp;
 
 fn expect_path(uri: str, expected: str): void {
     const path: str = lsp.path_from_uri(uri);
     if (path == null || string.strcmp(path, expected) != 0) stdlib.abort();
-    stdlib.free(path);
+    mem.free(path);
 }
 
 fn main(): void {

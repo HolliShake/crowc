@@ -1,4 +1,5 @@
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 
 /**
@@ -34,7 +35,7 @@ pub struct StringBuilder {
         self.len = 0;
         self.buffer_capacity = 0;
 
-        const allocated: *void = stdlib.malloc(1);
+        const allocated: *void = mem.allocate(1);
         if (allocated == null) {
             return;
         }
@@ -50,7 +51,7 @@ pub struct StringBuilder {
      */
     pub fn free(): void {
         if (self.buffer != null) {
-            stdlib.free(self.buffer);
+            mem.free(self.buffer);
         }
         self.buffer = null;
         self.len = 0;
@@ -61,7 +62,7 @@ pub struct StringBuilder {
      * @brief Returns an owned copy of the current text. O(n).
      *
      * The caller owns the returned buffer and must release it with
-     * `io.free_string()` or C `free()`. Returns null if allocation fails.
+     * `io.free_string()` or `mem.free()`. Returns null if allocation fails.
      * The copy remains valid after this builder is mutated or freed.
      * @return independently allocated null-terminated text
      */
@@ -70,7 +71,7 @@ pub struct StringBuilder {
             return null;
         }
 
-        const copy: str = stdlib.malloc(self.len + 1);
+        const copy: str = mem.allocate(self.len + 1);
         if (copy == null) {
             return null;
         }
@@ -100,7 +101,7 @@ pub struct StringBuilder {
         }
 
         const copied: bool = copy.append(text);
-        stdlib.free(text);
+        mem.free(text);
         if (!copied) {
             copy.free();
         }
@@ -186,7 +187,7 @@ pub struct StringBuilder {
         let temp: str = null;
         if (self.owns(s)) {
             const n0: usize = string.strlen(s);
-            temp = stdlib.malloc(n0 + 1);
+            temp = mem.allocate(n0 + 1);
             if (temp == null) {
                 return false;
             }
@@ -196,14 +197,14 @@ pub struct StringBuilder {
 
         const n: usize = string.strlen(source);
         if (!self.ensure_capacity(self.len + n + 1)) {
-            if (temp != null) { stdlib.free(temp); }
+            if (temp != null) { mem.free(temp); }
             return false;
         }
 
         string.memmove(self.buffer + self.len, source, n + 1);
         self.len = self.len + n;
 
-        if (temp != null) { stdlib.free(temp); }
+        if (temp != null) { mem.free(temp); }
         return true;
     }
 
@@ -233,7 +234,7 @@ pub struct StringBuilder {
      * @return true on success, false on allocation failure.
      */
     pub fn append_int(value: i32): bool {
-        const scratch: *char = stdlib.malloc(12);
+        const scratch: *char = mem.allocate(12);
         if (scratch == null) {
             return false;
         }
@@ -265,7 +266,7 @@ pub struct StringBuilder {
         }
 
         const ok: bool = self.append(scratch + at);
-        stdlib.free(scratch);
+        mem.free(scratch);
         return ok;
     }
 
@@ -305,7 +306,7 @@ pub struct StringBuilder {
         let temp: str = null;
         if (self.owns(s)) {
             const n0: usize = string.strlen(s);
-            temp = stdlib.malloc(n0 + 1);
+            temp = mem.allocate(n0 + 1);
             if (temp == null) {
                 return false;
             }
@@ -315,11 +316,11 @@ pub struct StringBuilder {
 
         const n: usize = string.strlen(source);
         if (n == 0) {
-            if (temp != null) { stdlib.free(temp); }
+            if (temp != null) { mem.free(temp); }
             return true;
         }
         if (!self.ensure_capacity(self.len + n + 1)) {
-            if (temp != null) { stdlib.free(temp); }
+            if (temp != null) { mem.free(temp); }
             return false;
         }
 
@@ -335,7 +336,7 @@ pub struct StringBuilder {
             self.len = self.len + n;
         }
 
-        if (temp != null) { stdlib.free(temp); }
+        if (temp != null) { mem.free(temp); }
         return true;
     }
 
@@ -449,7 +450,7 @@ pub struct StringBuilder {
             final_len = self.len - count * (old_len - new_len);
         }
 
-        const out: *char = stdlib.malloc(final_len + 1);
+        const out: *char = mem.allocate(final_len + 1);
         if (out == null) {
             return false;
         }
@@ -469,7 +470,7 @@ pub struct StringBuilder {
         }
         out[final_len] = '\0';
 
-        stdlib.free(self.buffer);
+        mem.free(self.buffer);
         self.buffer = out;
         self.buffer_capacity = final_len + 1;
         self.len = final_len;
@@ -739,7 +740,7 @@ pub struct StringBuilder {
             return null;
         }
         const n: usize = end - start;
-        const copy: *char = stdlib.malloc(n + 1);
+        const copy: *char = mem.allocate(n + 1);
         if (copy == null) {
             return null;
         }
@@ -778,7 +779,7 @@ pub struct StringBuilder {
         if (self.buffer_capacity <= needed) {
             return;
         }
-        const shrunk: str = stdlib.realloc(self.buffer, needed);
+        const shrunk: str = mem.resize(self.buffer, needed);
         if (shrunk == null) {
             return;
         }
@@ -808,7 +809,7 @@ pub struct StringBuilder {
         while (next < required) {
             next = next * 2;
         }
-        const grown: *void = stdlib.realloc(self.buffer, next);
+        const grown: *void = mem.resize(self.buffer, next);
         if (grown == null) {
             return false;
         }

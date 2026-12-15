@@ -1,8 +1,6 @@
 import "core:c/string" as string;
-import "core:gpa/gpa" as gpa;
 import "core:crow/mem" as mem;
 
-const GLOBAL_ALLOCATOR: *gpa.GeneralPurposeAllocator = gpa.runtime_allocator;
 
 pub fn string_equal(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
@@ -78,7 +76,7 @@ pub struct String {
      * @brief Returns a separately allocated copy of this strlib.
      *
      * The caller owns the returned buffer and must release it with
-     * `io.free_string()` or C `free()`. Returns null if allocation fails.
+     * `io.free_string()` or `mem.free()`. Returns null if allocation fails.
      *
      * @return An independent null-terminated copy, or null on allocation failure.
      */
@@ -87,7 +85,7 @@ pub struct String {
             return null;
         }
 
-        const copy: str = mem.malloc(self.len + 1);
+        const copy: str = mem.allocate(self.len + 1);
         if (copy == null) {
             return null;
         }
@@ -113,7 +111,7 @@ pub struct String {
             let new_cap: usize = self.capacity * 2;
             if (new_cap < needed) { new_cap = needed; }
 
-            const p: *char = mem.realloc(self.buffer, new_cap);
+            const p: *char = mem.resize(self.buffer, new_cap);
             if (p == null) { return false; }   // original buffer still valid
 
             self.buffer = p;

@@ -313,10 +313,10 @@ pub fn finish_destroyer(destroyer: *TypeDestroyer): void {
             binding = next_binding;
         }
         if (data_type.owns_name && data_type.name != null) {
-            stdlib.free(data_type.name as *void);
+            mem.free(data_type.name as *void);
         }
         if (data_type.owns_c_name && data_type.c_name != null) {
-            stdlib.free(data_type.c_name as *void);
+            mem.free(data_type.c_name as *void);
         }
         data_type.free();
         data_type = next;
@@ -502,6 +502,7 @@ pub fn can_cast(source: *TypeTag, destination: *TypeTag): bool {
         || (source_integral && destination_pointer);
 }
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 

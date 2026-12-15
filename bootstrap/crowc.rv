@@ -10,6 +10,7 @@ import "./lsp.rv" as lsp;
 import "core:file/fileio" as fileio;
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:io" as io;
 import "core:process/process" as process;
@@ -44,7 +45,7 @@ struct Options {
 
 fn append_string(list: *StringList, value: str, owns_value: bool): void {
     if (contains_string(list, value)) {
-        if (owns_value) stdlib.free(value as *void);
+        if (owns_value) mem.free(value as *void);
         return;
     }
     const node: *StringNode = new StringNode {
@@ -52,7 +53,7 @@ fn append_string(list: *StringList, value: str, owns_value: bool): void {
         owns_value = owns_value
     };
     if (node == null) {
-        if (owns_value) stdlib.free(value as *void);
+        if (owns_value) mem.free(value as *void);
         return;
     }
     if (list.tail == null) list.head = node;
@@ -65,7 +66,7 @@ fn destroy_string_list(list: *StringList): void {
     let node: *StringNode = list.head;
     while (node != null) {
         const next: *StringNode = node.next;
-        if (node.owns_value) stdlib.free(node.value as *void);
+        if (node.owns_value) mem.free(node.value as *void);
         node.free();
         node = next;
     }
@@ -78,9 +79,9 @@ fn destroy_options(options: *Options): void {
     destroy_string_list(options.libraries);
     destroy_string_list(options.c_sources);
     destroy_string_list(options.resolved_c_sources);
-    if (options.file_owned) stdlib.free(options.file as *void);
-    if (options.output_owned) stdlib.free(options.output as *void);
-    stdlib.free(options.pexe_path as *void);
+    if (options.file_owned) mem.free(options.file as *void);
+    if (options.output_owned) mem.free(options.output as *void);
+    mem.free(options.pexe_path as *void);
     options.free();
 }
 
@@ -126,7 +127,7 @@ fn has_wildcard(path: str): bool {
 fn suffix(value: str, start: usize): str {
     const length: usize = string.strlen(value);
     if (start > length) return null;
-    const result: *char = stdlib.malloc(length - start + 1);
+    const result: *char = mem.allocate(length - start + 1);
     if (result == null) return null;
     let index: usize = 0;
     while (start + index < length) {
@@ -238,12 +239,12 @@ fn parse_options(argc: i32, argv: **char, options: *Options): i32 {
                 value = argv[index];
             }
             if (equal(option, "-f")) {
-                if (options.file_owned) stdlib.free(options.file as *void);
+                if (options.file_owned) mem.free(options.file as *void);
                 options.file = value;
                 options.file_owned = value_owned;
                 value_owned = false;
             } else if (equal(option, "-o")) {
-                if (options.output_owned) stdlib.free(options.output as *void);
+                if (options.output_owned) mem.free(options.output as *void);
                 options.output = value;
                 options.output_owned = value_owned;
                 value_owned = false;
@@ -284,7 +285,7 @@ fn file_stem(path: str): str {
     let end: usize = index;
     if (last_dot > basename) end = last_dot;
     const length: usize = end - basename;
-    const result: *char = stdlib.malloc(length + 1);
+    const result: *char = mem.allocate(length + 1);
     if (result == null) return null;
     index = 0;
     while (index < length) {
@@ -314,11 +315,11 @@ fn destroy_compilation(
     transformer.destroy(state);
     parser.destroy(parsed);
     if (source != null) {
-        if (source.owns_file_data) stdlib.free(source.file_data as *void);
+        if (source.owns_file_data) mem.free(source.file_data as *void);
         source.free();
     }
     if (input != null) input.destroy();
-    stdlib.free(module_name as *void);
+    mem.free(module_name as *void);
 }
 
 fn contains_string(list: *StringList, value: str): bool {
@@ -371,7 +372,7 @@ fn compile_with_options(options: *Options): i32 {
     if (resolved_file == null) {
         return report_cli_error("unable to resolve source file path");
     }
-    if (options.file_owned) stdlib.free(options.file as *void);
+    if (options.file_owned) mem.free(options.file as *void);
     options.file = resolved_file;
     options.file_owned = true;
 
@@ -408,7 +409,7 @@ fn compile_with_options(options: *Options): i32 {
         return 1;
     }
     if (!resolve_c_sources(options)) {
-        stdlib.free(generated);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
@@ -423,14 +424,14 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string("error: failed to write output: ");
             if (output_path != null) stdio.console_write_error_string(output_path);
             stdio.console_write_error_string("\n");
-            stdlib.free(output_path as *void);
-            stdlib.free(generated);
+            mem.free(output_path as *void);
+            mem.free(generated);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
         io.println(output_path);
-        stdlib.free(output_path as *void);
-        stdlib.free(generated);
+        mem.free(output_path as *void);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 0;
     }
@@ -443,16 +444,16 @@ fn compile_with_options(options: *Options): i32 {
     }
     if (output_path == null) {
         stdio.console_write_error_string("error: unable to determine output path\n");
-        stdlib.free(generated);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
     const resolved_output_path: str = path.absolute(output_path);
-    if (owns_output_path) stdlib.free(output_path as *void);
+    if (owns_output_path) mem.free(output_path as *void);
     output_path = resolved_output_path;
     if (output_path == null) {
         stdio.console_write_error_string("error: unable to determine output path\n");
-        stdlib.free(generated);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
@@ -460,8 +461,8 @@ fn compile_with_options(options: *Options): i32 {
     if (compiler == null || compiler.state == null) {
         stdio.console_write_error_string("error: unable to initialize TinyCC\n");
         if (compiler != null) tinyc.close(compiler);
-        stdlib.free(output_path as *void);
-        stdlib.free(generated);
+        mem.free(output_path as *void);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
@@ -474,9 +475,9 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string(library_path.value);
             stdio.console_write_error_string("\n");
             tinyc.close(compiler);
-            stdlib.free(absolute_library_path as *void);
-            stdlib.free(output_path as *void);
-            stdlib.free(generated);
+            mem.free(absolute_library_path as *void);
+            mem.free(output_path as *void);
+            mem.free(generated);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
@@ -485,13 +486,13 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string(tinyc.error_text(compiler));
             stdio.console_write_error_string("\n");
             tinyc.close(compiler);
-            stdlib.free(absolute_library_path as *void);
-            stdlib.free(output_path as *void);
-            stdlib.free(generated);
+            mem.free(absolute_library_path as *void);
+            mem.free(output_path as *void);
+            mem.free(generated);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
-        stdlib.free(absolute_library_path as *void);
+        mem.free(absolute_library_path as *void);
         library_path = library_path.next;
     }
 
@@ -500,8 +501,8 @@ fn compile_with_options(options: *Options): i32 {
         stdio.console_write_error_string(tinyc.error_text(compiler));
         stdio.console_write_error_string("\n");
         tinyc.close(compiler);
-        stdlib.free(output_path as *void);
-        stdlib.free(generated);
+        mem.free(output_path as *void);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
@@ -513,8 +514,8 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string(tinyc.error_text(compiler));
             stdio.console_write_error_string("\n");
             tinyc.close(compiler);
-            stdlib.free(output_path as *void);
-            stdlib.free(generated);
+            mem.free(output_path as *void);
+            mem.free(generated);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
@@ -528,8 +529,8 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string(tinyc.error_text(compiler));
             stdio.console_write_error_string("\n");
             tinyc.close(compiler);
-            stdlib.free(output_path as *void);
-            stdlib.free(generated);
+            mem.free(output_path as *void);
+            mem.free(generated);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
@@ -543,8 +544,8 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string(tinyc.error_text(compiler));
             stdio.console_write_error_string("\n");
             tinyc.close(compiler);
-            stdlib.free(output_path as *void);
-            stdlib.free(generated);
+            mem.free(output_path as *void);
+            mem.free(generated);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
@@ -556,13 +557,13 @@ fn compile_with_options(options: *Options): i32 {
         stdio.console_write_error_string(tinyc.error_text(compiler));
         stdio.console_write_error_string("\n");
         tinyc.close(compiler);
-        stdlib.free(output_path as *void);
-        stdlib.free(generated);
+        mem.free(output_path as *void);
+        mem.free(generated);
         destroy_compilation(state, parsed, source, &input, module_name);
         return 1;
     }
     tinyc.close(compiler);
-    stdlib.free(generated);
+    mem.free(generated);
 
     if (options.run) {
         const status: i32 = process.run(output_path);
@@ -570,16 +571,16 @@ fn compile_with_options(options: *Options): i32 {
             stdio.console_write_error_string("error: failed to run ");
             stdio.console_write_error_string(output_path);
             stdio.console_write_error_string("\n");
-            stdlib.free(output_path as *void);
+            mem.free(output_path as *void);
             destroy_compilation(state, parsed, source, &input, module_name);
             return 1;
         }
-        stdlib.free(output_path as *void);
+        mem.free(output_path as *void);
         destroy_compilation(state, parsed, source, &input, module_name);
         return status;
     }
     io.println(output_path);
-    stdlib.free(output_path as *void);
+    mem.free(output_path as *void);
     destroy_compilation(state, parsed, source, &input, module_name);
     return 0;
 }
@@ -651,7 +652,7 @@ pub fn run_cli(argc: i32, argv: **char): i32 {
         const executable_path: str = path.absolute(argv[0]);
         if (executable_path != null) {
             options.pexe_path = path.dirname(executable_path);
-            stdlib.free(executable_path as *void);
+            mem.free(executable_path as *void);
         }
     }
     return finish_cli(options, compile_with_options(options));

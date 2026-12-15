@@ -1,7 +1,7 @@
 #include "glob.h"
+#include "../crow/mem.h"
 
 #include <ctype.h>
-#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -34,7 +34,7 @@ typedef void (*EntryCallback)(const char *name, int is_directory, void *data);
 
 static char *copy_string(const char *value) {
     size_t length = strlen(value);
-    char *copy = malloc(length + 1);
+    char *copy = mem_allocate(length + 1);
     if (copy != NULL) {
         memcpy(copy, value, length + 1);
     }
@@ -50,7 +50,7 @@ static char *join_path(const char *directory, const char *name) {
     if (directory_length > (size_t)-1 - name_length - (size_t)separator - 1) {
         return NULL;
     }
-    char *result = malloc(directory_length + (size_t)separator
+    char *result = mem_allocate(directory_length + (size_t)separator
         + name_length + 1);
     if (result == NULL) {
         return NULL;
@@ -122,13 +122,13 @@ static int append_match(PathMatch **head, PathMatch **tail, const char *path) {
             return 1;
         }
     }
-    PathMatch *item = malloc(sizeof(*item));
+    PathMatch *item = mem_allocate(sizeof(*item));
     if (item == NULL) {
         return 0;
     }
     item->value = copy_string(path);
     if (item->value == NULL) {
-        free(item);
+        mem_free(item);
         return 0;
     }
     item->next = NULL;
@@ -145,8 +145,8 @@ void crowc_glob_free(void *matches) {
     PathMatch *item = matches;
     while (item != NULL) {
         PathMatch *next = item->next;
-        free(item->value);
-        free(item);
+        mem_free(item->value);
+        mem_free(item);
         item = next;
     }
 }
@@ -185,7 +185,7 @@ static int expand_entry(
             result = expand(next);
         }
     }
-    free(path);
+    mem_free(path);
     return result;
 }
 
@@ -220,7 +220,7 @@ static int visit_directory(
     }
     WIN32_FIND_DATAA entry;
     HANDLE handle = FindFirstFileA(search, &entry);
-    free(search);
+    mem_free(search);
     if (handle == INVALID_HANDLE_VALUE) {
         return 1;
     }
@@ -245,7 +245,7 @@ static int visit_directory(
             return 0;
         }
         int directory_entry = is_directory(entry_path);
-        free(entry_path);
+        mem_free(entry_path);
         callback(entry->d_name, directory_entry, data);
     }
     closedir(handle);
@@ -292,7 +292,7 @@ static int expand(Expansion expansion) {
         if (next.index == next.count || is_directory(path)) {
             result = expand(next);
         }
-        free(path);
+        mem_free(path);
         return result;
     }
 
@@ -340,7 +340,7 @@ int crowc_glob_sources(const char *pattern, void **matches) {
     char *part = strtok(normalized + offset, "/");
     while (part != NULL) {
         if (count == MAX_PATTERN_PARTS) {
-            free(normalized);
+            mem_free(normalized);
             return -1;
         }
         parts[count++] = part;
@@ -353,7 +353,7 @@ int crowc_glob_sources(const char *pattern, void **matches) {
         parts, count, 0, prefix, 0, &head, &tail
     };
     int success = expand(expansion);
-    free(normalized);
+    mem_free(normalized);
     if (!success) {
         crowc_glob_free(head);
         return -1;

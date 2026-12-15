@@ -3,6 +3,7 @@ import "./keyword.rv" as keyword;
 import "./source_file.rv" as source_file;
 import "./parser.rv" as parser;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 
@@ -38,7 +39,7 @@ fn append_path_part(
     end: usize
 ): bool {
     const size: usize = end - start;
-    let value: *char = stdlib.malloc(size + 1);
+    let value: *char = mem.allocate(size + 1);
     if (value == null) return false;
     let index: usize = 0;
     while (index < size) {
@@ -60,7 +61,7 @@ fn remove_last_path_part(parts: *PathList): void {
     parts.tail = removed.previous;
     if (parts.tail == null) parts.head = null;
     else parts.tail.next = null;
-    stdlib.free(removed.value);
+    mem.free(removed.value);
     removed.free();
 }
 
@@ -448,19 +449,19 @@ pub fn resolve_module_path_from(
         if (!result_builder.append(source_path)
             || !result_builder.append(".rv")) {
             result_builder.free();
-            stdlib.free(path as *void);
+            mem.free(path as *void);
             return null;
         }
         source_path = result_builder.to_string();
         result_builder.free();
         if (source_path == null) {
-            stdlib.free(path as *void);
+            mem.free(path as *void);
             return null;
         }
     }
     const normalized_path: str = normalize_path(source_path);
-    if (source_path != path) stdlib.free(source_path as *void);
-    stdlib.free(path as *void);
+    if (source_path != path) mem.free(source_path as *void);
+    mem.free(path as *void);
     return normalized_path;
 }
 

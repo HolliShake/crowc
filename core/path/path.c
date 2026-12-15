@@ -1,4 +1,5 @@
 #include "path.h"
+#include "../crow/mem.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -7,6 +8,7 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <sys/stat.h>
+#include <windows.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -14,6 +16,30 @@
 
 #ifndef _WIN32
 static void normalize_absolute_path(char *path);
+
+static char *get_current_directory(void) {
+    size_t capacity = 256;
+    for (;;) {
+        char *directory = mem_allocate(capacity);
+        if (directory == NULL) {
+            return NULL;
+        }
+        if (getcwd(directory, capacity) != NULL) {
+            return directory;
+        }
+        int error = errno;
+        mem_free(directory);
+        if (error != ERANGE) {
+            errno = error;
+            return NULL;
+        }
+        if (capacity > (size_t)-1 / 2) {
+            errno = ERANGE;
+            return NULL;
+        }
+        capacity *= 2;
+    }
+}
 #endif
 
 char *crowc_absolute_path(const char *path) {
@@ -21,11 +47,24 @@ char *crowc_absolute_path(const char *path) {
         return NULL;
     }
 #ifdef _WIN32
-    return _fullpath(NULL, path, 0);
+    DWORD required = GetFullPathNameA(path, 0, NULL, NULL);
+    if (required == 0) {
+        return NULL;
+    }
+    char *absolute = mem_allocate((size_t)required);
+    if (absolute == NULL) {
+        return NULL;
+    }
+    DWORD written = GetFullPathNameA(path, required, absolute, NULL);
+    if (written == 0 || written >= required) {
+        mem_free(absolute);
+        return NULL;
+    }
+    return absolute;
 #else
     if (path[0] == '/') {
         size_t length = strlen(path);
-        char *absolute = malloc(length + 1);
+        char *absolute = mem_allocate(length + 1);
         if (absolute != NULL) {
             memcpy(absolute, path, length + 1);
             normalize_absolute_path(absolute);
@@ -33,25 +72,25 @@ char *crowc_absolute_path(const char *path) {
         return absolute;
     }
 
-    char *directory = getcwd(NULL, 0);
+    char *directory = get_current_directory();
     if (directory == NULL) {
         return NULL;
     }
     size_t directory_length = strlen(directory);
     size_t path_length = strlen(path);
     if (directory_length > (size_t)-1 - path_length - 2) {
-        free(directory);
+        mem_free(directory);
         errno = ENAMETOOLONG;
         return NULL;
     }
-    char *absolute = malloc(directory_length + path_length + 2);
+    char *absolute = mem_allocate(directory_length + path_length + 2);
     if (absolute != NULL) {
         memcpy(absolute, directory, directory_length);
         absolute[directory_length] = '/';
         memcpy(absolute + directory_length + 1, path, path_length + 1);
         normalize_absolute_path(absolute);
     }
-    free(directory);
+    mem_free(directory);
     return absolute;
 #endif
 }
@@ -113,7 +152,7 @@ int crowc_create_parent_directories(const char *path) {
     if (path == NULL) {
         return 0;
     }
-    char *copy = malloc(strlen(path) + 1);
+    char *copy = mem_allocate(strlen(path) + 1);
     if (copy == NULL) {
         return 0;
     }
@@ -138,7 +177,7 @@ int crowc_create_parent_directories(const char *path) {
         }
         copy[index] = separator;
     }
-    free(copy);
+    mem_free(copy);
     return success;
 }
 

@@ -19,9 +19,12 @@ fn main(): i32 {
     const root_path: str = "tests/bootstrap_cycle_root.rv";
     const first_path: str = "tests/bootstrap_cycle_a.rv";
     const second_path: str = "tests/bootstrap_cycle_b.rv";
-    const root_source: str = "import \"./bootstrap_cycle_a\" as first; import \"./bootstrap_cycle_a.rv\" as second;";
-    const first_source: str = "import \"./bootstrap_cycle_b\" as next;";
-    const second_source: str = "import \"./bootstrap_cycle_a\" as cycle; import \"./bootstrap_cycle_root.rv\" as root;";
+    const root_source: str =
+        "import \"./bootstrap_cycle_a\" as first; import \"./bootstrap_cycle_a.rv\" as second; fn use(): i32 { return first.answer(); }";
+    const first_source: str =
+        "import \"./bootstrap_cycle_b\" as next; pub struct Alpha { peer: *next.Beta; } pub fn answer(): i32 { return 1; }";
+    const second_source: str =
+        "import \"./bootstrap_cycle_a\" as cycle; import \"./bootstrap_cycle_root.rv\" as root; pub struct Beta { peer: *cycle.Alpha; }";
 
     if (!write_fixture(first_path, first_source)
         || !write_fixture(second_path, second_source)) {
@@ -54,6 +57,7 @@ fn main(): i32 {
     let passed: bool = loaded;
     const first: *modules.Module = state.imports;
     let second: *modules.Module = null;
+    let first_state: *transformer.Transformer = null;
     if (first != null) second = first.next;
     if (first == null || second == null
         || string.strcmp(first.alias, "first") != 0
@@ -63,7 +67,7 @@ fn main(): i32 {
         || second.next != null) {
         passed = false;
     } else {
-        const first_state: *transformer.Transformer =
+        first_state =
             first.module_transformer as *transformer.Transformer;
         const middle: *modules.Module = first_state.imports;
         if (middle == null) {
@@ -81,6 +85,22 @@ fn main(): i32 {
                 passed = false;
             }
         }
+    }
+
+    if (passed) {
+        const incomplete_state: *transformer.Transformer =
+            transformer.create_transformer();
+        incomplete_state.require_main = false;
+        incomplete_state.module_name = first.module_name;
+        incomplete_state.types_registered = true;
+        first.module_transformer = incomplete_state;
+        if (!transformer.transform_program(
+            state, program, "bootstrap_cycle_root"
+        )) {
+            passed = false;
+        }
+        first.module_transformer = first_state;
+        transformer.destroy(incomplete_state);
     }
 
     transformer.destroy(state);

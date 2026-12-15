@@ -2,6 +2,7 @@
 
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 fn read_file(path: str): str {
     let stream: *void = stdio.fopen(path, "rb");
     if (stream == null) {
@@ -9,7 +10,7 @@ fn read_file(path: str): str {
     }
 
     let chunk: usize = 4096;
-    let buffer: *char = stdlib.malloc(chunk);
+    let buffer: *char = mem.allocate(chunk);
     if (buffer == null) {
         stdio.fclose(stream);
         return null;
@@ -26,7 +27,7 @@ fn read_file(path: str): str {
     }
 
     if (stdio.ferror(stream) != 0) {
-        stdlib.free(buffer);
+        mem.free(buffer);
         stdio.fclose(stream);
         return null;
     }
@@ -34,9 +35,9 @@ fn read_file(path: str): str {
     // small file: it's already in the buffer, so just shrink to fit
     if (first < chunk) {
         stdio.fclose(stream);
-        let exact: *void = stdlib.realloc(buffer, size + 1);
+        let exact: *void = mem.resize(buffer, size + 1);
         if (exact == null) {
-            stdlib.free(buffer);
+            mem.free(buffer);
             return null;
         }
         buffer = exact;
@@ -45,8 +46,8 @@ fn read_file(path: str): str {
     }
 
     // large file: drop the scratch buffer, then allocate the exact size
-    stdlib.free(buffer);
-    buffer = stdlib.malloc(size + 1);
+    mem.free(buffer);
+    buffer = mem.allocate(size + 1);
     if (buffer == null) {
         stdio.fclose(stream);
         return null;
@@ -58,7 +59,7 @@ fn read_file(path: str): str {
     stdio.fclose(stream);
 
     if (bytes_read != size) {
-        stdlib.free(buffer);
+        mem.free(buffer);
         return null;
     }
 
@@ -77,13 +78,13 @@ pub struct File {
 
     pub fn read(): void {
         if (self == null) return;
-        if (self.file_data != null) stdlib.free(self.file_data);
+        if (self.file_data != null) mem.free(self.file_data);
         self.file_data = null;
         self.file_data = read_file(self.file_path);
     }
 
     pub fn destroy(): void {
-        stdlib.free(self.file_data);
+        mem.free(self.file_data);
         self.file_path = null;
         self.file_data = null;
     }

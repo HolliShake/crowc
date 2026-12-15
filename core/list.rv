@@ -1,4 +1,5 @@
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 
 pub struct List<T> {
     elements: *T;
@@ -31,7 +32,7 @@ pub struct List<T> {
                 return false;
             }
 
-            const allocated: *T = stdlib.realloc(self.elements, new_size);
+            const allocated: *T = mem.resize(self.elements, new_size);
             if (allocated == null) {
                 return false;
             }
@@ -82,7 +83,7 @@ pub struct List<T> {
      * Releases the backing allocation and resets the list for reuse.
      */
     pub fn destroy(): void {
-        stdlib.free(self.elements);
+        mem.free(self.elements);
         self.elements = null;
         self.len = 0;
         self.capacity = 0;

@@ -5,11 +5,11 @@ import "core:gpa/gpa" as gpa;
 
 const GLOBAL_ALLOCATOR: *gpa.GeneralPurposeAllocator = gpa.runtime_allocator;
 
-pub fn malloc(size: usize): *void {
+pub fn allocate(size: usize): *void {
     return GLOBAL_ALLOCATOR.allocate(size);
 }
 
-pub fn realloc(ptr: *void, new_size: usize): *void {
+pub fn resize(ptr: *void, new_size: usize): *void {
     return GLOBAL_ALLOCATOR.resize(ptr, new_size);
 }
 

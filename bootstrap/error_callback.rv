@@ -1,6 +1,7 @@
 import "./error.rv" as error;
 import "./source_file.rv" as source_file;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 fn is_digit(value: char): bool {
     return value >= '0' && value <= '9';
@@ -37,7 +38,7 @@ fn parse_decimal(value: str, start: usize, end: usize): i32 {
 fn copy_range(value: str, start: usize, end: usize): str {
     if (end < start) return null;
     const size: usize = end - start;
-    let result: *char = stdlib.malloc(size + 1);
+    let result: *char = mem.allocate(size + 1);
     if (result == null) return null;
     let index: usize = 0;
     while (index < size) {
@@ -101,10 +102,10 @@ pub fn remap_source_error(
     if (path == null) return message;
     if (string.strcmp(path, "<string>") != 0
         && string.strcmp(path, file.file_path) != 0) {
-        stdlib.free(path);
+        mem.free(path);
         return message;
     }
-    stdlib.free(path);
+    mem.free(path);
     if (file.file_data == null) return message;
 
     const detail: str = copy_range(message, detail_start, length);
@@ -112,6 +113,6 @@ pub fn remap_source_error(
     const formatted: str = error.format_diagnostic(
         file, detail, line - 1, column - 1, severity
     );
-    stdlib.free(detail);
+    mem.free(detail);
     return formatted;
 }

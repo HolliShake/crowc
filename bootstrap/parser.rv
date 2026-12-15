@@ -1,4 +1,5 @@
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 import "./ast.rv" as ast;
@@ -186,7 +187,7 @@ fn advance(p: *Parser): char {
 
 fn slice(p: *Parser, start: usize, end: usize): str {
     const size: usize = end - start;
-    let value: *char = stdlib.malloc(size + 1);
+    let value: *char = mem.allocate(size + 1);
     if (value == null) return null;
     let i: usize = 0;
     while (i < size) {
@@ -205,7 +206,7 @@ fn make_token(
     column: i32,
     owns_value: bool
 ): *tokens.ParserToken {
-    const token: *tokens.ParserToken = stdlib.malloc(sizeof(tokens.ParserToken));
+    const token: *tokens.ParserToken = mem.allocate(sizeof(tokens.ParserToken));
     if (token == null) return null;
     token.kind = kind;
     token.value = value;
@@ -604,7 +605,7 @@ fn fail_expected_after_operator(p: *Parser, what: str, operator: str): void {
         return;
     }
     fail_expected(p, expected, false);
-    stdlib.free(expected);
+    mem.free(expected);
 }
 
 fn check(p: *Parser, value: str): bool {
@@ -654,7 +655,7 @@ fn append_ast(list: *AstList, item: *ast.Ast): void {
 }
 
 fn new_list(p: *Parser): *AstList {
-    const list: *AstList = stdlib.malloc(sizeof(AstList));
+    const list: *AstList = mem.allocate(sizeof(AstList));
     if (list == null) return null;
     list.head = null;
     list.tail = null;
@@ -1625,7 +1626,7 @@ fn parse_top_level(p: *Parser): *ast.Ast {
 }
 
 pub fn parser(content: str): *Parser {
-    const p: *Parser = stdlib.malloc(sizeof(Parser));
+    const p: *Parser = mem.allocate(sizeof(Parser));
     if (p == null) return null;
     p.content = content;
     p.length = string.strlen(content);
@@ -1663,13 +1664,13 @@ pub fn parse(p: *Parser): *ast.Ast {
 
 pub fn destroy(p: *Parser): void {
     if (p == null) return;
-    if (p.error_owned) stdlib.free(p.error as *void);
+    if (p.error_owned) mem.free(p.error as *void);
 
     let node: *ast.Ast = p.allocated_asts;
     while (node != null) {
         const next: *ast.Ast = node.allocation_next;
         if (node.owns_value && node.value != null) {
-            stdlib.free(node.value as *void);
+            mem.free(node.value as *void);
         }
         node.free();
         node = next;
@@ -1678,7 +1679,7 @@ pub fn destroy(p: *Parser): void {
     let list: *AstList = p.allocated_lists;
     while (list != null) {
         const next: *AstList = list.next_allocated;
-        stdlib.free(list as *void);
+        mem.free(list as *void);
         list = next;
     }
 
@@ -1686,11 +1687,11 @@ pub fn destroy(p: *Parser): void {
     while (token != null) {
         const next: *tokens.ParserToken = token.next;
         if (token.owns_value && token.value != null) {
-            stdlib.free(token.value as *void);
+            mem.free(token.value as *void);
         }
         if (token.position != null) token.position.free();
-        stdlib.free(token as *void);
+        mem.free(token as *void);
         token = next;
     }
-    stdlib.free(p as *void);
+    mem.free(p as *void);
 }

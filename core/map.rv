@@ -4,6 +4,7 @@
 
 
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 
 struct MapEntry<K, V> {
@@ -113,7 +114,7 @@ pub struct Map<K, V> {
         }
 
         const new_entries: *MapEntry<K, V> =
-            stdlib.malloc(allocation_size) as *MapEntry<K, V>;
+            mem.allocate(allocation_size) as *MapEntry<K, V>;
         if (new_entries == null) {
             return false;
         }
@@ -136,7 +137,7 @@ pub struct Map<K, V> {
             }
             index++;
         }
-        stdlib.free(old_entries as *void);
+        mem.free(old_entries as *void);
         return true;
     }
 
@@ -230,7 +231,7 @@ pub struct Map<K, V> {
      * Releases map storage and resets it for reuse.
      */
     pub fn destroy(): void {
-        stdlib.free(self.entries as *void);
+        mem.free(self.entries as *void);
         self.entries = null;
         self.len = 0;
         self.capacity = 0;

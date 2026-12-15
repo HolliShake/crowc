@@ -1,5 +1,6 @@
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 import "./source_file.rv" as source_file;
@@ -232,10 +233,10 @@ fn raise_compile_error_internal(
 ): void {
     const diagnostic: str = format_error(file, message, line, column);
     stdio.console_write_error_string(diagnostic);
-    stdlib.free(diagnostic);
-    if (owns_message) stdlib.free(message as *void);
+    mem.free(diagnostic);
+    if (owns_message) mem.free(message as *void);
     if (file.owns_file_data) {
-        stdlib.free(file.file_data as *void);
+        mem.free(file.file_data as *void);
         file.file_data = null;
         file.owns_file_data = false;
     }
@@ -268,5 +269,5 @@ pub fn emit_warning(
 ): void {
     const diagnostic: str = format_warning(file, message, line, column);
     stdio.console_write_error_string(diagnostic);
-    stdlib.free(diagnostic);
+    mem.free(diagnostic);
 }

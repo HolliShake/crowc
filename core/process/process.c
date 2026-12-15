@@ -1,8 +1,8 @@
 #include "process.h"
+#include "../crow/mem.h"
 
 #ifdef _WIN32
 #include <process.h>
-#include <stdlib.h>
 #include <stdint.h>
 
 int crowc_process_run(const char *path) {
@@ -13,41 +13,64 @@ int crowc_process_run(const char *path) {
 #else
 #include <errno.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+static char *get_current_directory(void) {
+    size_t capacity = 256;
+    for (;;) {
+        char *directory = mem_allocate(capacity);
+        if (directory == NULL) {
+            return NULL;
+        }
+        if (getcwd(directory, capacity) != NULL) {
+            return directory;
+        }
+        int error = errno;
+        mem_free(directory);
+        if (error != ERANGE) {
+            errno = error;
+            return NULL;
+        }
+        if (capacity > (size_t)-1 / 2) {
+            errno = ERANGE;
+            return NULL;
+        }
+        capacity *= 2;
+    }
+}
+
 static char *absolute_path(const char *path) {
     if (path[0] == '/') {
         size_t length = strlen(path);
-        char *resolved = malloc(length + 1);
+        char *resolved = mem_allocate(length + 1);
         if (resolved != NULL) {
             memcpy(resolved, path, length + 1);
         }
         return resolved;
     }
-    char *directory = getcwd(NULL, 0);
+    char *directory = get_current_directory();
     if (directory == NULL) {
         return NULL;
     }
     size_t directory_length = strlen(directory);
     size_t path_length = strlen(path);
     if (directory_length > (size_t)-1 - path_length - 2) {
-        free(directory);
+        mem_free(directory);
         errno = ENAMETOOLONG;
         return NULL;
     }
-    char *result = malloc(directory_length + path_length + 2);
+    char *result = mem_allocate(directory_length + path_length + 2);
     if (result == NULL) {
-        free(directory);
+        mem_free(directory);
         return NULL;
     }
     memcpy(result, directory, directory_length);
     result[directory_length] = '/';
     memcpy(result + directory_length + 1, path, path_length + 1);
-    free(directory);
+    mem_free(directory);
     return result;
 }
 
@@ -59,7 +82,7 @@ int crowc_process_run(const char *path) {
 
     pid_t child = fork();
     if (child < 0) {
-        free(resolved);
+        mem_free(resolved);
         return -1;
     }
     if (child == 0) {
@@ -71,11 +94,11 @@ int crowc_process_run(const char *path) {
     int status;
     while (waitpid(child, &status, 0) < 0) {
         if (errno != EINTR) {
-            free(resolved);
+            mem_free(resolved);
             return -1;
         }
     }
-    free(resolved);
+    mem_free(resolved);
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     }

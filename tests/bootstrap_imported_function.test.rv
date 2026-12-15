@@ -1,0 +1,85 @@
+import "../bootstrap/ast.rv" as ast;
+import "../bootstrap/parser.rv" as parser;
+import "../bootstrap/source_file.rv" as source_file;
+import "../bootstrap/transformer.rv" as transformer;
+import "../bootstrap/module.rv" as modules;
+import "core:stringbuilder" as stringbuilder;
+
+fn main(): i32 {
+    const root_source: str = "fn use(): i32 { return fixture.answer(); }";
+    const module_source: str = "pub fn answer(): i32 { return 1; }";
+    const module_parser: *parser.Parser = parser.parser(module_source);
+    if (module_parser == null) return 1;
+    const module_program: *ast.Ast = parser.parse(module_parser);
+    if (module_program == null) {
+        parser.destroy(module_parser);
+        return 2;
+    }
+
+    const name_builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!name_builder.append("fixture")) {
+        name_builder.free();
+        parser.destroy(module_parser);
+        return 3;
+    }
+    const module_name: str = name_builder.to_string();
+    name_builder.free();
+    if (module_name == null) {
+        parser.destroy(module_parser);
+        return 4;
+    }
+
+    const module_state: *transformer.Transformer =
+        transformer.create_transformer();
+    module_state.require_main = false;
+    module_state.module_name = module_name;
+    module_state.program = module_program;
+    module_state.types_registered = true;
+    const imported_module: *modules.Module = new modules.Module {
+        alias = "fixture",
+        module_name = module_name,
+        program = module_program,
+        parser = module_parser,
+        module_transformer = module_state,
+        owns_contents = true
+    };
+
+    const root_parser: *parser.Parser = parser.parser(root_source);
+    if (root_parser == null) {
+        const cleanup_state: *transformer.Transformer =
+            transformer.create_transformer();
+        cleanup_state.imports = imported_module;
+        transformer.destroy(cleanup_state);
+        return 5;
+    }
+    const root_program: *ast.Ast = parser.parse(root_parser);
+    if (root_program == null) {
+        parser.destroy(root_parser);
+        const cleanup_state: *transformer.Transformer =
+            transformer.create_transformer();
+        cleanup_state.imports = imported_module;
+        transformer.destroy(cleanup_state);
+        return 6;
+    }
+
+    const root_source_file: *source_file.SourceFile =
+        new source_file.SourceFile {
+            file_path = "tests/bootstrap_imported_function.test.rv",
+            file_data = root_source,
+            owns_file_data = false
+        };
+    const state: *transformer.Transformer = transformer.create_transformer();
+    state.require_main = false;
+    state.imports = imported_module;
+    transformer.set_source_file(state, root_source_file);
+    const transformed: bool = transformer.transform_program(
+        state, root_program, "root"
+    );
+
+    transformer.destroy(state);
+    parser.destroy(root_parser);
+    root_source_file.free();
+    if (!transformed) return 7;
+    return 0;
+}

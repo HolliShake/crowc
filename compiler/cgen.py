@@ -945,12 +945,9 @@ def _c_main(
     if gpa_runtime_required:
         allocator_type = f"{gpa_prefix}_GeneralPurposeAllocator"
         body.extend([
+            f"static {allocator_type} gpa_runtime_allocator_storage;",
             f"{gpa_prefix}_initializer();",
-            f"gpa_runtime_allocator = malloc(sizeof({allocator_type}));",
-            "if (gpa_runtime_allocator == NULL) {",
-            f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
-            f"{_INDENT}exit(EXIT_FAILURE);",
-            "}",
+            "gpa_runtime_allocator = &gpa_runtime_allocator_storage;",
             f"{gpa_prefix}_GeneralPurposeAllocator_construct(gpa_runtime_allocator);",
         ])
     body.extend(f"{name}();" for name in initializers)
@@ -959,7 +956,6 @@ def _c_main(
         if gpa_runtime_required:
             body.extend([
                 f"{gpa_prefix}_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);",
-                "free(gpa_runtime_allocator);",
                 "gpa_runtime_allocator = NULL;",
             ])
         body.append("return 0;")
@@ -968,7 +964,6 @@ def _c_main(
             body.extend([
                 f"int crowc_main_result = {call};",
                 f"{gpa_prefix}_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);",
-                "free(gpa_runtime_allocator);",
                 "gpa_runtime_allocator = NULL;",
                 "return crowc_main_result;",
             ])

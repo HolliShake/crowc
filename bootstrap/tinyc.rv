@@ -3,6 +3,7 @@ import "./source_file.rv" as source_file;
 import "core:path/path" as path;
 import "core:libtcc/libtcc" as libtcc;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 
@@ -32,7 +33,7 @@ fn set_failure(context: *TinyC, message: str): bool {
 fn copy_string(value: str): str {
     if (value == null) return null;
     const length: usize = string.strlen(value);
-    const copy: *char = stdlib.malloc(length + 1) as *char;
+    const copy: *char = mem.allocate(length + 1) as *char;
     if (copy == null) return null;
     let index: usize = 0;
     while (index < length) {
@@ -72,7 +73,7 @@ pub fn close(context: *TinyC): void {
     let file: *AddedFile = context.added_files;
     while (file != null) {
         const next: *AddedFile = file.next;
-        stdlib.free(file.path as *void);
+        mem.free(file.path as *void);
         file.free();
         file = next;
     }
@@ -162,7 +163,7 @@ fn source_directory(source_path: str): str {
         index++;
     }
     if (end == 0) return ".";
-    let result: *char = stdlib.malloc(end + 1);
+    let result: *char = mem.allocate(end + 1);
     if (result == null) return null;
     index = 0;
     while (index < end) {
@@ -206,7 +207,7 @@ fn append_matching_source(
     let source: fileio.File = fileio.file(source_path);
     source.read();
     if (source.file_data == null) {
-        stdlib.free(source_path as *void);
+        mem.free(source_path as *void);
         const cwd_builder: *stringbuilder.StringBuilder =
             new stringbuilder.StringBuilder {};
         let copied: usize = 0;
@@ -232,19 +233,19 @@ fn append_matching_source(
         source = fileio.file(cwd_source_path);
         source.read();
         if (source.file_data == null) {
-            stdlib.free(cwd_source_path as *void);
+            mem.free(cwd_source_path as *void);
             return true;
         }
-        stdlib.free(source.file_data);
+        mem.free(source.file_data);
         source.file_data = null;
         const added: bool = add_file(context, cwd_source_path);
-        stdlib.free(cwd_source_path as *void);
+        mem.free(cwd_source_path as *void);
         return added;
     }
-    stdlib.free(source.file_data);
+    mem.free(source.file_data);
     source.file_data = null;
     const added: bool = add_file(context, source_path);
-    stdlib.free(source_path as *void);
+    mem.free(source_path as *void);
     return added;
 }
 
@@ -270,9 +271,9 @@ fn add_matching_c_sources(context: *TinyC, source: str): bool {
                 while (index < length && source[index] != '"'
                     && source[index] != '\n') index++;
                 if (index < length && source[index] == '"') {
-                    let header: *char = stdlib.malloc(index - start + 1);
+                    let header: *char = mem.allocate(index - start + 1);
                     if (header == null) {
-                        stdlib.free(directory);
+                        mem.free(directory);
                         return set_failure(context, "unable to inspect C header");
                     }
                     let copied: usize = 0;
@@ -284,9 +285,9 @@ fn add_matching_c_sources(context: *TinyC, source: str): bool {
                     const added: bool = append_matching_source(
                         context, header, directory
                     );
-                    stdlib.free(header);
+                    mem.free(header);
                     if (!added) {
-                        stdlib.free(directory);
+                        mem.free(directory);
                         return false;
                     }
                 }
@@ -294,7 +295,7 @@ fn add_matching_c_sources(context: *TinyC, source: str): bool {
         }
         index++;
     }
-    stdlib.free(directory);
+    mem.free(directory);
     return true;
 }
 

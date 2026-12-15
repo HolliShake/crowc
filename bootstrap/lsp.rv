@@ -1,5 +1,6 @@
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:stringbuilder" as stringbuilder;
 import "./parser.rv" as parser;
@@ -188,7 +189,7 @@ pub fn path_from_uri(uri: str): str {
     builder.free();
     if (decoded_path == null) return null;
     const path: str = normalize_file_path(decoded_path);
-    stdlib.free(decoded_path);
+    mem.free(decoded_path);
     return path;
 }
 
@@ -273,7 +274,7 @@ fn skip_value(source: str, start: usize): usize {
     if (source[at] == '"') {
         const parsed: ParsedString = parse_string(source, at);
         if (parsed.valid) {
-            stdlib.free(parsed.value);
+            mem.free(parsed.value);
             return parsed.end;
         }
         return length;
@@ -315,13 +316,13 @@ fn object_property(source: str, object_start: usize, key: str): Span {
         if (!parsed_key.valid) return missing;
         at = skip_space(source, parsed_key.end);
         if (at >= length || source[at] != ':') {
-            stdlib.free(parsed_key.value);
+            mem.free(parsed_key.value);
             return missing;
         }
         const value_start: usize = skip_space(source, at + 1);
         const value_end: usize = skip_value(source, value_start);
         const matches: bool = string.strcmp(parsed_key.value, key) == 0;
-        stdlib.free(parsed_key.value);
+        mem.free(parsed_key.value);
         if (matches) {
             return Span { start = value_start, end = value_end, found = true };
         }
@@ -337,7 +338,7 @@ fn string_in_span(source: str, span: Span): str {
     if (!span.found) return null;
     const parsed: ParsedString = parse_string(source, span.start);
     if (!parsed.valid || parsed.end != span.end) {
-        if (parsed.value != null) stdlib.free(parsed.value);
+        if (parsed.value != null) mem.free(parsed.value);
         return null;
     }
     return parsed.value;
@@ -353,7 +354,7 @@ fn integer_in_span(source: str, span: Span): ParsedInteger {
         if (source[at] < '0' || source[at] > '9') return invalid;
         at++;
     }
-    let number: *char = stdlib.malloc(span.end - span.start + 1);
+    let number: *char = mem.allocate(span.end - span.start + 1);
     if (number == null) return invalid;
     let i: usize = 0;
     at = span.start;
@@ -364,7 +365,7 @@ fn integer_in_span(source: str, span: Span): ParsedInteger {
     }
     number[i] = '\0';
     const parsed: ParsedInteger = ParsedInteger { value = stdlib.atoi(number), valid = true };
-    stdlib.free(number);
+    mem.free(number);
     return parsed;
 }
 
@@ -411,7 +412,7 @@ fn send_body(body: str): void {
             stdio.putchar(header_text[i] as i32);
             i++;
         }
-        stdlib.free(header_text);
+        mem.free(header_text);
     }
     let at: usize = 0;
     while (at < string.strlen(body)) {
@@ -432,7 +433,7 @@ fn send_result(id: str, result: str): void {
     const text: str = body.to_string();
     if (text != null) {
         send_body(text);
-        stdlib.free(text);
+        mem.free(text);
     }
     body.free();
 }
@@ -449,7 +450,7 @@ fn send_error(id: str, code: i32, message: str): void {
     const text: str = body.to_string();
     if (text != null) {
         send_body(text);
-        stdlib.free(text);
+        mem.free(text);
     }
     body.free();
 }
@@ -531,7 +532,7 @@ fn publish_diagnostics(uri: str, text: str, version: i32, has_version: bool): vo
     const message: str = body.to_string();
     if (message != null) {
         send_body(message);
-        stdlib.free(message);
+        mem.free(message);
     }
     body.free();
 }
@@ -552,8 +553,8 @@ fn remove_document(server: *Server, uri: str): void {
         if (string.strcmp(document.uri, uri) == 0) {
             if (previous == null) server.documents = document.next;
             else previous.next = document.next;
-            stdlib.free(document.uri);
-            stdlib.free(document.text);
+            mem.free(document.uri);
+            mem.free(document.text);
             document.free();
             return;
         }
@@ -581,14 +582,14 @@ fn process_change(source: str, changes: Span): ChangedText {
         if (!text_field.found) return result;
         const replacement: str = string_in_span(source, text_field);
         if (replacement == null) {
-            if (result.text != null) stdlib.free(result.text);
+            if (result.text != null) mem.free(result.text);
             return result;
         }
-        if (result.text != null) stdlib.free(result.text);
+        if (result.text != null) mem.free(result.text);
         result.text = replacement;
         changed = true;
         if (value_end <= at) {
-            if (result.text != null) stdlib.free(result.text);
+            if (result.text != null) mem.free(result.text);
             result.text = null;
             return result;
         }
@@ -628,12 +629,12 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
         let version: i32 = parsed_version.value;
         const has_version: bool = version_field.found && source[version_field.start] != 'n';
         if (uri == null || text == null || (has_version && !parsed_version.valid)) {
-            if (uri != null) stdlib.free(uri);
-            if (text != null) stdlib.free(text);
+            if (uri != null) mem.free(uri);
+            if (text != null) mem.free(text);
             if (is_request) send_error(id, -32602, "textDocument requires string uri and text");
         } else {
             remove_document(server, uri);
-            const document: *Document = stdlib.malloc(sizeof(Document));
+            const document: *Document = mem.allocate(sizeof(Document));
             if (document != null) {
                 document.uri = uri;
                 document.text = text;
@@ -654,21 +655,21 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
         const version: i32 = parsed_version.value;
         const valid_version: bool = parsed_version.valid;
         if (uri == null || !valid_version || !changes.found) {
-            if (uri != null) stdlib.free(uri);
+            if (uri != null) mem.free(uri);
             if (is_request) send_error(id, -32602, "textDocument and contentChanges are required");
         } else {
             const document: *Document = find_document(server, uri);
             if (document != null && (!document.has_version || version >= document.version)) {
                 const changed: ChangedText = process_change(source, changes);
                 if (changed.valid && changed.changed) {
-                    stdlib.free(document.text);
+                    mem.free(document.text);
                     document.text = changed.text;
                     document.version = version;
                     document.has_version = true;
                     publish_diagnostics(document.uri, document.text, version, true);
                 }
             }
-            stdlib.free(uri);
+            mem.free(uri);
         }
     } else if (string.strcmp(method, "textDocument/didClose") == 0) {
         const document_field: Span = object_property(source, params.start, "textDocument");
@@ -685,10 +686,10 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
             const message_body: str = body.to_string();
             if (message_body != null) {
                 send_body(message_body);
-                stdlib.free(message_body);
+                mem.free(message_body);
             }
             body.free();
-            stdlib.free(uri);
+            mem.free(uri);
         }
     } else if (string.strcmp(method, "initialized") != 0
         && string.strcmp(method, "textDocument/didSave") != 0) {
@@ -699,14 +700,14 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
             const error_text: str = error_body.to_string();
             if (error_text != null) {
                 send_error(id, -32601, error_text);
-                stdlib.free(error_text);
+                mem.free(error_text);
             }
             error_body.free();
         }
     } else if (is_request) {
         send_result(id, "null");
     }
-    stdlib.free(method);
+    mem.free(method);
 }
 
 fn read_lsp_message(): str {
@@ -741,7 +742,7 @@ fn read_lsp_message(): str {
                         value_at++;
                     }
                 }
-                stdlib.free(line_text);
+                mem.free(line_text);
             }
         }
         line.free();
@@ -772,17 +773,17 @@ fn handle_message(server: *Server, source: str): void {
     const version_field: Span = object_property(source, root, "jsonrpc");
     const version: str = string_in_span(source, version_field);
     if (version == null || string.strcmp(version, "2.0") != 0) {
-        stdlib.free(version);
+        mem.free(version);
         send_error("null", -32600, "Invalid Request");
         return;
     }
-    stdlib.free(version);
+    mem.free(version);
     const id_field: Span = object_property(source, root, "id");
     const has_id: bool = id_field.found;
     let id: *char = "null";
     if (has_id) {
         const id_size: usize = id_field.end - id_field.start;
-        id = stdlib.malloc(id_size + 1);
+        id = mem.allocate(id_size + 1);
         if (id != null) {
             let id_index: usize = 0;
             while (id_index < id_size) {
@@ -800,7 +801,7 @@ fn handle_message(server: *Server, source: str): void {
     } else {
         dispatch(server, source, root, params, id, has_id);
     }
-    if (has_id && id != null) stdlib.free(id);
+    if (has_id && id != null) mem.free(id);
 }
 
 pub fn serve(): i32 {
@@ -813,13 +814,13 @@ pub fn serve(): i32 {
         const message: str = read_lsp_message();
         if (message == null) break;
         handle_message(server, message);
-        stdlib.free(message);
+        mem.free(message);
     }
     let document: *Document = server.documents;
     while (document != null) {
         const next: *Document = document.next;
-        stdlib.free(document.uri);
-        stdlib.free(document.text);
+        mem.free(document.uri);
+        mem.free(document.text);
         document.free();
         document = next;
     }

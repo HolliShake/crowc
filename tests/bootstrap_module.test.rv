@@ -1,11 +1,12 @@
 import "../bootstrap/module.rv" as modules;
 import "core:c/string" as string;
 import "core:c/stdlib" as stdlib;
+import "core:crow/mem" as mem;
 
 fn matches_and_free(value: str, expected: str): bool {
     if (value == null) return false;
     const matches: bool = string.strcmp(value, expected) == 0;
-    stdlib.free(value as *void);
+    mem.free(value as *void);
     return matches;
 }
 
