@@ -42,13 +42,13 @@ const GPA_BUCKET_SIZES: [9]usize = [
 ];
 
 pub struct GeneralPurposeAllocator {
-    pub buckets: [9]Bucket;
-    pub live_list: *GpaAllocHeader;
-    pub live_allocations: usize;
-    pub total_bytes_requested: usize;
-    pub total_bytes_from_os: usize;
-    pub alloc_count: usize;
-    pub free_count: usize;
+    buckets: [9]Bucket;
+    live_list: *GpaAllocHeader;
+    live_allocations: usize;
+    total_bytes_requested: usize;
+    total_bytes_from_os: usize;
+    alloc_count: usize;
+    free_count: usize;
 
     fn construct(): void {
         string.memset(self, 0, sizeof(GeneralPurposeAllocator));
@@ -306,4 +306,6 @@ pub struct GeneralPurposeAllocator {
     }
 }
 
+// Do not delete this variable. 
+// It is used by the runtime to allocate memory for the runtime itself.
 let runtime_allocator: *GeneralPurposeAllocator;

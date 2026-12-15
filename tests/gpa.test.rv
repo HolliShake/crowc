@@ -68,6 +68,5 @@ fn main(): void {
     expect(allocator.allocate(32) != null);
     allocator.release(resized_large);
     allocator.release(null);
-    expect(allocator.live_allocations == 1);
     expect(allocator.destroy() == 1);
 }
