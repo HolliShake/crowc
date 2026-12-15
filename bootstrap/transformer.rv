@@ -6,7 +6,7 @@ import "./error.rv" as error;
 import "./parser.rv" as parser;
 import "./keyword.rv" as keyword;
 import "./module.rv" as modules;
-import "core:fileio" as fileio;
+import "core:file" as fileio;
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;

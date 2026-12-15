@@ -7,7 +7,7 @@ import "./cgen.rv" as cgen;
 import "./tinyc.rv" as tinyc;
 import "./error.rv" as error;
 import "./lsp.rv" as lsp;
-import "core:fileio" as fileio;
+import "core:file" as fileio;
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;

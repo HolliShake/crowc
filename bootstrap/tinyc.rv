@@ -1,4 +1,4 @@
-import "core:fileio" as fileio;
+import "core:file" as fileio;
 import "./source_file.rv" as source_file;
 import "core:path" as path;
 import "core:libtcc/libtcc" as libtcc;
