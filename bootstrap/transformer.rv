@@ -488,8 +488,10 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             state.gpa_runtime_prefix = program_gpa_import_alias(state, program);
             if (state.gpa_runtime_prefix == null) {
                 let alias: str = "gpa";
+                let owns_alias_value: bool = false;
                 let suffix: i32 = 0;
                 while (program_has_import_alias(program, alias)) {
+                    if (owns_alias_value) stdlib.free(alias as *void);
                     suffix++;
                     const builder: *stringbuilder.StringBuilder =
                         new stringbuilder.StringBuilder {};
@@ -500,16 +502,25 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                         return false;
                     }
                     alias = builder.to_string();
+                    if (alias == null) {
+                        builder.free();
+                        set_error(state, null, "unable to create implicit GPA import alias");
+                        return false;
+                    }
+                    owns_alias_value = true;
                     builder.free();
                 }
-                const path_node: *ast.Ast = ast.create_terminal(
+                const path_node: *ast.Ast = track_generated_ast(state, ast.create_terminal(
                     ast.ast_str, 0, 0, "\"core:gpa/gpa\""
-                );
-                const alias_node: *ast.Ast = ast.create_terminal(
+                ));
+                const alias_node: *ast.Ast = track_generated_ast(state, ast.create_terminal(
                     ast.ast_idn, 0, 0, alias
-                );
-                const virtual_import: *ast.Ast = ast.create_import_statement(
+                ));
+                alias_node.owns_value = owns_alias_value;
+                const virtual_import: *ast.Ast = track_generated_ast(
+                    state, ast.create_import_statement(
                     0, 0, path_node, alias_node
+                    )
                 );
                 virtual_import.next = program.a;
                 program.a = virtual_import;
