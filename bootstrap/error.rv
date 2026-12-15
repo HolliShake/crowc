@@ -223,16 +223,41 @@ pub fn format_warning(
     return format_diagnostic(file, message, line, column, "warning");
 }
 
+fn raise_compile_error_internal(
+    file: *source_file.SourceFile,
+    message: str,
+    line: i32,
+    column: i32,
+    owns_message: bool
+): void {
+    const diagnostic: str = format_error(file, message, line, column);
+    stdio.console_write_error_string(diagnostic);
+    stdlib.free(diagnostic);
+    if (owns_message) stdlib.free(message as *void);
+    if (file.owns_file_data) {
+        stdlib.free(file.file_data as *void);
+        file.file_data = null;
+        file.owns_file_data = false;
+    }
+    stdlib.exit(1);
+}
+
 pub fn raise_compile_error(
     file: *source_file.SourceFile,
     message: str,
     line: i32,
     column: i32
 ): void {
-    const diagnostic: str = format_error(file, message, line, column);
-    stdio.console_write_error_string(diagnostic);
-    stdlib.free(diagnostic);
-    stdlib.exit(1);
+    raise_compile_error_internal(file, message, line, column, false);
+}
+
+pub fn raise_compile_error_owned(
+    file: *source_file.SourceFile,
+    message: str,
+    line: i32,
+    column: i32
+): void {
+    raise_compile_error_internal(file, message, line, column, true);
 }
 
 pub fn emit_warning(

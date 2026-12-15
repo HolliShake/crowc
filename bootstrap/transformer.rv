@@ -33,8 +33,12 @@ pub struct Transformer {
     pub switch_depth: i32;
     pub branch_depth: i32;
     pub error_message: str;
+    pub error_message_owned: bool;
     pub error_line: i32;
     pub error_column: i32;
+    pub original_source_file_data: str;
+    pub virtual_gpa_source_appended: bool;
+    pub imports_loaded: bool;
     pub imports: *modules.Module;
     pub generic_bindings: *typetag.TypeBinding;
     pub generic_bindings_fallback: *typetag.TypeBinding;
@@ -288,9 +292,68 @@ pub fn add_link_library(state: *Transformer, name: str): void {
 fn set_error(state: *Transformer, node: *ast.Ast, message: str): void {
     if (state == null || state.error_message != null) return;
     state.error_message = message;
+    state.error_message_owned = false;
     if (node != null) {
         state.error_line = node.line;
         state.error_column = node.column;
+    }
+}
+
+fn set_owned_error(state: *Transformer, node: *ast.Ast, message: str): void {
+    if (state == null || state.error_message != null) return;
+    state.error_message = message;
+    state.error_message_owned = true;
+    if (node != null) {
+        state.error_line = node.line;
+        state.error_column = node.column;
+    }
+}
+
+fn finish_error_builder(
+    state: *Transformer, node: *ast.Ast, builder: *stringbuilder.StringBuilder
+): void {
+    if (state == null || state.error_message != null) {
+        builder.free();
+        return;
+    }
+    const message: str = builder.to_string();
+    builder.free();
+    if (message == null) {
+        set_error(state, node, "unable to format compiler error");
+        return;
+    }
+    set_owned_error(state, node, message);
+}
+
+fn set_duplicate_name_error(
+    state: *Transformer, node: *ast.Ast, kind: str, name: str
+): void {
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    let formatted: bool = true;
+    if (kind != null) {
+        formatted = builder.append(kind) && builder.append(" '");
+    } else {
+        formatted = builder.append("'");
+    }
+    formatted = formatted
+        && builder.append(name)
+        && builder.append("' already exists in scope");
+    if (!formatted) {
+        builder.free();
+        set_error(state, node, "unable to format compiler error");
+    } else {
+        finish_error_builder(state, node, builder);
+    }
+}
+
+fn inherit_error(state: *Transformer, node: *ast.Ast, source: *Transformer): void {
+    if (source.error_message_owned) {
+        set_owned_error(state, node, source.error_message);
+        source.error_message = null;
+        source.error_message_owned = false;
+    } else {
+        set_error(state, node, source.error_message);
     }
 }
 
@@ -301,12 +364,28 @@ pub fn report_error(state: *Transformer): void {
         stdlib.exit(1);
         return;
     }
-    error.raise_compile_error(
-        state.source_file,
-        state.error_message,
-        state.error_line,
-        state.error_column
-    );
+    if (state.virtual_gpa_source_appended && !state.imports_loaded) {
+        stdlib.free(state.source_file.file_data as *void);
+        state.source_file.file_data = state.original_source_file_data;
+        state.source_file.owns_file_data = false;
+        state.original_source_file_data = null;
+        state.virtual_gpa_source_appended = false;
+    }
+    if (state.error_message_owned) {
+        error.raise_compile_error_owned(
+            state.source_file,
+            state.error_message,
+            state.error_line,
+            state.error_column
+        );
+    } else {
+        error.raise_compile_error(
+            state.source_file,
+            state.error_message,
+            state.error_line,
+            state.error_column
+        );
+    }
 }
 
 fn find_module(state: *Transformer, alias: str): *modules.Module {
@@ -442,14 +521,52 @@ fn program_has_import_alias(program: *ast.Ast, alias: str): bool {
     let declaration: *ast.Ast = program.a;
     while (declaration != null) {
         let actual: *ast.Ast = unwrap_public(declaration);
-        if (actual.kind == ast.ast_import_declaration
-            && actual.b != null
-            && core_string.string_equal(actual.b.value, alias)) {
-            return true;
+        if (actual.kind == ast.ast_import_declaration) {
+            let imported_alias: str = null;
+            let owns_alias: bool = false;
+            if (actual.b != null) {
+                imported_alias = actual.b.value;
+            } else if (actual.a != null) {
+                const import_path: str = modules.decode_string(actual.a.value);
+                if (import_path != null) {
+                    imported_alias = modules.default_alias(import_path);
+                    owns_alias = true;
+                    stdlib.free(import_path as *void);
+                }
+            }
+            const matches: bool = core_string.string_equal(imported_alias, alias);
+            if (owns_alias) stdlib.free(imported_alias as *void);
+            if (matches) return true;
         }
         declaration = declaration.next;
     }
     return false;
+}
+
+fn append_virtual_gpa_import(state: *Transformer, alias: str): bool {
+    if (state == null || state.source_file == null
+        || state.source_file.file_data == null || alias == null) return false;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!builder.append(state.source_file.file_data)
+        || !builder.append("\nimport \"core:gpa/gpa\" as ")
+        || !builder.append(alias)
+        || !builder.append(";\n")) {
+        builder.free();
+        return false;
+    }
+    const contents: str = builder.to_string();
+    builder.free();
+    if (contents == null) return false;
+    if (state.source_file.owns_file_data) {
+        stdlib.free(state.source_file.file_data as *void);
+    } else {
+        state.original_source_file_data = state.source_file.file_data;
+    }
+    state.source_file.file_data = contents;
+    state.source_file.owns_file_data = true;
+    state.virtual_gpa_source_appended = true;
+    return true;
 }
 
 fn program_gpa_import_alias(state: *Transformer, program: *ast.Ast): str {
@@ -489,26 +606,30 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             if (state.gpa_runtime_prefix == null) {
                 let alias: str = "gpa";
                 let owns_alias_value: bool = false;
-                let suffix: i32 = 0;
                 while (program_has_import_alias(program, alias)) {
-                    if (owns_alias_value) stdlib.free(alias as *void);
-                    suffix++;
                     const builder: *stringbuilder.StringBuilder =
                         new stringbuilder.StringBuilder {};
-                    if (!builder.append("gpa_runtime_")
-                        || !builder.append_int(suffix)) {
+                    if (!builder.append(alias) || !builder.append("_")) {
                         builder.free();
+                        if (owns_alias_value) stdlib.free(alias as *void);
                         set_error(state, null, "unable to create implicit GPA import alias");
                         return false;
                     }
-                    alias = builder.to_string();
-                    if (alias == null) {
-                        builder.free();
-                        set_error(state, null, "unable to create implicit GPA import alias");
-                        return false;
-                    }
-                    owns_alias_value = true;
+                    const next_alias: str = builder.to_string();
                     builder.free();
+                    if (next_alias == null) {
+                        if (owns_alias_value) stdlib.free(alias as *void);
+                        set_error(state, null, "unable to create implicit GPA import alias");
+                        return false;
+                    }
+                    if (owns_alias_value) stdlib.free(alias as *void);
+                    alias = next_alias;
+                    owns_alias_value = true;
+                }
+                if (!append_virtual_gpa_import(state, alias)) {
+                    if (owns_alias_value) stdlib.free(alias as *void);
+                    set_error(state, null, "unable to append implicit GPA import to source");
+                    return false;
                 }
                 const path_node: *ast.Ast = track_generated_ast(state, ast.create_terminal(
                     ast.ast_str, 0, 0, "\"core:gpa/gpa\""
@@ -590,10 +711,22 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             let module_file: fileio.File = fileio.file(path);
             module_file.read();
             if (module_file.file_data == null) {
+                const builder: *stringbuilder.StringBuilder =
+                    new stringbuilder.StringBuilder {};
+                const formatted: bool =
+                    builder.append("import '")
+                    && builder.append(import_path)
+                    && builder.append("' not found: ")
+                    && builder.append(path);
                 stdlib.free(path as *void);
                 stdlib.free(import_path as *void);
                 if (owns_alias) stdlib.free(alias as *void);
-                set_error(state, import_node, "unable to read imported module");
+                if (!formatted) {
+                    builder.free();
+                    set_error(state, import_node, "unable to format compiler error");
+                } else {
+                    finish_error_builder(state, import_node, builder);
+                }
                 return false;
             }
             const module_parser: *parser.Parser = parser.parser(module_file.file_data);
@@ -630,7 +763,8 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             module_state.pexe_path = state.pexe_path;
             const module_source: *source_file.SourceFile = new source_file.SourceFile {
                 file_path = path,
-                file_data = module_file.file_data
+                file_data = module_file.file_data,
+                owns_file_data = false
             };
             module_file.file_data = null;
             module_file.destroy();
@@ -651,7 +785,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             stdlib.free(import_path as *void);
             if (!load_imports(module_state, module_ast)) {
                 if (module_state.error_message != null) {
-                    set_error(state, import_node, module_state.error_message);
+                    inherit_error(state, import_node, module_state);
                 } else {
                     set_error(state, import_node, "unable to load imported module imports");
                 }
@@ -661,7 +795,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 module_state, module_ast, module.module_name
             )) {
                 if (module_state.error_message != null) {
-                    set_error(state, import_node, module_state.error_message);
+                    inherit_error(state, import_node, module_state);
                 } else {
                     set_error(state, import_node, "unable to register imported module declarations");
                 }
@@ -670,6 +804,8 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
         }
         declaration = declaration.next;
     }
+    if (!validate_unique_public_exports(state, program)) return false;
+    state.imports_loaded = true;
     return true;
 }
 
@@ -898,9 +1034,21 @@ pub fn resolve_type(
     }
 
     if (node.kind == ast.ast_array_type) {
-        if (node.a == null || node.a.kind != ast.ast_int) return null;
+        if (node.a == null || node.a.kind != ast.ast_int) {
+            set_error(
+                state, node.a,
+                "array size must be a constant integer greater than zero"
+            );
+            return null;
+        }
         const length: i64 = stdlib.atoll(node.a.value);
-        if (length <= 0) return null;
+        if (length <= 0) {
+            set_error(
+                state, node.a,
+                "array size must be a constant integer greater than zero"
+            );
+            return null;
+        }
         const element_type: *typetag.TypeTag = resolve_type(state, current_scope, node.b);
         if (element_type == null) return null;
         node.data_type = tracked_array_type(state, element_type, length as usize);
@@ -943,7 +1091,32 @@ pub fn resolve_type(
             return generic_type;
         }
         const variable: *scope.Variable = scope.find(current_scope, node.value);
-        if (variable == null || !variable.is_type) return null;
+        if (variable == null) {
+            const builder: *stringbuilder.StringBuilder =
+                new stringbuilder.StringBuilder {};
+            if (!builder.append("type '")
+                || !builder.append(node.value)
+                || !builder.append("' not found in scope")) {
+                builder.free();
+                set_error(state, node, "unable to format compiler error");
+            } else {
+                finish_error_builder(state, node, builder);
+            }
+            return null;
+        }
+        if (!variable.is_type) {
+            const builder: *stringbuilder.StringBuilder =
+                new stringbuilder.StringBuilder {};
+            if (!builder.append("variable '")
+                || !builder.append(node.value)
+                || !builder.append("' is not a type definition")) {
+                builder.free();
+                set_error(state, node, "unable to format compiler error");
+            } else {
+                finish_error_builder(state, node, builder);
+            }
+            return null;
+        }
         if (core_string.string_equal(node.value, "Error")
             && !load_gpa_runtime(state, node)) return null;
         node.data_type = variable.data_type;
@@ -1283,7 +1456,24 @@ fn check_store(
     }
     if (!adapt_literal(state, destination, value)
         && !typetag.can_store(destination, value.data_type)) {
-        set_error(state, value, "type mismatch: value cannot be stored in destination type");
+        let value_type_name: str = "unknown";
+        if (value.data_type != null && value.data_type.name != null) {
+            value_type_name = value.data_type.name;
+        }
+        let destination_type_name: str = "unknown";
+        if (destination.name != null) destination_type_name = destination.name;
+        const builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        if (!builder.append("type mismatch: cannot store '")
+            || !builder.append(value_type_name)
+            || !builder.append("' in '")
+            || !builder.append(destination_type_name)
+            || !builder.append("'")) {
+            builder.free();
+            set_error(state, value, "unable to format compiler error");
+        } else {
+            finish_error_builder(state, value, builder);
+        }
         return false;
     }
     return true;
@@ -2094,7 +2284,16 @@ pub fn transform_expression(
     if (node.kind == ast.ast_idn) {
         const variable: *scope.Variable = scope.find(current_scope, node.value);
         if (variable == null) {
-            set_error(state, node, "identifier not found in scope");
+            const builder: *stringbuilder.StringBuilder =
+                new stringbuilder.StringBuilder {};
+            if (!builder.append("'")
+                || !builder.append(node.value)
+                || !builder.append("' not found in scope")) {
+                builder.free();
+                set_error(state, node, "unable to format compiler error");
+            } else {
+                finish_error_builder(state, node, builder);
+            }
             return null;
         }
         if (variable.is_type) {
@@ -2249,7 +2448,31 @@ pub fn transform_expression(
             argument = argument.next;
         }
         if (parameter != null || (argument != null && !node.a.data_type.variadic)) {
-            set_error(state, node, "wrong number of call arguments");
+            let argument_count: i32 = 0;
+            let count_node: *ast.Ast = node.b;
+            while (count_node != null) {
+                argument_count++;
+                count_node = count_node.next;
+            }
+            const expected_count: i32 = node.a.data_type.parameter_count as i32;
+            const builder: *stringbuilder.StringBuilder =
+                new stringbuilder.StringBuilder {};
+            let formatted: bool = true;
+            if (node.a.data_type.variadic && argument_count < expected_count) {
+                formatted = builder.append("expected at least ");
+            } else {
+                formatted = builder.append("expected ");
+            }
+            formatted = formatted
+                && builder.append_int(expected_count)
+                && builder.append(" argument(s), got ")
+                && builder.append_int(argument_count);
+            if (!formatted) {
+                builder.free();
+                set_error(state, node, "unable to format compiler error");
+            } else {
+                finish_error_builder(state, node, builder);
+            }
             return null;
         }
         node.data_type = node.a.data_type.return_type;
@@ -2292,7 +2515,12 @@ fn register_function_signature(
         function,
         true,
         is_public
-    )) return false;
+    )) {
+        set_duplicate_name_error(
+            state, declaration.a, null, declaration.a.value
+        );
+        return false;
+    }
     scope.find_local(current_scope, declaration.a.value).file_name = state.module_name;
     return true;
 }
@@ -2317,7 +2545,10 @@ fn register_global_variables(
             data_type,
             is_const,
             is_public
-        )) return false;
+        )) {
+            set_duplicate_name_error(state, item.a, null, item.a.value);
+            return false;
+        }
         scope.find_local(current_scope, item.a.value).file_name = state.module_name;
         item = item.next;
     }
@@ -2396,6 +2627,93 @@ fn register_c_include(
     return true;
 }
 
+fn validate_unique_members(state: *Transformer, program: *ast.Ast): bool {
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        const actual: *ast.Ast = unwrap_public(declaration);
+        if (actual.kind == ast.ast_struct_declaration
+            || actual.kind == ast.ast_union_declaration) {
+            let member: *ast.Ast = actual.b;
+            while (member != null) {
+                const field: *ast.Ast = unwrap_public(member);
+                let previous: *ast.Ast = actual.b;
+                while (previous != member) {
+                    const previous_field: *ast.Ast = unwrap_public(previous);
+                    if (core_string.string_equal(
+                        previous_field.a.value, field.a.value
+                    )) {
+                        const builder: *stringbuilder.StringBuilder =
+                            new stringbuilder.StringBuilder {};
+                        let formatted: bool = true;
+                        if ((previous_field.kind == ast.ast_fn_declaration)
+                            != (field.kind == ast.ast_fn_declaration)) {
+                            formatted = builder.append(
+                                "a field and function cannot share the name '"
+                            );
+                        } else {
+                            formatted = builder.append("duplicate member '");
+                        }
+                        formatted = formatted
+                            && builder.append(field.a.value)
+                            && builder.append("'");
+                        if (!formatted) {
+                            builder.free();
+                            set_error(state, field.a, "unable to format compiler error");
+                        } else {
+                            finish_error_builder(state, field.a, builder);
+                        }
+                        return false;
+                    }
+                    previous = previous.next;
+                }
+                member = member.next;
+            }
+        }
+        declaration = declaration.next;
+    }
+    return true;
+}
+
+fn validate_unique_public_exports(state: *Transformer, program: *ast.Ast): bool {
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        const actual: *ast.Ast = unwrap_public(declaration);
+        const is_named_export: bool =
+            actual.kind == ast.ast_fn_declaration
+            || actual.kind == ast.ast_struct_declaration
+            || actual.kind == ast.ast_union_declaration;
+        if (declaration_is_public(declaration) && is_named_export) {
+            let previous: *ast.Ast = program.a;
+            while (previous != declaration) {
+                const previous_actual: *ast.Ast = unwrap_public(previous);
+                const previous_is_named_export: bool =
+                    previous_actual.kind == ast.ast_fn_declaration
+                    || previous_actual.kind == ast.ast_struct_declaration
+                    || previous_actual.kind == ast.ast_union_declaration;
+                if (declaration_is_public(previous) && previous_is_named_export
+                    && core_string.string_equal(
+                        previous_actual.a.value, actual.a.value
+                    )) {
+                    const builder: *stringbuilder.StringBuilder =
+                        new stringbuilder.StringBuilder {};
+                    if (!builder.append("duplicate public export '")
+                        || !builder.append(actual.a.value)
+                        || !builder.append("'")) {
+                        builder.free();
+                        set_error(state, actual, "unable to format compiler error");
+                    } else {
+                        finish_error_builder(state, actual, builder);
+                    }
+                    return false;
+                }
+                previous = previous.next;
+            }
+        }
+        declaration = declaration.next;
+    }
+    return true;
+}
+
 pub fn register_program_declarations(
     state: *Transformer,
     program: *ast.Ast,
@@ -2403,6 +2721,8 @@ pub fn register_program_declarations(
 ): bool {
     if (state == null || program == null || module_name == null) return false;
     state.module_name = module_name;
+    if (!validate_unique_public_exports(state, program)) return false;
+    if (!validate_unique_members(state, program)) return false;
     let declaration: *ast.Ast = program.a;
     while (declaration != null) {
         const actual: *ast.Ast = unwrap_public(declaration);
@@ -2522,7 +2842,7 @@ pub fn transform_statement(
         }
         if (state.return_type.kind == typetag.type_void) {
             if (node.a != null) {
-                set_error(state, node, "void function cannot return a value");
+                set_error(state, node, "a void function cannot return a value");
                 return false;
             }
             return true;
@@ -2646,14 +2966,14 @@ pub fn transform_statement(
     }
     if (node.kind == ast.ast_break_statement) {
         if (state.loop_depth == 0 && state.switch_depth == 0) {
-            set_error(state, node, "break requires a loop or switch");
+            set_error(state, node, "'break' needs a loop or a switch");
             return false;
         }
         return true;
     }
     if (node.kind == ast.ast_continue_statement) {
         if (state.loop_depth == 0) {
-            set_error(state, node, "continue requires a loop");
+            set_error(state, node, "'continue' needs a loop");
             return false;
         }
         return true;
@@ -2750,6 +3070,21 @@ fn validate_main(state: *Transformer): bool {
         set_error(state, null, "missing required function 'main'");
         return false;
     }
+    let main_declaration: *ast.Ast = null;
+    let declaration: *ast.Ast = state.program.a;
+    while (declaration != null) {
+        const actual: *ast.Ast = unwrap_public(declaration);
+        if (actual.kind == ast.ast_fn_declaration
+            && core_string.string_equal(actual.a.value, "main")) {
+            main_declaration = actual;
+            break;
+        }
+        declaration = declaration.next;
+    }
+    if (main_declaration == null) {
+        set_error(state, null, "unable to locate main function declaration");
+        return false;
+    }
     const main_type: *typetag.TypeTag = main_variable.data_type;
     let valid_parameters: bool = main_type.parameter_count == 0;
     if (main_type.parameter_count == 2) {
@@ -2762,11 +3097,17 @@ fn validate_main(state: *Transformer): bool {
             && second.data_type.element_type.kind == typetag.type_pointer
             && second.data_type.element_type.element_type.kind == typetag.type_char;
     }
-    if (!valid_parameters
-        || (main_type.return_type.kind != typetag.type_void
-            && !(main_type.return_type.kind == typetag.type_signed_int
-                && main_type.return_type.byte_size == 4))) {
-        set_error(state, null, "'main' must take no parameters or (i32, **char), and return i32 or void");
+    if (!valid_parameters) {
+        set_error(
+            state, main_declaration.a,
+            "'main' parameters must be either absent or (i32, **char)"
+        );
+        return false;
+    }
+    if (main_type.return_type.kind != typetag.type_void
+        && !(main_type.return_type.kind == typetag.type_signed_int
+            && main_type.return_type.byte_size == 4)) {
+        set_error(state, main_declaration.a, "'main' must return 'i32' or 'void'");
         return false;
     }
     return true;
@@ -2886,7 +3227,14 @@ pub fn register_program_types(
             const data_type: *typetag.TypeTag = register_struct(
                 state, state.global_scope, actual.a.value, module_name, is_public
             );
-            if (data_type == null) return false;
+            if (data_type == null) {
+                if (scope.find_local(state.global_scope, actual.a.value) != null) {
+                    set_duplicate_name_error(
+                        state, actual.a, "struct", actual.a.value
+                    );
+                }
+                return false;
+            }
             actual.data_type = data_type;
             data_type.generated_declaration = actual;
             data_type.generated_program = program;
@@ -2896,7 +3244,14 @@ pub fn register_program_types(
             const data_type: *typetag.TypeTag = register_union(
                 state, state.global_scope, actual.a.value, module_name, is_public
             );
-            if (data_type == null) return false;
+            if (data_type == null) {
+                if (scope.find_local(state.global_scope, actual.a.value) != null) {
+                    set_duplicate_name_error(
+                        state, actual.a, "union", actual.a.value
+                    );
+                }
+                return false;
+            }
             actual.data_type = data_type;
         }
         declaration = declaration.next;

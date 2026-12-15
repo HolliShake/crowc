@@ -313,7 +313,10 @@ fn destroy_compilation(
 ): void {
     transformer.destroy(state);
     parser.destroy(parsed);
-    if (source != null) source.free();
+    if (source != null) {
+        if (source.owns_file_data) stdlib.free(source.file_data as *void);
+        source.free();
+    }
     if (input != null) input.destroy();
     stdlib.free(module_name as *void);
 }
@@ -382,7 +385,8 @@ fn compile_with_options(options: *Options): i32 {
     }
     const source: *source_file.SourceFile = new source_file.SourceFile {
         file_path = options.file,
-        file_data = input.file_data
+        file_data = input.file_data,
+        owns_file_data = false
     };
     const parsed: *parser.Parser = parser.parser(input.file_data);
     const program: *ast.Ast = parser.parse(parsed);

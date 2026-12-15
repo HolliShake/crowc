@@ -1,5 +1,6 @@
 import "core:c/stdlib" as stdlib;
 import "core:c/string" as string;
+import "core:stringbuilder" as stringbuilder;
 import "./ast.rv" as ast;
 import "./token.rv" as tokens;
 import "./keyword.rv" as keyword;
@@ -19,6 +20,7 @@ pub struct Parser {
     pub column: i32;
     pub lookahead: *tokens.ParserToken;
     pub error: str;
+    pub error_owned: bool;
     pub error_line: i32;
     pub error_column: i32;
     pub tokens: *tokens.ParserToken;
@@ -204,9 +206,16 @@ fn next_token(p: *Parser): *tokens.ParserToken {
                 advance(p);
             }
             if (p.index == digits) {
-                p.error = "missing digits after numeric prefix";
-                p.error_line = line;
-                p.error_column = column;
+                const builder: *stringbuilder.StringBuilder =
+                    new stringbuilder.StringBuilder {};
+                if (!builder.append("missing digits after '")
+                    || !builder.append(slice(p, start, digits))
+                    || !builder.append("' prefix")) {
+                    builder.free();
+                    fail_at(p, "unable to format parser error", line, column);
+                } else {
+                    finish_error_builder(p, builder, line, column);
+                }
             }
         } else {
             while (is_digit(peek(p, 0)) || peek(p, 0) == '_') advance(p);
@@ -227,15 +236,20 @@ fn next_token(p: *Parser): *tokens.ParserToken {
             }
         }
         if (is_ident_part(peek(p, 0))) {
-            p.error = "invalid numeric literal";
-            p.error_line = line;
-            p.error_column = column;
             while (p.index < p.length && is_ident_part(peek(p, 0))) advance(p);
+            const builder: *stringbuilder.StringBuilder =
+                new stringbuilder.StringBuilder {};
+            if (!builder.append("invalid numeric literal '")
+                || !builder.append(slice(p, start, p.index))
+                || !builder.append("'")) {
+                builder.free();
+                fail_at(p, "unable to format parser error", line, column);
+            } else {
+                finish_error_builder(p, builder, line, column);
+            }
         }
-        if (peek(p, 0) == '_') {
-            p.error = "numeric literal cannot end with an underscore";
-            p.error_line = line;
-            p.error_column = column;
+        if (p.index > start && p.content[p.index - 1] == '_') {
+            fail_at(p, "numeric literal cannot end with an underscore", line, column);
         }
         let kind: i32 = tokens.token_int;
         if (is_float) kind = tokens.token_num;
@@ -246,6 +260,8 @@ fn next_token(p: *Parser): *tokens.ParserToken {
         const quote: char = advance(p);
         let terminated: bool = false;
         while (p.index < p.length) {
+            const character_line: i32 = p.line;
+            const character_column: i32 = p.column;
             const next: char = advance(p);
             if (next == quote) {
                 terminated = true;
@@ -253,31 +269,69 @@ fn next_token(p: *Parser): *tokens.ParserToken {
             }
             if (next == '\n') break;
             if (next == '\\') {
+                const escape_line: i32 = character_line;
+                const escape_column: i32 = character_column;
                 if (p.index >= p.length || peek(p, 0) == '\n') break;
                 const escaped: char = advance(p);
                 if (!(escaped == 'n' || escaped == 't' || escaped == 'r'
                     || escaped == 'v' || escaped == 'f' || escaped == '0'
                     || escaped == '\\' || escaped == '\'' || escaped == '"'
                     || escaped == 'u' || escaped == 'U')) {
-                    p.error = "invalid string escape";
-                    p.error_line = line;
-                    p.error_column = column;
+                    const builder: *stringbuilder.StringBuilder =
+                        new stringbuilder.StringBuilder {};
+                    if (!builder.append("invalid escape sequence '")
+                        || !builder.append_char('\\')
+                        || !builder.append_char(escaped)
+                        || !builder.append("'")) {
+                        builder.free();
+                        fail_at(p, "unable to format parser error", escape_line, escape_column);
+                    } else {
+                        finish_error_builder(p, builder, escape_line, escape_column);
+                    }
                 }
                 if (escaped == 'u' || escaped == 'U') {
                     let count: usize = 8;
-                    if (escaped == 'u') count = 4;
+                    let expected_digits: i32 = 8;
+                    if (escaped == 'u') {
+                        count = 4;
+                        expected_digits = 4;
+                    }
                     let i: usize = 0;
+                    let codepoint: usize = 0;
                     while (i < count && p.index < p.length
                         && ((peek(p, 0) >= '0' && peek(p, 0) <= '9')
                         || (peek(p, 0) >= 'a' && peek(p, 0) <= 'f')
                         || (peek(p, 0) >= 'A' && peek(p, 0) <= 'F'))) {
+                        const digit: char = peek(p, 0);
+                        let digit_value: usize = 0;
+                        if (digit >= '0' && digit <= '9') {
+                            digit_value = (digit as i32 - '0' as i32) as usize;
+                        } else if (digit >= 'a' && digit <= 'f') {
+                            digit_value = (digit as i32 - 'a' as i32 + 10) as usize;
+                        } else {
+                            digit_value = (digit as i32 - 'A' as i32 + 10) as usize;
+                        }
+                        codepoint = codepoint * 16 + digit_value;
                         advance(p);
                         i = i + 1;
                     }
                     if (i != count) {
-                        p.error = "invalid unicode escape sequence";
-                        p.error_line = line;
-                        p.error_column = column;
+                        const builder: *stringbuilder.StringBuilder =
+                            new stringbuilder.StringBuilder {};
+                        if (!builder.append("invalid unicode escape sequence, expected ")
+                            || !builder.append_int(expected_digits)
+                            || !builder.append(" hexadecimal digits")) {
+                            builder.free();
+                            fail_at(p, "unable to format parser error", escape_line, escape_column);
+                        } else {
+                            finish_error_builder(p, builder, escape_line, escape_column);
+                        }
+                    } else if (codepoint > 1114111
+                        || (codepoint >= 55296 && codepoint <= 57343)) {
+                        fail_at(
+                            p, "unicode escape is not a valid unicode scalar value",
+                            escape_line, escape_column
+                        );
                     }
                 }
             }
@@ -292,9 +346,17 @@ fn next_token(p: *Parser): *tokens.ParserToken {
 
     const length: usize = operator_length(p);
     if (length == 0) {
-        p.error = "unexpected character";
-        p.error_line = line;
-        p.error_column = column;
+        const builder: *stringbuilder.StringBuilder =
+            new stringbuilder.StringBuilder {};
+        if (!builder.append("unexpected character '")
+            || (c == '\\' && !builder.append("\\\\"))
+            || (c != '\\' && !builder.append_char(c))
+            || !builder.append("'")) {
+            builder.free();
+            fail_at(p, "unable to format parser error", line, column);
+        } else {
+            finish_error_builder(p, builder, line, column);
+        }
         advance(p);
         return make_token(p, tokens.token_eof, "", line, column, false);
     }
@@ -314,10 +376,119 @@ fn track_ast_node(p: *Parser, node: *ast.Ast): *ast.Ast {
 }
 
 fn fail(p: *Parser, message: str): void {
+    fail_at(p, message, current_token(p).line, current_token(p).column);
+}
+
+fn fail_at(p: *Parser, message: str, line: i32, column: i32): void {
     if (p.error != null) return;
     p.error = message;
-    p.error_line = current_token(p).line;
-    p.error_column = current_token(p).column;
+    p.error_owned = false;
+    p.error_line = line;
+    p.error_column = column;
+}
+
+fn fail_owned_at(p: *Parser, message: str, line: i32, column: i32): void {
+    if (p.error != null) return;
+    p.error = message;
+    p.error_owned = true;
+    p.error_line = line;
+    p.error_column = column;
+}
+
+fn finish_error_builder(
+    p: *Parser, builder: *stringbuilder.StringBuilder, line: i32, column: i32
+): void {
+    if (p.error != null) {
+        builder.free();
+        return;
+    }
+    const message: str = builder.to_string();
+    builder.free();
+    if (message == null) {
+        fail_at(p, "unable to format parser error", line, column);
+        return;
+    }
+    fail_owned_at(p, message, line, column);
+}
+
+fn token_kind_name(kind: i32): str {
+    if (kind == tokens.token_idn) return "identifier";
+    if (kind == tokens.token_str) return "string";
+    if (kind == tokens.token_int) return "integer";
+    if (kind == tokens.token_num) return "number";
+    if (kind == tokens.token_key) return "keyword";
+    if (kind == tokens.token_sym) return "symbol";
+    if (kind == tokens.token_eof) return "end of file";
+    return "token";
+}
+
+fn fail_expected(p: *Parser, expected: str, quoted: bool): void {
+    if (p.error != null) return;
+    const token: *tokens.ParserToken = current_token(p);
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!builder.append("expected ")) {
+        builder.free();
+        fail(p, "unable to format parser error");
+        return;
+    }
+    if (quoted && !builder.append("'")) {
+        builder.free();
+        fail(p, "unable to format parser error");
+        return;
+    }
+    if (!builder.append(expected)
+        || (quoted && !builder.append("'"))
+        || !builder.append(", found ")) {
+        builder.free();
+        fail(p, "unable to format parser error");
+        return;
+    }
+    if (token.kind == tokens.token_eof) {
+        if (!builder.append("end of file")) {
+            builder.free();
+            fail(p, "unable to format parser error");
+            return;
+        }
+    } else if (!builder.append("'")
+        || !builder.append(token.value)
+        || !builder.append("'")) {
+        builder.free();
+        fail(p, "unable to format parser error");
+        return;
+    }
+    const message: str = builder.to_string();
+    builder.free();
+    if (message == null) {
+        fail(p, "unable to format parser error");
+        return;
+    }
+    p.error = message;
+    p.error_owned = true;
+    p.error_line = token.line;
+    p.error_column = token.column;
+}
+
+fn fail_expected_after_operator(p: *Parser, what: str, operator: str): void {
+    if (p.error != null) return;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!builder.append(what)
+        || !builder.append(" after '")
+        || !builder.append(operator)
+        || !builder.append("'")) {
+        builder.free();
+        fail(p, "unable to format parser error");
+        return;
+    }
+    const expected: str = builder.to_string();
+    builder.free();
+    if (expected == null) {
+        fail(p, "unable to format parser error");
+        return;
+    }
+    fail_expected(p, expected, false);
+    stdlib.free(expected);
 }
 
 fn check(p: *Parser, value: str): bool {
@@ -339,18 +510,18 @@ fn expect(p: *Parser, value: str): void {
     if (check(p, value)) {
         take(p);
     } else {
-        fail(p, "expected token");
+        fail_expected(p, value, true);
     }
 }
 
-fn expect_kind(p: *Parser, kind: i32, message: str): *tokens.ParserToken {
+fn expect_kind(p: *Parser, kind: i32): *tokens.ParserToken {
     if (check_kind(p, kind)) return take(p);
-    fail(p, message);
+    fail_expected(p, token_kind_name(kind), false);
     return current_token(p);
 }
 
 fn identifier(p: *Parser): *ast.Ast {
-    const token: *tokens.ParserToken = expect_kind(p, tokens.token_idn, "expected identifier");
+    const token: *tokens.ParserToken = expect_kind(p, tokens.token_idn);
     return track_ast_node(
         p, ast.create_terminal(ast.ast_idn, token.line, token.column, token.value)
     );
@@ -449,7 +620,7 @@ fn parse_generic_close(p: *Parser): void {
         p.column = token.column + 1;
         take(p);
     } else {
-        fail(p, "expected '>'");
+        fail_expected(p, "'>'", false);
     }
 }
 
@@ -513,7 +684,7 @@ fn parse_type(p: *Parser): *ast.Ast {
         );
     }
     if (token.kind != tokens.token_idn) {
-        fail(p, "expected type");
+        fail_expected(p, "type", false);
         return null;
     }
     let base: *ast.Ast = identifier(p);
@@ -687,7 +858,7 @@ fn parse_unary(p: *Parser): *ast.Ast {
         const node: *ast.Ast = track_ast_node(
             p, ast.create_unary(kind, token.line, token.column, operand)
         );
-        if (node.a == null) fail(p, "expected unary operand");
+        if (node.a == null) fail_expected_after_operator(p, "operand", token.value);
         return node;
     }
 
@@ -770,7 +941,7 @@ fn parse_expression(p: *Parser, minimum: i32): *ast.Ast {
         if (right_assoc) next_minimum = precedence;
         const right: *ast.Ast = parse_expression(p, next_minimum);
         if (right == null) {
-            fail(p, "expected expression after operator");
+            fail_expected_after_operator(p, "expression", token.value);
             return left;
         }
         left = track_ast_node(
@@ -893,6 +1064,10 @@ fn parse_field(p: *Parser): *ast.Ast {
                 )
             );
         }
+        if (!check_kind(p, tokens.token_idn)) {
+            fail_expected(p, "field or method after 'pub'", false);
+            return null;
+        }
         const field: *ast.Ast = parse_field(p);
         return track_ast_node(
             p, ast.create_public_modifier(pub_token.line, pub_token.column, field)
@@ -918,6 +1093,24 @@ fn parse_struct(p: *Parser): *ast.Ast {
         take(p);
         while (p.error == null) {
             const parameter: *ast.Ast = identifier(p);
+            let existing: *ast.Ast = parameters.head;
+            while (existing != null && p.error == null) {
+                if (string_is(existing.value, parameter.value)) {
+                    const builder: *stringbuilder.StringBuilder =
+                        new stringbuilder.StringBuilder {};
+                    if (!builder.append("duplicate type parameter '")
+                        || !builder.append(parameter.value)
+                        || !builder.append("'")) {
+                        builder.free();
+                        fail_at(p, "unable to format parser error", parameter.line, parameter.column);
+                    } else {
+                        finish_error_builder(p, builder, parameter.line, parameter.column);
+                    }
+                    break;
+                }
+                existing = existing.next;
+            }
+            if (p.error != null) break;
             append_ast(parameters, parameter);
             if (!check(p, ",")) break;
             take(p);
@@ -957,6 +1150,14 @@ fn parse_union(p: *Parser): *ast.Ast {
         }
         let public_token: *tokens.ParserToken = null;
         if (check(p, keyword.key_pub)) public_token = take(p);
+        if (public_token != null && check(p, keyword.key_fn)) {
+            fail(p, "unions cannot declare methods");
+            break;
+        }
+        if (public_token != null && !check_kind(p, tokens.token_idn)) {
+            fail_expected(p, "field after 'pub'", false);
+            break;
+        }
         const field_name: *ast.Ast = identifier(p);
         expect(p, ":");
         const field_type: *ast.Ast = parse_type(p);
@@ -985,7 +1186,7 @@ fn parse_union(p: *Parser): *ast.Ast {
 
 fn parse_import(p: *Parser): *ast.Ast {
     const token: *tokens.ParserToken = take(p);
-    const path: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected import path");
+    const path: *tokens.ParserToken = expect_kind(p, tokens.token_str);
     let alias: *ast.Ast = null;
     if (check(p, keyword.key_as)) {
         take(p);
@@ -1002,11 +1203,11 @@ fn parse_import(p: *Parser): *ast.Ast {
 
 fn parse_include(p: *Parser): *ast.Ast {
     const token: *tokens.ParserToken = take(p);
-    const path: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected include path");
+    const path: *tokens.ParserToken = expect_kind(p, tokens.token_str);
     let link_node: *ast.Ast = null;
     if (check(p, keyword.key_link)) {
         take(p);
-        const link_token: *tokens.ParserToken = expect_kind(p, tokens.token_str, "expected link library");
+        const link_token: *tokens.ParserToken = expect_kind(p, tokens.token_str);
         link_node = track_ast_node(
             p, ast.create_terminal(
                 ast.ast_str, link_token.line, link_token.column, link_token.value
@@ -1316,6 +1517,7 @@ pub fn parser(content: str): *Parser {
     p.line = 0;
     p.column = 0;
     p.error = null;
+    p.error_owned = false;
     p.error_line = 0;
     p.error_column = 0;
     p.tokens = null;
@@ -1345,6 +1547,7 @@ pub fn parse(p: *Parser): *ast.Ast {
 
 pub fn destroy(p: *Parser): void {
     if (p == null) return;
+    if (p.error_owned) stdlib.free(p.error as *void);
 
     let node: *ast.Ast = p.allocated_asts;
     while (node != null) {
