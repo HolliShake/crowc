@@ -2146,6 +2146,65 @@ fn main(): i32 {
                 return an error result for an empty list or out-of-range access. Check <code>is_empty()</code> or
                 <code>length()</code> first.</p>
             </div>
+            <h3><code>core:map</code></h3>
+            <p><code>Map&lt;K, V&gt;</code> is a generic open-addressed hash map. It copies keys and values into
+              its table and does not own or destroy resources referenced by them. Keys are hashed from their object
+              bytes and compared with <code>==</code>, so equal keys must have identical object representations.
+              Consequently, <code>str</code> keys use pointer identity, not string-content equality. Use key types
+              whose equality is supported by Crow and is consistent with their object representation.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th>Behavior</th>
+                    <th>Precondition / result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>put(key: K, value: V): bool</code></td>
+                    <td>Inserts a pair or replaces the value for an equal key.</td>
+                    <td>False if backing storage cannot be allocated.</td>
+                  </tr>
+                  <tr>
+                    <td><code>get(key: K): *V</code></td>
+                    <td>Returns a pointer to the stored value.</td>
+                    <td>Null when absent; invalidated when the entry is removed or the map is cleared, resized, or
+                      destroyed.</td>
+                  </tr>
+                  <tr>
+                    <td><code>contains(key: K): bool</code>, <code>remove(key: K): bool</code></td>
+                    <td>Checks for a key or removes its pair.</td>
+                    <td><code>remove</code> returns false when absent.</td>
+                  </tr>
+                  <tr>
+                    <td><code>length(): usize</code>, <code>is_empty(): bool</code></td>
+                    <td>Reports the number of stored pairs.</td>
+                    <td>Deleted entries are not counted.</td>
+                  </tr>
+                  <tr>
+                    <td><code>clear(): void</code>, <code>destroy(): void</code></td>
+                    <td>Removes all pairs, or releases table storage.</td>
+                    <td><code>clear</code> retains capacity; <code>destroy</code> resets the map for reuse.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <pre data-title="Generic Map"><code>import "core:map" as maps;
+
+fn main(): i32 {
+    let scores: maps.Map&lt;i32, i32&gt; = maps.Map&lt;i32, i32&gt; {};
+    if (!scores.put(7, 42)) {
+        scores.destroy();
+        return 1;
+    }
+
+    const score: *i32 = scores.get(7);
+    const found: bool = score != null &amp;&amp; *score == 42;
+    scores.destroy();
+    return found ? 0 : 2;
+}</code></pre>
           </section>
 
           <!-- ============ REFERENCE ============ -->

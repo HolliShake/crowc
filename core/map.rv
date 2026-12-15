@@ -1,0 +1,239 @@
+
+
+
+
+
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
+
+struct MapEntry<K, V> {
+    pub state: u8;
+    pub key: K;
+    pub value: V;
+}
+
+/**
+ * An open-addressed hash map. Keys are hashed from their object bytes and
+ * compared with `==`; use key types with stable representations and equality.
+ * Values and keys are copied into the map and are not destroyed by it.
+ */
+pub struct Map<K, V> {
+    entries: *MapEntry<K, V>;
+    len: usize;
+    capacity: usize;
+    deleted: usize;
+
+    fn construct(): void {
+        self.entries = null;
+        self.len = 0;
+        self.capacity = 0;
+        self.deleted = 0;
+    }
+
+    fn hash_key(key: K): usize {
+        let key_value: K = key;
+        const key_bytes: *u8 = (&key_value) as *u8;
+        let hash: usize = 5381;
+        let index: usize = 0;
+        while (index < sizeof(K)) {
+            hash = hash * 33 + key_bytes[index] as usize;
+            index++;
+        }
+        return hash;
+    }
+
+    fn find_index(key: K): usize {
+        if (self.capacity == 0) {
+            return self.capacity;
+        }
+
+        let index: usize = self.hash_key(key) % self.capacity;
+        let probes: usize = 0;
+        while (probes < self.capacity) {
+            const entry: *MapEntry<K, V> = &self.entries[index];
+            if (entry.state == 0) {
+                return self.capacity;
+            }
+            if (entry.state == 1 && entry.key == key) {
+                return index;
+            }
+            index++;
+            if (index == self.capacity) {
+                index = 0;
+            }
+            probes++;
+        }
+        return self.capacity;
+    }
+
+    fn find_insert_index(key: K): usize {
+        let index: usize = self.hash_key(key) % self.capacity;
+        let first_deleted: usize = self.capacity;
+        let probes: usize = 0;
+        while (probes < self.capacity) {
+            const entry: *MapEntry<K, V> = &self.entries[index];
+            if (entry.state == 0) {
+                if (first_deleted < self.capacity) {
+                    return first_deleted;
+                }
+                return index;
+            }
+            if (entry.state == 2) {
+                if (first_deleted == self.capacity) {
+                    first_deleted = index;
+                }
+            } else if (entry.key == key) {
+                return index;
+            }
+            index++;
+            if (index == self.capacity) {
+                index = 0;
+            }
+            probes++;
+        }
+        return first_deleted;
+    }
+
+    fn insert_without_resize(key: K, value: V): void {
+        const index: usize = self.find_insert_index(key);
+        if (self.entries[index].state == 2) {
+            self.deleted--;
+        }
+        self.entries[index].key = key;
+        self.entries[index].value = value;
+        self.entries[index].state = 1;
+        self.len++;
+    }
+
+    fn resize(new_capacity: usize): bool {
+        const entry_size: usize = sizeof(MapEntry<K, V>);
+        const allocation_size: usize = new_capacity * entry_size;
+        if (new_capacity == 0 || allocation_size / entry_size != new_capacity) {
+            return false;
+        }
+
+        const new_entries: *MapEntry<K, V> =
+            stdlib.malloc(allocation_size) as *MapEntry<K, V>;
+        if (new_entries == null) {
+            return false;
+        }
+        string.memset(new_entries as *void, 0, allocation_size);
+
+        const old_entries: *MapEntry<K, V> = self.entries;
+        const old_capacity: usize = self.capacity;
+        self.entries = new_entries;
+        self.capacity = new_capacity;
+        self.len = 0;
+        self.deleted = 0;
+
+        let index: usize = 0;
+        while (index < old_capacity) {
+            if (old_entries[index].state == 1) {
+                self.insert_without_resize(
+                    old_entries[index].key,
+                    old_entries[index].value
+                );
+            }
+            index++;
+        }
+        stdlib.free(old_entries as *void);
+        return true;
+    }
+
+    /**
+     * Adds a key/value pair or replaces the value for an existing key.
+     * Returns false if backing storage cannot be allocated.
+     */
+    pub fn put(key: K, value: V): bool {
+        if (self.capacity == 0 && !self.resize(8)) {
+            return false;
+        }
+
+        const existing: usize = self.find_index(key);
+        if (existing < self.capacity) {
+            self.entries[existing].value = value;
+            return true;
+        }
+
+        const threshold: usize = self.capacity - self.capacity / 4;
+        if (self.len + 1 > threshold) {
+            const new_capacity: usize = self.capacity * 2;
+            if (new_capacity <= self.capacity) {
+                return false;
+            }
+            if (!self.resize(new_capacity)) {
+                return false;
+            }
+        } else if (self.len + self.deleted + 1 > threshold) {
+            if (!self.resize(self.capacity)) {
+                return false;
+            }
+        }
+
+        self.insert_without_resize(key, value);
+        return true;
+    }
+
+    /**
+     * Returns a pointer to the stored value, or null when the key is absent.
+     * The pointer is invalidated if its entry is removed or the map is cleared,
+     * resized, or destroyed.
+     */
+    pub fn get(key: K): *V {
+        const index: usize = self.find_index(key);
+        if (index == self.capacity) {
+            return null;
+        }
+        return &self.entries[index].value;
+    }
+
+    pub fn contains(key: K): bool {
+        return self.find_index(key) < self.capacity;
+    }
+
+    /**
+     * Removes a key/value pair. Returns false if the key is absent.
+     */
+    pub fn remove(key: K): bool {
+        const index: usize = self.find_index(key);
+        if (index == self.capacity) {
+            return false;
+        }
+        self.entries[index].state = 2;
+        self.len--;
+        self.deleted++;
+        return true;
+    }
+
+    pub fn length(): usize {
+        return self.len;
+    }
+
+    pub fn is_empty(): bool {
+        return self.len == 0;
+    }
+
+    /**
+     * Removes all entries while retaining the allocated table.
+     */
+    pub fn clear(): void {
+        let index: usize = 0;
+        while (index < self.capacity) {
+            self.entries[index].state = 0;
+            index++;
+        }
+        self.len = 0;
+        self.deleted = 0;
+    }
+
+    /**
+     * Releases map storage and resets it for reuse.
+     */
+    pub fn destroy(): void {
+        stdlib.free(self.entries as *void);
+        self.entries = null;
+        self.len = 0;
+        self.capacity = 0;
+        self.deleted = 0;
+    }
+}

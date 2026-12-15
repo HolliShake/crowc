@@ -1,0 +1,51 @@
+import "core:map" as map;
+import "core:c/stdlib" as stdlib;
+
+fn expect(condition: bool): void {
+    if (!condition) {
+        stdlib.abort();
+    }
+}
+
+fn main(): void {
+    let values: map.Map<i32, i32> = map.Map<i32, i32> {};
+    expect(values.is_empty());
+    expect(values.get(7) == null);
+    expect(!values.contains(7));
+
+    expect(values.put(7, 70));
+    expect(values.put(7, 71));
+    expect(values.length() == 1);
+    expect(values.contains(7));
+    expect(*values.get(7) == 71);
+
+    let key: i32 = 0;
+    while (key < 64) {
+        expect(values.put(key, key * 10));
+        key++;
+    }
+    expect(values.length() == 64);
+
+    key = 0;
+    while (key < 64) {
+        const value: *i32 = values.get(key);
+        expect(value != null);
+        expect(*value == key * 10);
+        key++;
+    }
+
+    expect(values.remove(31));
+    expect(!values.remove(31));
+    expect(!values.contains(31));
+    expect(values.get(31) == null);
+    expect(values.length() == 63);
+    expect(*values.get(32) == 320);
+
+    values.clear();
+    expect(values.is_empty());
+    expect(values.length() == 0);
+    expect(values.put(9, 90));
+    expect(*values.get(9) == 90);
+    values.destroy();
+    expect(values.is_empty());
+}

@@ -178,6 +178,11 @@ The `core:io` module provides `print()`, `println()`, and `scan(prompt)`.
 string; release it with `io.free_string()`. It returns `null` if it cannot
 allocate the result.
 
+The `core:map` module provides a generic `Map<K, V>` for key/value storage.
+Keys are hashed from their object bytes and compared with `==`, so equal keys
+must have identical object representations. `str` keys use pointer identity,
+not string-content equality.
+
 ```text
 import "./math" as math;
 import "core:io" as io;
