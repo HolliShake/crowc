@@ -1,14 +1,14 @@
-import "core:c/string" as string;
+import "core:c/string" as strlib;
 import "core:c/stdlib" as stdlib;
 
 pub fn string_equal(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
-    return string.strcmp(left, right) == 0;
+    return strlib.strcmp(left, right) == 0;
 }
 
 /**
  * @struct String
- * @brief A heap-allocated, growable, null-terminated string.
+ * @brief A heap-allocated, growable, null-terminated strlib.
  *
  * The string owns its buffer. Memory is released by calling destroy().
  * Appends use geometric (doubling) growth, so repeated appends are
@@ -36,7 +36,7 @@ pub struct String {
      * @brief Initializes bookkeeping state.
      *
      * Marks the string as live (not destroyed). It does not allocate
-     * memory; use string() to create a fully initialized String.
+     * memory; use string() to create a fully initialized strlib.
      *
      * @return void
      */
@@ -45,7 +45,7 @@ pub struct String {
     }
 
     /**
-     * @brief Checks whether this string equals a C string.
+     * @brief Checks whether this string equals a C strlib.
      *
      * Comparison is case-sensitive and runs in O(n).
      *
@@ -53,7 +53,7 @@ pub struct String {
      * @return true if the contents are identical, false otherwise.
      */
     pub fn equal(other: *char): bool {
-        return string.strcmp(self.buffer, other) == 0;
+        return strlib.strcmp(self.buffer, other) == 0;
     }
 
     /**
@@ -72,7 +72,7 @@ pub struct String {
     }
 
     /**
-     * @brief Returns a separately allocated copy of this string.
+     * @brief Returns a separately allocated copy of this strlib.
      *
      * The caller owns the returned buffer and must release it with
      * `io.free_string()` or C `free()`. Returns null if allocation fails.
@@ -88,12 +88,12 @@ pub struct String {
         if (copy == null) {
             return null;
         }
-        string.memcpy(copy, self.buffer, self.len + 1);
+        strlib.memcpy(copy, self.buffer, self.len + 1);
         return copy;
     }
 
     /**
-     * @brief Appends a C string to the end of this string.
+     * @brief Appends a C string to the end of this strlib.
      *
      * Grows the buffer if needed (doubling, or exactly enough if doubling
      * is not sufficient). On allocation failure the string is left unchanged
@@ -103,7 +103,7 @@ pub struct String {
      * @return true on success, false if memory allocation failed.
      */
     pub fn append(other: *char): bool {
-        const other_len: usize = string.strlen(other);
+        const other_len: usize = strlib.strlen(other);
         const needed: usize = self.len + other_len + 1;
 
         if (needed > self.capacity) {
@@ -117,7 +117,7 @@ pub struct String {
             self.capacity = new_cap;
         }
 
-        string.memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
+        strlib.memcpy(self.buffer + self.len, other, other_len + 1); // copies the '\0' too
         self.len = self.len + other_len;
         return true;
     }
@@ -150,12 +150,12 @@ pub struct String {
 }
 
 /**
- * @brief Creates a new String by copying a C string.
+ * @brief Creates a new String by copying a C strlib.
  *
  * Allocates a new buffer sized exactly to the input (length + 1). The
  * caller owns the result and must call destroy() on it when finished.
  *
- * @param s Null-terminated source string. Must not be null.
+ * @param s Null-terminated source strlib. Must not be null.
  * @return A new String containing a copy of s.
  */
 pub fn string(s: *char): String {

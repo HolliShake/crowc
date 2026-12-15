@@ -45,10 +45,7 @@ pub struct Transformer {
     pub link_libraries: *LinkLibrary;
     pub link_libraries_tail: *LinkLibrary;
     pub gpa_runtime_required: bool;
-    pub owns_gpa_runtime_data: bool;
-    pub gpa_header_include: bool;
-    pub gpa_runtime_header: str;
-    pub gpa_runtime_source: str;
+    pub gpa_runtime_prefix: str;
     pub destroyed: bool;
 }
 
@@ -260,10 +257,6 @@ fn collect_destroy(
         library.free();
         library = next;
     }
-    if (state.owns_gpa_runtime_data) {
-        stdlib.free(state.gpa_runtime_header as *void);
-        stdlib.free(state.gpa_runtime_source as *void);
-    }
     state.free();
 }
 
@@ -409,128 +402,122 @@ fn is_gpa_module_source(state: *Transformer): bool {
     return matches;
 }
 
-fn is_gpa_header_include(state: *Transformer, include_node: *ast.Ast): bool {
-    if (state == null || state.source_file == null
-        || include_node == null || include_node.a == null) {
-        return false;
-    }
-    const header: str = modules.decode_string(include_node.a.value);
-    if (core_string.string_equal(header, "gpa.h")
-        && is_gpa_module_source(state)) {
-        stdlib.free(header as *void);
-        return true;
-    }
-    if (header == null || string.strstr(header, "gpa.h") == null) {
-        stdlib.free(header as *void);
-        return false;
-    }
-
-    const source_directory: str = path.dirname(state.source_file.file_path);
-    if (source_directory == null) {
-        stdlib.free(header as *void);
-        set_error(state, include_node, "unable to resolve GPA header include path");
-        return false;
-    }
-    const joined_header: str = path.join(source_directory, header);
-    stdlib.free(header as *void);
-    if (joined_header == null) {
-        stdlib.free(source_directory as *void);
-        set_error(state, include_node, "unable to resolve GPA header include path");
-        return false;
-    }
-    const include_path: str = path.absolute(joined_header);
-    if (include_path == null) {
-        stdlib.free(source_directory as *void);
-        stdlib.free(joined_header as *void);
-        set_error(state, include_node, "unable to resolve GPA header include path");
-        return false;
-    }
-    const runtime_header: str = gpa_runtime_file_path(state, "gpa.h");
-    if (runtime_header == null) {
-        stdlib.free(source_directory as *void);
-        stdlib.free(joined_header as *void);
-        stdlib.free(include_path as *void);
-        set_error(state, include_node, "unable to resolve GPA header include path");
-        return false;
-    }
-    const expected_path: str = path.absolute(runtime_header);
-    if (expected_path == null) {
-        set_error(state, include_node, "unable to resolve GPA header include path");
-        stdlib.free(source_directory as *void);
-        stdlib.free(joined_header as *void);
-        stdlib.free(include_path as *void);
-        stdlib.free(runtime_header as *void);
-        return false;
-    }
-    const matches: bool = core_string.string_equal(include_path, expected_path);
-    stdlib.free(source_directory as *void);
-    stdlib.free(joined_header as *void);
-    stdlib.free(include_path as *void);
-    stdlib.free(runtime_header as *void);
-    stdlib.free(expected_path as *void);
-    return matches;
-}
-
-fn set_gpa_runtime_missing_error(
-    state: *Transformer,
-    node: *ast.Ast,
-    path: str
-): void {
-    const builder: *stringbuilder.StringBuilder =
-        new stringbuilder.StringBuilder {};
-    if (!builder.append("required GPA runtime file not found: ")
-        || !builder.append(path)) {
-        builder.free();
-        set_error(state, node, "required GPA runtime file not found");
-        return;
-    }
-    const message: str = builder.to_string();
-    builder.free();
-    set_error(state, node, message);
-}
-
 fn load_gpa_runtime(state: *Transformer, node: *ast.Ast): bool {
     if (state == null) return false;
-    if (state.gpa_runtime_required) return true;
-    if (state.source_file == null) return true;
-
-    const header_path: str = gpa_runtime_file_path(state, "gpa.h");
-    const source_path: str = gpa_runtime_file_path(state, "gpa.c");
-    if (header_path == null || source_path == null) {
-        stdlib.free(header_path as *void);
-        stdlib.free(source_path as *void);
-        set_error(state, node, "unable to resolve Pexe_path/core/gpa runtime files");
-        return false;
-    }
-
-    let header_file: fileio.File = fileio.file(header_path);
-    header_file.read();
-    if (header_file.file_data == null) {
-        set_gpa_runtime_missing_error(state, node, header_path);
-        stdlib.free(header_path as *void);
-        stdlib.free(source_path as *void);
-        return false;
-    }
-    let runtime_source: fileio.File = fileio.file(source_path);
-    runtime_source.read();
-    if (runtime_source.file_data == null) {
-        set_gpa_runtime_missing_error(state, node, source_path);
-        header_file.destroy();
-        stdlib.free(header_path as *void);
-        stdlib.free(source_path as *void);
-        return false;
-    }
-
-    state.gpa_runtime_header = header_file.file_data;
-    state.gpa_runtime_source = runtime_source.file_data;
-    state.owns_gpa_runtime_data = true;
-    stdlib.free(header_path as *void);
-    stdlib.free(source_path as *void);
     state.gpa_runtime_required = true;
     return true;
 }
 
+fn program_has_gpa_import(state: *Transformer, program: *ast.Ast): bool {
+    if (state == null || state.source_file == null || program == null) {
+        return false;
+    }
+    const runtime_path: str = gpa_runtime_file_path(state, "gpa.rv");
+    if (runtime_path == null) return false;
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = unwrap_public(declaration);
+        if (actual.kind == ast.ast_import_declaration && actual.a != null) {
+            const import_path: str = modules.decode_string(actual.a.value);
+            if (import_path != null) {
+                const resolved: str = modules.resolve_module_path(
+                    state.source_file.file_path, import_path
+                );
+                const matches: bool = core_string.string_equal(resolved, runtime_path);
+                stdlib.free(resolved as *void);
+                stdlib.free(import_path as *void);
+                if (matches) {
+                    stdlib.free(runtime_path as *void);
+                    return true;
+                }
+            }
+        }
+        declaration = declaration.next;
+    }
+    stdlib.free(runtime_path as *void);
+    return false;
+}
+
+fn program_has_import_alias(program: *ast.Ast, alias: str): bool {
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = unwrap_public(declaration);
+        if (actual.kind == ast.ast_import_declaration
+            && actual.b != null
+            && core_string.string_equal(actual.b.value, alias)) {
+            return true;
+        }
+        declaration = declaration.next;
+    }
+    return false;
+}
+
+fn program_gpa_import_alias(state: *Transformer, program: *ast.Ast): str {
+    if (state == null || state.source_file == null || program == null) return null;
+    const runtime_path: str = gpa_runtime_file_path(state, "gpa.rv");
+    if (runtime_path == null) return null;
+    let declaration: *ast.Ast = program.a;
+    while (declaration != null) {
+        let actual: *ast.Ast = unwrap_public(declaration);
+        if (actual.kind == ast.ast_import_declaration && actual.a != null) {
+            const import_path: str = modules.decode_string(actual.a.value);
+            if (import_path != null) {
+                const resolved: str = modules.resolve_module_path(
+                    state.source_file.file_path, import_path
+                );
+                const matches: bool = core_string.string_equal(resolved, runtime_path);
+                stdlib.free(resolved as *void);
+                stdlib.free(import_path as *void);
+                if (matches) {
+                    stdlib.free(runtime_path as *void);
+                    return "gpa";
+                }
+            }
+        }
+        declaration = declaration.next;
+    }
+    stdlib.free(runtime_path as *void);
+    return null;
+}
+
 pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
+    if (state.require_main) {
+        if (is_gpa_module_source(state)) {
+            state.gpa_runtime_prefix = "gpa";
+        } else {
+            state.gpa_runtime_prefix = program_gpa_import_alias(state, program);
+            if (state.gpa_runtime_prefix == null) {
+                let alias: str = "gpa";
+                let suffix: i32 = 0;
+                while (program_has_import_alias(program, alias)) {
+                    suffix++;
+                    const builder: *stringbuilder.StringBuilder =
+                        new stringbuilder.StringBuilder {};
+                    if (!builder.append("gpa_runtime_")
+                        || !builder.append_int(suffix)) {
+                        builder.free();
+                        set_error(state, null, "unable to create implicit GPA import alias");
+                        return false;
+                    }
+                    alias = builder.to_string();
+                    builder.free();
+                }
+                const path_node: *ast.Ast = ast.create_terminal(
+                    ast.ast_str, 0, 0, "\"core:gpa/gpa\""
+                );
+                const alias_node: *ast.Ast = ast.create_terminal(
+                    ast.ast_idn, 0, 0, alias
+                );
+                const virtual_import: *ast.Ast = ast.create_import_statement(
+                    0, 0, path_node, alias_node
+                );
+                virtual_import.next = program.a;
+                program.a = virtual_import;
+                state.gpa_runtime_prefix = "gpa";
+            }
+        }
+    }
+
     let declaration: *ast.Ast = program.a;
     while (declaration != null) {
         const import_node: *ast.Ast = unwrap_public(declaration);
@@ -2330,12 +2317,6 @@ fn register_c_include(
     state: *Transformer,
     include_node: *ast.Ast
 ): bool {
-    const gpa_header: bool = is_gpa_header_include(state, include_node);
-    if (state.error_message != null) return false;
-    if (gpa_header) {
-        if (!load_gpa_runtime(state, include_node)) return false;
-        state.gpa_header_include = true;
-    }
     let declaration: *ast.Ast = include_node.b;
     while (declaration != null) {
         if (declaration.kind == ast.ast_c_function_prototype) {

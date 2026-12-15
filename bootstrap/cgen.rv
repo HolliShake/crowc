@@ -34,6 +34,7 @@ pub struct Generator {
     pub source_file: *source_file.SourceFile;
     pub module_name: str;
     pub program: *ast.Ast;
+    pub gpa_runtime_prefix: str;
     pub arrays: *GeneratedArray;
     pub arrays_tail: *GeneratedArray;
     pub types: *GeneratedType;
@@ -88,23 +89,6 @@ fn append_platform_header(builder: *stringbuilder.StringBuilder): void {
     append(builder, "#elif defined(__arm__) || defined(_M_ARM)\n");
     append(builder, "#define ARCH_X86 0\n#define ARCH_X86_64 0\n#define ARCH_ARM 1\n#define ARCH_AARCH64 0\n");
     append(builder, "#else\n#define ARCH_X86 0\n#define ARCH_X86_64 0\n#define ARCH_ARM 0\n#define ARCH_AARCH64 0\n#endif\n");
-}
-
-fn append_gpa_source(
-    builder: *stringbuilder.StringBuilder,
-    source: str
-): void {
-    if (source == null) return;
-    let index: usize = 0;
-    const header_include: str = "#include \"gpa.h\"";
-    if (string.strncmp(source, header_include, 16) == 0) {
-        while (source[index] != '\0' && source[index] != '\n') index++;
-        if (source[index] == '\n') index++;
-    }
-    while (source[index] != '\0') {
-        append_char(builder, source[index]);
-        index++;
-    }
 }
 
 fn append_int(builder: *stringbuilder.StringBuilder, value: i32): void {
@@ -1473,7 +1457,9 @@ fn emit_function(
         statement = statement.next;
     }
     if (owner != null && core_string.string_equal(node.a.value, "free")) {
-        append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
+        append(builder, "    if (self != NULL && self->dynamic) ");
+        append(builder, generator.gpa_runtime_prefix);
+        append(builder, "_GeneralPurposeAllocator_release(gpa_runtime_allocator, self);\n");
     }
     append(builder, "}\n\n");
     append_guard_end(builder, node.generic_function_guard);
@@ -1704,7 +1690,8 @@ fn emit_apply_provided_fields(
 
 fn emit_struct_helpers(
     builder: *stringbuilder.StringBuilder,
-    data_type: *typetag.TypeTag
+    data_type: *typetag.TypeTag,
+    gpa_prefix: str
 ): void {
     append_generated_guard(builder, "CROW_GENERATED_HELPERS_", data_type, "");
     const has_construct: bool = type_has_method(data_type, "construct");
@@ -1743,7 +1730,9 @@ fn emit_struct_helpers(
         append_type(builder, data_type);
         append(builder, "* instance = (");
         append_type(builder, data_type);
-        append(builder, "*)crow_gpa_alloc(&crowc_gpa, sizeof(");
+        append(builder, "*)");
+        append(builder, gpa_prefix);
+        append(builder, "_GeneralPurposeAllocator_allocate(gpa_runtime_allocator, sizeof(");
         append_type(builder, data_type);
         append(builder, "));\n");
         append(builder, "    if (instance == NULL) {\n");
@@ -1766,7 +1755,9 @@ fn emit_struct_helpers(
             append(builder, "_free(");
             append_type(builder, data_type);
             append(builder, "* self) {\n");
-            append(builder, "    if (self != NULL && self->dynamic) crow_gpa_free(&crowc_gpa, self);\n");
+            append(builder, "    if (self != NULL && self->dynamic) ");
+            append(builder, gpa_prefix);
+            append(builder, "_GeneralPurposeAllocator_release(gpa_runtime_allocator, self);\n");
             append(builder, "}\n\n");
         }
     }
@@ -1869,7 +1860,8 @@ fn generate_program_internal(
     const generator: *Generator = new Generator {
         source_file = state.source_file,
         module_name = state.module_name,
-        program = program
+        program = program,
+        gpa_runtime_prefix = state.gpa_runtime_prefix
     };
     collect_include_metadata(state, program);
     collect_program_arrays(generator, program);
@@ -1887,38 +1879,22 @@ fn generate_program_internal(
     append(body, "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n");
     append(body, "#include <stdio.h>\n#include <stdlib.h>\n");
     append_platform_header(body);
-    if (state.gpa_runtime_required) {
-        append(body, state.gpa_runtime_header);
-        append_char(body, '\n');
-        if (is_main) {
-            append_gpa_source(body, state.gpa_runtime_source);
-            append(body, "\nGeneralPurposeAllocator crowc_gpa;\n");
-        } else {
-            append(body, "extern GeneralPurposeAllocator crowc_gpa;\n");
-        }
-    }
     let declaration: *ast.Ast = program.a;
     while (declaration != null) {
         let actual: *ast.Ast = declaration;
         if (actual.kind == ast.ast_public_modifier) actual = actual.a;
         if (actual.kind == ast.ast_include_declaration) {
             const path: str = actual.a.value;
-            const decoded_header: str = decode_string_literal(path);
-            const skip_gpa_header: bool = state.gpa_header_include
-                && core_string.string_equal(decoded_header, "gpa.h");
-            stdlib.free(decoded_header as *void);
-            if (!skip_gpa_header) {
-                const length: usize = string.strlen(path);
-                append(body, "#include ");
-                if (length > 2 && path[0] == '"' && path[1] == '<') {
-                    let i: usize = 1;
-                    while (i + 1 < length) {
-                        append_char(body, path[i]);
-                        i++;
-                    }
-                } else emit_literal_string(body, path, false);
-                append_char(body, '\n');
-            }
+            const length: usize = string.strlen(path);
+            append(body, "#include ");
+            if (length > 2 && path[0] == '"' && path[1] == '<') {
+                let i: usize = 1;
+                while (i + 1 < length) {
+                    append_char(body, path[i]);
+                    i++;
+                }
+            } else emit_literal_string(body, path, false);
+            append_char(body, '\n');
         }
         declaration = declaration.next;
     }
@@ -2037,7 +2013,11 @@ fn generate_program_internal(
         if (generated_type.data_type.kind == typetag.type_struct
             || generated_type.data_type.kind == typetag.type_union
             || generated_type.data_type.kind == typetag.type_result) {
-            emit_struct_helpers(definitions, generated_type.data_type);
+            emit_struct_helpers(
+                definitions,
+                generated_type.data_type,
+                state.gpa_runtime_prefix
+            );
         }
         generated_type = generated_type.next;
     }
@@ -2139,7 +2119,15 @@ fn generate_program_internal(
             append(body, "\nint main(int argc, char **argv) {\n");
         }
         if (state.gpa_runtime_required) {
-            append(body, "    crow_gpa_init(&crowc_gpa);\n");
+            append(body, "    gpa_runtime_allocator = malloc(sizeof(");
+            append(body, state.gpa_runtime_prefix);
+            append(body, "_GeneralPurposeAllocator));\n");
+            append(body, "    if (gpa_runtime_allocator == NULL) {\n");
+            append(body, "        fprintf(stderr, \"%s:%d::OOM\\n\", __FILE__, __LINE__);\n");
+            append(body, "        exit(EXIT_FAILURE);\n    }\n");
+            append(body, "    ");
+            append(body, state.gpa_runtime_prefix);
+            append(body, "_GeneralPurposeAllocator_init(gpa_runtime_allocator);\n");
         }
         append(body, dependency_initializers);
         append(body, "    ");
@@ -2157,7 +2145,11 @@ fn generate_program_internal(
         if (main_function.b != null) append(body, "argc, argv");
         append(body, ");\n");
         if (state.gpa_runtime_required) {
-            append(body, "    crow_gpa_deinit(&crowc_gpa);\n");
+            append(body, "    ");
+            append(body, state.gpa_runtime_prefix);
+            append(body, "_GeneralPurposeAllocator_deinit(gpa_runtime_allocator);\n");
+            append(body, "    free(gpa_runtime_allocator);\n");
+            append(body, "    gpa_runtime_allocator = NULL;\n");
         }
         if (main_function.c.data_type.kind == typetag.type_void) {
             append(body, "    return 0;\n");
@@ -2225,6 +2217,7 @@ fn generate_module_dependencies(
     let all_visited: *GeneratedPath = marked;
     const module_state: *transformer.Transformer =
         module.module_transformer as *transformer.Transformer;
+    module_state.gpa_runtime_prefix = root_state.gpa_runtime_prefix;
     if (!transformer.load_imports(module_state, module.program)) {
         transformer.report_error(module_state);
         return marked;
@@ -2242,11 +2235,6 @@ fn generate_module_dependencies(
     }
     if (module_state.gpa_runtime_required) {
         root_state.gpa_runtime_required = true;
-        if (root_state.gpa_runtime_header == null) {
-            root_state.gpa_runtime_header = module_state.gpa_runtime_header;
-            root_state.gpa_runtime_source = module_state.gpa_runtime_source;
-            root_state.owns_gpa_runtime_data = false;
-        }
     }
     const generated: str = generate_program_internal(
         module_state, module.program, false, null, module.alias
@@ -2274,6 +2262,33 @@ pub fn generate(
     const output: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     const initializers: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
+    if (state.gpa_runtime_prefix != null) {
+        append(output, "#include <stddef.h>\n");
+        append(output, "typedef struct ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator;\nextern ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator* gpa_runtime_allocator;\n");
+        append(output, "void ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator_init(");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator*);\nvoid* ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator_allocate(");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator*, size_t);\nvoid ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator_release(");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator*, void*);\nsize_t ");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator_deinit(");
+        append(output, state.gpa_runtime_prefix);
+        append(output, "_GeneralPurposeAllocator*);\n\n");
+    }
     let visited: *GeneratedPath = null;
     let module: *modules.Module = state.imports;
     while (module != null) {

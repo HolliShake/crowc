@@ -715,10 +715,10 @@ def _result_return(p: Parser, node: Ast) -> str:
 # -- Struct and union helpers -------------------------------------------------
 
 
-def _free_if_dynamic(condition: str) -> list[str]:
+def _free_if_dynamic(condition: str, gpa_prefix: str) -> list[str]:
     return [
         f"if ({condition}) {{",
-        f"{_INDENT}crow_gpa_free(&crowc_gpa, self);",
+        f"{_INDENT}{gpa_prefix}_GeneralPurposeAllocator_release(gpa_runtime_allocator, self);",
         "}",
     ]
 
@@ -755,10 +755,10 @@ def _create_helper_body(node: Ast, type_tag: TypeTag) -> list[str]:
     return lines
 
 
-def _new_helper_body(node: Ast, type_tag: TypeTag) -> list[str]:
+def _new_helper_body(node: Ast, type_tag: TypeTag, gpa_prefix: str) -> list[str]:
     type_name = type_tag.C()
     lines = [
-        f"{type_name}* instance = ({type_name}*)crow_gpa_alloc(&crowc_gpa, sizeof({type_name}));",
+        f"{type_name}* instance = ({type_name}*){gpa_prefix}_GeneralPurposeAllocator_allocate(gpa_runtime_allocator, sizeof({type_name}));",
         "if (instance == NULL) {",
         f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
         f"{_INDENT}exit(EXIT_FAILURE);",
@@ -779,15 +779,15 @@ def _new_helper_body(node: Ast, type_tag: TypeTag) -> list[str]:
     return lines
 
 
-def _helper_body(node: Ast) -> list[str]:
+def _helper_body(node: Ast, gpa_prefix: str) -> list[str]:
     """Return the body lines of a `__create`, `__new` or `free` helper."""
     if node.helper == "free":
-        return _free_if_dynamic("self != NULL && self->dynamic")
+        return _free_if_dynamic("self != NULL && self->dynamic", gpa_prefix)
 
     type_tag = node.b.b.data_type  # type of the parameter `i`
     if node.helper == "create":
         return _create_helper_body(node, type_tag)
-    return _new_helper_body(node, type_tag)
+    return _new_helper_body(node, type_tag, gpa_prefix)
 
 
 # -- Array helpers ------------------------------------------------------------
@@ -929,6 +929,7 @@ def _c_main(
     init_name: str | None,
     dependency_init_names: list[str] | None = None,
     gpa_runtime_required: bool = False,
+    gpa_prefix: str = "gpa",
 ) -> str:
     """Generate the C entry point, which calls the module's `main`."""
     takes_arguments = main_function.b is not None
@@ -940,18 +941,34 @@ def _c_main(
     if init_name is not None:
         initializers.append(init_name)
 
-    body = ["crow_gpa_init(&crowc_gpa);"] if gpa_runtime_required else []
+    body = []
+    if gpa_runtime_required:
+        allocator_type = f"{gpa_prefix}_GeneralPurposeAllocator"
+        body.extend([
+            f"gpa_runtime_allocator = malloc(sizeof({allocator_type}));",
+            "if (gpa_runtime_allocator == NULL) {",
+            f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
+            f"{_INDENT}exit(EXIT_FAILURE);",
+            "}",
+            f"{gpa_prefix}_GeneralPurposeAllocator_init(gpa_runtime_allocator);",
+        ])
     body.extend(f"{name}();" for name in initializers)
     if isinstance(main_function.c.data_type, Void):
         body.append(f"{call};")
         if gpa_runtime_required:
-            body.append("crow_gpa_deinit(&crowc_gpa);")
+            body.extend([
+                f"{gpa_prefix}_GeneralPurposeAllocator_deinit(gpa_runtime_allocator);",
+                "free(gpa_runtime_allocator);",
+                "gpa_runtime_allocator = NULL;",
+            ])
         body.append("return 0;")
     else:
         if gpa_runtime_required:
             body.extend([
                 f"int crowc_main_result = {call};",
-                "crow_gpa_deinit(&crowc_gpa);",
+                f"{gpa_prefix}_GeneralPurposeAllocator_deinit(gpa_runtime_allocator);",
+                "free(gpa_runtime_allocator);",
+                "gpa_runtime_allocator = NULL;",
                 "return crowc_main_result;",
             ])
         else:
@@ -1276,15 +1293,15 @@ def _is_free_method(node: Ast) -> bool:
     )
 
 
-def _function_definition(p: Parser, node: Ast) -> str:
+def _function_definition(p: Parser, node: Ast, gpa_prefix: str) -> str:
     header = [_line_directive(p, node.position), f"{_signature(p, node)} {{"]
 
     if getattr(node, "helper", None):
-        body = _helper_body(node)
+        body = _helper_body(node, gpa_prefix)
     else:
         body = _statements(p, node.d)
         if _is_free_method(node):
-            body.extend(_free_if_dynamic("self->dynamic"))
+            body.extend(_free_if_dynamic("self->dynamic", gpa_prefix))
 
     return "\n".join([*header, *_indent(body), "}"])
 
@@ -1383,10 +1400,12 @@ def _type_declaration(
     return name, typedef, definition
 
 
-def _function_declaration(p: Parser, node: Ast) -> tuple[str, str]:
+def _function_declaration(
+    p: Parser, node: Ast, gpa_prefix: str
+) -> tuple[str, str]:
     """Return the (prototype, definition) of a function."""
     prototype = f"{_line_directive(p, node.position)}\n{_signature(p, node)};"
-    definition = _function_definition(p, node)
+    definition = _function_definition(p, node, gpa_prefix)
 
     guard = node.generic_function_guard
     if guard is not None:
@@ -1436,6 +1455,7 @@ def generate_program(
     is_main: bool = True,
     dependency_init_names: list[str] | None = None,
     initializer_name: str | None = None,
+    gpa_prefix: str = "gpa",
 ) -> str:
     """Generate C source from an already transformed program."""
     typedefs: list[str] = []
@@ -1477,7 +1497,7 @@ def generate_program(
     bodies: list[str] = []
 
     for function in functions:
-        prototype, definition = _function_declaration(p, function)
+        prototype, definition = _function_declaration(p, function, gpa_prefix)
         prototypes.append(prototype)
         bodies.append(definition)
 
@@ -1527,14 +1547,6 @@ def generate_program(
     bodies.append(_module_init(init_name, runtime))
 
     gpa_runtime_required = getattr(program, "gpa_runtime_required", False)
-    if gpa_runtime_required:
-        variables.insert(
-            0,
-            "GeneralPurposeAllocator crowc_gpa;"
-            if is_main
-            else "extern GeneralPurposeAllocator crowc_gpa;",
-        )
-
     # Only executable modules receive a C main function.
     if is_main:
         main_function = next(
@@ -1546,6 +1558,7 @@ def generate_program(
                 init_name,
                 dependency_init_names,
                 gpa_runtime_required,
+                gpa_prefix,
             )
         )
 
@@ -1596,8 +1609,8 @@ def _apply_alias(
 
 
 def _generate_dependency(
-    module,
-) -> tuple[str, str | None, list[str], tuple[str, str] | None]:
+    module, gpa_prefix: str
+) -> tuple[str, str | None, list[str], bool]:
     """Return a module's C code and the initializer `main` must call, if aliased."""
     aliases = sorted(module.aliases)
     alias = aliases[0] if aliases else None
@@ -1611,21 +1624,31 @@ def _generate_dependency(
     prefix = module.module_name if alias is None else alias
     init_name = f"{prefix}_initializer"
     code = generate_program(
-        module.parser, transformed, is_main=False, initializer_name=init_name
-    )
-    runtime_header = getattr(transformed, "gpa_runtime_header", None)
-    runtime_source = getattr(transformed, "gpa_runtime_source", None)
-    runtime = (
-        (runtime_header, runtime_source)
-        if runtime_header is not None and runtime_source is not None
-        else None
+        module.parser,
+        transformed,
+        is_main=False,
+        initializer_name=init_name,
+        gpa_prefix=gpa_prefix,
     )
     return (
         code,
         None if alias is None else init_name,
         list(getattr(transformed, "link_libraries", [])),
-        runtime,
+        getattr(transformed, "gpa_runtime_required", False),
     )
+
+
+def _gpa_runtime_declarations(prefix: str) -> str:
+    allocator_type = f"{prefix}_GeneralPurposeAllocator"
+    return "\n".join([
+        "#include <stddef.h>",
+        f"typedef struct {allocator_type} {allocator_type};",
+        f"extern {allocator_type}* gpa_runtime_allocator;",
+        f"void {prefix}_GeneralPurposeAllocator_init({allocator_type}*);",
+        f"void* {prefix}_GeneralPurposeAllocator_allocate({allocator_type}*, size_t);",
+        f"void {prefix}_GeneralPurposeAllocator_release({allocator_type}*, void*);",
+        f"size_t {prefix}_GeneralPurposeAllocator_deinit({allocator_type}*);",
+    ])
 
 
 def generate(p: Parser) -> str:
@@ -1634,29 +1657,30 @@ def generate(p: Parser) -> str:
     modules = graph.load()
     root_path = os.path.realpath(p.source_file.path)
 
+    gpa_prefix = "gpa"
+
     units: list[str] = []
     dependency_init_names: list[str] = []
     link_libraries: list[str] = []
-    gpa_runtime: tuple[str, str] | None = None
+    gpa_runtime_required = False
     for module in modules:
         if os.path.realpath(module.path) == root_path:
             continue
-        code, init_name, module_libraries, module_gpa_runtime = (
-            _generate_dependency(module)
+        code, init_name, module_libraries, module_gpa_required = (
+            _generate_dependency(module, gpa_prefix)
         )
         units.append(code)
         link_libraries.extend(module_libraries)
         if init_name is not None:
             dependency_init_names.append(init_name)
-        if gpa_runtime is None:
-            gpa_runtime = module_gpa_runtime
+        gpa_runtime_required = gpa_runtime_required or module_gpa_required
 
     transformed_root = transform_ast(p, graph.by_path[root_path].ast, require_main=True)
-    root_gpa_header = getattr(transformed_root, "gpa_runtime_header", None)
-    root_gpa_source = getattr(transformed_root, "gpa_runtime_source", None)
-    if root_gpa_header is not None and root_gpa_source is not None:
-        gpa_runtime = (root_gpa_header, root_gpa_source)
-    if gpa_runtime is not None:
+    gpa_runtime_required = (
+        gpa_runtime_required
+        or getattr(transformed_root, "gpa_runtime_required", False)
+    )
+    if gpa_runtime_required:
         transformed_root.gpa_runtime_required = True
     link_libraries.extend(getattr(transformed_root, "link_libraries", []))
     p.link_libraries = list(dict.fromkeys(link_libraries))
@@ -1666,11 +1690,12 @@ def generate(p: Parser) -> str:
             transformed_root,
             is_main=True,
             dependency_init_names=dependency_init_names,
+            gpa_prefix=gpa_prefix,
         )
     )
     generated = "\n\n".join(units)
-    if gpa_runtime is not None:
-        return "\n\n".join((*gpa_runtime, generated))
+    if gpa_runtime_required:
+        return "\n\n".join((_gpa_runtime_declarations(gpa_prefix), generated))
     return generated
 
 

@@ -131,6 +131,25 @@ class ModuleGraph:
 
     def load(self) -> list[Module]:
         self._load(self.root.path, self.root.content)
+        runtime_path = os.path.realpath(
+            resolve_module_path(self.root.path, "core:gpa/gpa")
+        )
+        if (
+            runtime_path not in self.by_path
+            and os.path.realpath(self.root.path) != runtime_path
+        ):
+            root_module = self.by_path[os.path.realpath(self.root.path)]
+            alias = "gpa"
+            while alias in root_module.imports:
+                alias += "_"
+            self.root.content += (
+                f'\nimport "core:gpa/gpa" as {alias};\n'
+            )
+            self.root.size = len(self.root.content)
+            self.modules.clear()
+            self.by_path.clear()
+            self._loading.clear()
+            self._load(self.root.path, self.root.content)
         return self.modules
 
     def resolve(self, importer_path: str, spec: str) -> Module:

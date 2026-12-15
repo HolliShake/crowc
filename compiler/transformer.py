@@ -70,7 +70,6 @@ from compiler.module import (
     Module,
     ModuleGraph,
     decode_string,
-    executable_directory,
     resolve_module_path,
 )
 from compiler.position import Position
@@ -331,8 +330,6 @@ class Transformer:
         self.include_libraries: list[str] = []
         self.registered_module_includes: set[str] = set()
         self.gpa_runtime_required = False
-        self.gpa_runtime_header: str | None = None
-        self.gpa_runtime_source: str | None = None
         self.active_generic_module: Module | None = None
         self.global_scope: Scope | None = None
 
@@ -440,26 +437,7 @@ def _type_error(p: Parser, ast: Ast, message: str) -> NoReturn:
 
 
 def _load_gpa_runtime(p: Parser, t: Transformer, ast: Ast) -> None:
-    """Load the allocator runtime that generated heap helpers depend on."""
-    if t.gpa_runtime_required:
-        return
-
-    runtime_directory = Path(executable_directory()) / "core" / "gpa"
-    runtime_files: dict[str, Path] = {
-        "header": runtime_directory / "gpa.h",
-        "source": runtime_directory / "gpa.c",
-    }
-    contents: dict[str, str] = {}
-    for kind, path in runtime_files.items():
-        try:
-            contents[kind] = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            _type_error(p, ast, f"required GPA runtime file not found: {path}")
-        except OSError as error:
-            _type_error(p, ast, f"could not read GPA runtime file {path}: {error}")
-
-    t.gpa_runtime_header = contents["header"]
-    t.gpa_runtime_source = contents["source"].replace('#include "gpa.h"', "", 1)
+    """Mark that generated heap helpers need the Crow GPA module."""
     t.gpa_runtime_required = True
 
 
@@ -4016,16 +3994,7 @@ def _process_includes(
 
         header = _decode_string(node.a.value)
         header = _resolve_include_header(p.source_file.path, header)
-        header_path = Path(header[1:-1]) if header.startswith('"') else None
-        if header_path is not None and not header_path.is_absolute():
-            header_path = Path(p.source_file.path).resolve().parent / header_path
-        gpa_header_path = Path(executable_directory()) / "core" / "gpa" / "gpa.h"
-        if (
-            header_path is not None
-            and os.path.realpath(header_path) == os.path.realpath(gpa_header_path)
-        ):
-            _load_gpa_runtime(p, t, node)
-        elif header not in t.include_headers:
+        if header not in t.include_headers:
             t.include_headers.append(header)
 
         if node.c is not None:
@@ -4194,8 +4163,6 @@ def _transform_program(p: Parser, t: Transformer, ast: Ast) -> Ast:
     ast.array_set_types = list(t.array_set_types.values())
     ast.panic_used = t.panic_used
     ast.gpa_runtime_required = t.gpa_runtime_required
-    ast.gpa_runtime_header = t.gpa_runtime_header
-    ast.gpa_runtime_source = t.gpa_runtime_source
 
     _report_unreferenced_allocations(t)
     _flush_warnings(p, t)

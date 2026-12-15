@@ -1,109 +1,309 @@
-
-
 // core:gpa/gpa
 //
 // General-purpose allocator with leak reporting on destroy.
 
-
-include "gpa.h" {
-    fn crow_gpa_create(): *void;
-    fn crow_gpa_destroy(gpa: *void): usize;
-    fn crow_gpa_alloc(gpa: *void, size: usize): *void;
-    fn crow_gpa_free(gpa: *void, ptr: *void): void;
-    fn crow_gpa_realloc(gpa: *void, ptr: *void, new_size: usize): *void;
-}
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
+import "core:c/stdio" as stdio;
 
 pub struct FreeNode {
-
+    pub next: *FreeNode;
 }
 
 pub struct Slab {
     pub next: *Slab;
-    pub base: *void; /* pointer returned by malloc, for freeing the slab */
+    pub base: *void;
 }
 
-struct Bucket {
-	pub slot_payload_size: usize; /* usable bytes per slot in this bucket */
-	pub free_list:         *FreeNode;
-	pub slabs:             *Slab;
-	pub slots_per_slab:    usize;
+pub struct Bucket {
+    pub slot_payload_size: usize;
+    pub free_list: *FreeNode;
+    pub slabs: *Slab;
+    pub slots_per_slab: usize;
 }
 
 pub struct GpaAllocHeader {
-    pub prev:         *GpaAllocHeader;
-    pub next:         *GpaAllocHeader;
-    pub size:         usize;
-    pub bucket_index: i32; /* -1 IF THIS IS A LARGE ALLOCATION (direct malloc from C) */
-    pub magic:        u32; /* GPA_MAGIC_ALIVE or GPA_MAGIC_FREED */
+    pub prev: *GpaAllocHeader;
+    pub next: *GpaAllocHeader;
+    pub size: usize;
+    pub bucket_index: i32;
+    pub magic: u32;
 }
 
-const GPA_NUM_BUCKETS:    i32 = 9;
-const GPA_MAGIC_ALIVE:    u64 = 2702229505;
-const GPA_MAGIC_FREED:    u64 = 3735928559;
-const GPA_SLOTS_PER_SLAB: u32 = 64;
-const GPA_POISON_ALLOC:   i32 = 170;
-const GPA_POISON_FREE:    i32 = 221;
-const GPA_HEADER_SIZE:  usize = (sizeof(GpaAllocHeader));
-
-const GPA_BUCKET_SIZES: [9]u32 = [ // WHERE 9 is 'const GPA_NUM_BUCKETS'
+const GPA_NUM_BUCKETS: usize = 9;
+const GPA_MAGIC_ALIVE: u32 = 2702229505;
+const GPA_MAGIC_FREED: u32 = 3735928559;
+const GPA_SLOTS_PER_SLAB: usize = 64;
+const GPA_POISON_ALLOC: i32 = 170;
+const GPA_POISON_FREE: i32 = 221;
+const GPA_HEADER_SIZE: usize = sizeof(GpaAllocHeader);
+const GPA_BUCKET_SIZES: [9]usize = [
     16, 32, 64, 128, 256, 512, 1024, 2048, 4096
 ];
 
-
 pub struct GeneralPurposeAllocator {
-    buckets:   [9]Bucket;
-	live_list: *GpaAllocHeader; /* doubly linked list of all live allocations */
-
-	/* stats */
-	live_allocations:      usize;
-	total_bytes_requested: usize; /* currently live, requested bytes        */
-	total_bytes_from_os:   usize; /* malloc'd for slabs + large allocs      */
-	alloc_count:           usize; /* lifetime count of crow_gpa_alloc calls */
-	free_count:            usize; /* lifetime count of crow_gpa_free calls  */
+    pub buckets: [9]Bucket;
+    pub live_list: *GpaAllocHeader;
+    pub live_allocations: usize;
+    pub total_bytes_requested: usize;
+    pub total_bytes_from_os: usize;
+    pub alloc_count: usize;
+    pub free_count: usize;
 
     fn construct(): void {
-        
-        for (let i: i32 = 0; i < GPA_NUM_BUCKETS; i++) {
-            self.buckets[i].slot_payload_size = GPA_BUCKET_SIZES[i];
-            self.buckets[i].free_list = null;
-            self.buckets[i].slabs = null;
-            self.buckets[i].slots_per_slab = GPA_SLOTS_PER_SLAB;
+        string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
+        let index: usize = 0;
+        while (index < GPA_NUM_BUCKETS) {
+            self.buckets[index].slot_payload_size = GPA_BUCKET_SIZES[index];
+            self.buckets[index].slots_per_slab = GPA_SLOTS_PER_SLAB;
+            index++;
         }
     }
 
-    pub fn destroy(): usize {
-        return 0;
+    pub fn init(): void {
+        self.construct();
+    }
+
+    fn bucket_index_for_size(size: usize): i32 {
+        let index: usize = 0;
+        while (index < GPA_NUM_BUCKETS) {
+            if (size <= GPA_BUCKET_SIZES[index]) {
+                return index as i32;
+            }
+            index++;
+        }
+        return -1;
+    }
+
+    fn live_list_push(header: *GpaAllocHeader): void {
+        header.prev = null;
+        header.next = self.live_list;
+        if (self.live_list != null) {
+            self.live_list.prev = header;
+        }
+        self.live_list = header;
+    }
+
+    fn live_list_remove(header: *GpaAllocHeader): void {
+        if (header.prev != null) {
+            header.prev.next = header.next;
+        } else {
+            self.live_list = header.next;
+        }
+        if (header.next != null) {
+            header.next.prev = header.prev;
+        }
+    }
+
+    fn bucket_grow(bucket_index: usize): bool {
+        let bucket: *Bucket = &self.buckets[bucket_index];
+        const slot_total: usize = GPA_HEADER_SIZE + bucket.slot_payload_size;
+        const slab_bytes: usize = slot_total * bucket.slots_per_slab;
+        const memory: *void = stdlib.malloc(slab_bytes);
+        if (memory == null) {
+            return false;
+        }
+
+        const slab_memory: *void = stdlib.malloc(sizeof(Slab));
+        if (slab_memory == null) {
+            stdlib.free(memory);
+            return false;
+        }
+        const slab: *Slab = slab_memory as *Slab;
+        slab.base = memory;
+        slab.next = bucket.slabs;
+        bucket.slabs = slab;
+
+        let slot_index: usize = 0;
+        while (slot_index < bucket.slots_per_slab) {
+            const slot: *u8 = (memory as *u8) + slot_index * slot_total;
+            const header: *GpaAllocHeader = slot as *GpaAllocHeader;
+            header.magic = GPA_MAGIC_FREED;
+            header.bucket_index = -2;
+
+            const payload: *void = (header + 1) as *void;
+            const node: *FreeNode = payload as *FreeNode;
+            node.next = bucket.free_list;
+            bucket.free_list = node;
+            slot_index++;
+        }
+
+        self.total_bytes_from_os += slab_bytes + sizeof(Slab);
+        return true;
     }
 
     pub fn allocate(size: usize): *void {
-       return null;
+        let requested_size: usize = size;
+        if (requested_size == 0) {
+            requested_size = 1;
+        }
+        self.alloc_count++;
+
+        const bucket_index: i32 = self.bucket_index_for_size(requested_size);
+        if (bucket_index == -1) {
+            const memory: *void = stdlib.malloc(GPA_HEADER_SIZE + requested_size);
+            if (memory == null) {
+                return null;
+            }
+            const header: *GpaAllocHeader = memory as *GpaAllocHeader;
+            header.size = requested_size;
+            header.bucket_index = -1;
+            header.magic = GPA_MAGIC_ALIVE;
+            self.live_list_push(header);
+
+            self.live_allocations++;
+            self.total_bytes_requested += requested_size;
+            self.total_bytes_from_os += GPA_HEADER_SIZE + requested_size;
+
+            const payload: *void = (header + 1) as *void;
+            string.memset(payload, GPA_POISON_ALLOC, requested_size);
+            return payload;
+        }
+
+        const bucket: *Bucket = &self.buckets[bucket_index as usize];
+        if (bucket.free_list == null) {
+            if (!self.bucket_grow(bucket_index as usize)) {
+                return null;
+            }
+        }
+
+        const node: *FreeNode = bucket.free_list;
+        bucket.free_list = node.next;
+        const payload: *void = node as *void;
+        const header: *GpaAllocHeader =
+            ((payload as *u8) - GPA_HEADER_SIZE) as *GpaAllocHeader;
+        header.size = requested_size;
+        header.bucket_index = bucket_index;
+        header.magic = GPA_MAGIC_ALIVE;
+        self.live_list_push(header);
+
+        self.live_allocations++;
+        self.total_bytes_requested += requested_size;
+        string.memset(payload, GPA_POISON_ALLOC, bucket.slot_payload_size);
+        return payload;
     }
 
     pub fn release(ptr: *void): void {
-       return;
+        if (ptr == null) {
+            return;
+        }
+        self.free_count++;
+
+        const header: *GpaAllocHeader =
+            ((ptr as *u8) - GPA_HEADER_SIZE) as *GpaAllocHeader;
+        if (header.magic == GPA_MAGIC_FREED) {
+            stdio.console_write_error_string(
+                "[gpa] FATAL: double free detected\n"
+            );
+            stdlib.abort();
+            return;
+        }
+        if (header.magic != GPA_MAGIC_ALIVE) {
+            stdio.console_write_error_string(
+                "[gpa] FATAL: free on invalid or corrupted pointer\n"
+            );
+            stdlib.abort();
+            return;
+        }
+
+        self.live_list_remove(header);
+        self.live_allocations--;
+        self.total_bytes_requested -= header.size;
+
+        if (header.bucket_index == -1) {
+            header.magic = GPA_MAGIC_FREED;
+            stdlib.free(header as *void);
+            return;
+        }
+
+        const bucket: *Bucket = &self.buckets[header.bucket_index as usize];
+        string.memset(ptr, GPA_POISON_FREE, bucket.slot_payload_size);
+        header.magic = GPA_MAGIC_FREED;
+        const node: *FreeNode = ptr as *FreeNode;
+        node.next = bucket.free_list;
+        bucket.free_list = node;
     }
 
     pub fn resize(ptr: *void, new_size: usize): *void {
-       return null;
+        if (ptr == null) {
+            return self.allocate(new_size);
+        }
+        if (new_size == 0) {
+            self.release(ptr);
+            return null;
+        }
+
+        const header: *GpaAllocHeader =
+            ((ptr as *u8) - GPA_HEADER_SIZE) as *GpaAllocHeader;
+        if (header.magic != GPA_MAGIC_ALIVE) {
+            stdio.console_write_error_string(
+                "[gpa] FATAL: realloc on invalid pointer\n"
+            );
+            stdlib.abort();
+            return null;
+        }
+
+        if (header.bucket_index >= 0
+            && new_size <= self.buckets[header.bucket_index as usize].slot_payload_size) {
+            if (new_size >= header.size) {
+                self.total_bytes_requested += new_size - header.size;
+            } else {
+                self.total_bytes_requested -= header.size - new_size;
+            }
+            header.size = new_size;
+            return ptr;
+        }
+
+        const new_ptr: *void = self.allocate(new_size);
+        if (new_ptr == null) {
+            return null;
+        }
+        let copy_size: usize = new_size;
+        if (header.size < new_size) {
+            copy_size = header.size;
+        }
+        string.memcpy(new_ptr, ptr, copy_size);
+        self.release(ptr);
+        return new_ptr;
+    }
+
+    pub fn deinit(): usize {
+        let leaks: usize = 0;
+        let header: *GpaAllocHeader = self.live_list;
+        while (header != null) {
+            leaks++;
+            stdio.console_write_error_string("[gpa] LEAK: outstanding allocation\n");
+            header = header.next;
+        }
+
+        header = self.live_list;
+        while (header != null) {
+            const next: *GpaAllocHeader = header.next;
+            if (header.bucket_index == -1) {
+                stdlib.free(header as *void);
+            }
+            header = next;
+        }
+
+        let bucket_index: usize = 0;
+        while (bucket_index < GPA_NUM_BUCKETS) {
+            let slab: *Slab = self.buckets[bucket_index].slabs;
+            while (slab != null) {
+                const next: *Slab = slab.next;
+                stdlib.free(slab.base);
+                stdlib.free(slab as *void);
+                slab = next;
+            }
+            bucket_index++;
+        }
+
+        string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
+        return leaks;
+    }
+
+    pub fn destroy(): usize {
+        return self.deinit();
     }
 }
 
-pub fn create(): *void {
-    return crow_gpa_create();
-}
-
-pub fn destroy(gpa: *void): usize {
-    return crow_gpa_destroy(gpa);
-}
-
-pub fn allocate(gpa: *void, size: usize): *void {
-    return crow_gpa_alloc(gpa, size);
-}
-
-pub fn release(gpa: *void, ptr: *void): void {
-    crow_gpa_free(gpa, ptr);
-}
-
-pub fn resize(gpa: *void, ptr: *void, new_size: usize): *void {
-    return crow_gpa_realloc(gpa, ptr, new_size);
-}
+let runtime_allocator: *GeneralPurposeAllocator;

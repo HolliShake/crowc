@@ -1,42 +1,73 @@
 import "core:gpa/gpa" as gpa;
-import "core:io";
+import "core:c/stdlib" as stdlib;
+
+struct RuntimeObject {
+    pub value: i32;
+}
+
+fn expect(condition: bool): void {
+    if (!condition) {
+        stdlib.abort();
+    }
+}
 
 fn main(): void {
-   
-    const allocator: gpa.GeneralPurposeAllocator = gpa.GeneralPurposeAllocator{};
+    let allocator: gpa.GeneralPurposeAllocator = gpa.GeneralPurposeAllocator{};
+    const runtime_object: *RuntimeObject = new RuntimeObject { value = 5 };
+    expect(runtime_object.value == 5);
+    runtime_object.free();
 
-    if (OSWIN) {
-        io.println("Windows");
-    } else if (OSMAC) {
-        io.println("MacOS");
-    } else if (OSLINUX) {
-        io.println("Linux");
-    } else if (OSBSD) {
-        io.println("BSD");
-    } else {
-        io.println("Unknown OS");
+    const bucket_sizes: [9]usize = [
+        16, 32, 64, 128, 256, 512, 1024, 2048, 4096
+    ];
+
+    let bucket_index: usize = 0;
+    while (bucket_index < 9) {
+        const allocation: *void = allocator.allocate(bucket_sizes[bucket_index]);
+        expect(allocation != null);
+        const header: *gpa.GpaAllocHeader =
+            ((allocation as *u8) - sizeof(gpa.GpaAllocHeader)) as *gpa.GpaAllocHeader;
+        expect(header.bucket_index == bucket_index as i32);
+        allocator.release(allocation);
+        bucket_index++;
     }
 
-    if (BIT32) {
-        io.println("32-bit");
-    } else if (BIT64) {
-        io.println("64-bit");
-    } else {
-        io.println("Unknown bitness");
-    }
+    const zero_size: *void = allocator.allocate(0);
+    expect(zero_size != null);
+    expect((zero_size as *u8)[0] == 170);
 
-    if (ARCH_X86) {
-        io.println("x86");
-    } else if (ARCH_X86_64) {
-        io.println("x86_64");
-    } else if (ARCH_ARM) {
-        io.println("ARM");
-    } else if (ARCH_AARCH64) {
-        io.println("AArch64");
-    } else {
-        io.println("Unknown architecture");
-    }
+    const zero_header: *gpa.GpaAllocHeader =
+        ((zero_size as *u8) - sizeof(gpa.GpaAllocHeader)) as *gpa.GpaAllocHeader;
+    expect(zero_header.size == 1);
+    expect(zero_header.bucket_index == 0);
 
-    // allocator.release(v);
- 
+    const same_bucket: *void = allocator.resize(zero_size, 16);
+    expect(same_bucket == zero_size);
+    expect(zero_header.size == 16);
+
+    const moved_bucket: *void = allocator.resize(same_bucket, 17);
+    expect(moved_bucket != null);
+    expect(moved_bucket != same_bucket);
+    const moved_header: *gpa.GpaAllocHeader =
+        ((moved_bucket as *u8) - sizeof(gpa.GpaAllocHeader)) as *gpa.GpaAllocHeader;
+    expect(moved_header.bucket_index == 1);
+    expect(moved_header.size == 17);
+    allocator.release(moved_bucket);
+    const reused: *void = allocator.allocate(17);
+    expect(reused == moved_bucket);
+    expect((reused as *u8)[0] == 170);
+    allocator.release(reused);
+
+    const large: *void = allocator.allocate(4097);
+    expect(large != null);
+    (large as *u8)[0] = 90;
+    const resized_large: *void = allocator.resize(large, 8192);
+    expect(resized_large != null);
+    expect((resized_large as *u8)[0] == 90);
+
+    expect(allocator.allocate(32) != null);
+    allocator.release(resized_large);
+    allocator.release(null);
+    expect(allocator.live_allocations == 1);
+    expect(allocator.destroy() == 1);
 }
