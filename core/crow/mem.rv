@@ -1,7 +1,7 @@
 
 
 
-import "core:gpa/gpa" as gpa;
+import "core:gpa" as gpa;
 
 const GLOBAL_ALLOCATOR: *gpa.GeneralPurposeAllocator = gpa.runtime_allocator;
 

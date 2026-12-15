@@ -1,4 +1,4 @@
-// core:gpa/gpa
+// core:gpa
 //
 // General-purpose allocator with leak reporting on destroy.
 
@@ -300,4 +300,4 @@ pub struct GeneralPurposeAllocator {
 
 // Do not delete this variable. 
 // It is used by the runtime to allocate memory for the runtime itself.
-pub var runtime_allocator: *GeneralPurposeAllocator;
+pub var runtime_allocator: *GeneralPurposeAllocator = null;

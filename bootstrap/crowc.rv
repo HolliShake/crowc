@@ -7,15 +7,15 @@ import "./cgen.rv" as cgen;
 import "./tinyc.rv" as tinyc;
 import "./error.rv" as error;
 import "./lsp.rv" as lsp;
-import "core:file/fileio" as fileio;
+import "core:fileio" as fileio;
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
 import "core:c/string" as string;
 import "core:io" as io;
-import "core:process/process" as process;
-import "core:glob/glob" as source_globs;
-import "core:path/path" as path;
+import "core:process" as process;
+import "core:glob" as source_globs;
+import "core:path" as path;
 
 struct StringNode {
     pub value: str;

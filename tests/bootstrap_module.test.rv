@@ -20,9 +20,9 @@ fn main(): i32 {
 
     if (!matches_and_free(
         modules.resolve_module_path_from(
-            "app.rv", "core:gpa/gpa", "/opt/crow"
+            "app.rv", "core:gpa", "/opt/crow"
         ),
-        "/opt/crow/core/gpa/gpa.rv"
+        "/opt/crow/core/gpa.rv"
     )) return 3;
 
     if (!matches_and_free(
@@ -33,8 +33,8 @@ fn main(): i32 {
     )) return 4;
 
     if (!matches_and_free(
-        modules.resolve_module_path("app.rv", "core:gpa/gpa"),
-        "core/gpa/gpa.rv"
+        modules.resolve_module_path("app.rv", "core:gpa"),
+        "core/gpa.rv"
     )) return 5;
 
     if (!matches_and_free(modules.module_name_from_path("λ.rv"), "λ")) return 6;

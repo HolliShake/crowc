@@ -1,9 +1,9 @@
-// core:path/path
+// core:path
 //
 // String-based path helpers for CROWC.
 //
 // Usage:
-//     import "core:path/path" as path;
+//     import "core:path" as path;
 //
 // Ownership: every function that returns a `str` returns a NEW heap
 // allocation (or null if allocation fails). Release it with

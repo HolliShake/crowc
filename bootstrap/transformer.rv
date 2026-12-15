@@ -6,12 +6,12 @@ import "./error.rv" as error;
 import "./parser.rv" as parser;
 import "./keyword.rv" as keyword;
 import "./module.rv" as modules;
-import "core:file/fileio" as fileio;
+import "core:fileio" as fileio;
 import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
 import "core:c/string" as string;
-import "core:path/path" as path;
+import "core:path" as path;
 import "core:string" as core_string;
 import "core:stringbuilder" as stringbuilder;
 
@@ -473,7 +473,7 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
         const builder: *stringbuilder.StringBuilder =
             new stringbuilder.StringBuilder {};
         if (!builder.append(state.pexe_path)
-            || !builder.append("/core/gpa/")
+            || !builder.append("/core/")
             || !builder.append(filename)) {
             builder.free();
             return null;
@@ -484,7 +484,7 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
     }
 
     const module_path: str = modules.resolve_module_path_from(
-        state.source_file.file_path, "core:gpa/gpa.rv", state.pexe_path
+        state.source_file.file_path, "core:gpa", state.pexe_path
     );
     if (module_path == null) return null;
 
@@ -521,7 +521,7 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
 
 fn is_gpa_module_source(state: *Transformer): bool {
     if (state == null || state.source_file == null) return false;
-    if (core_string.string_equal(state.source_file.file_path, "core/gpa/gpa.rv")) {
+    if (core_string.string_equal(state.source_file.file_path, "core/gpa.rv")) {
         return true;
     }
     const runtime_path: str = gpa_runtime_file_path(state, "gpa.rv");
@@ -600,7 +600,7 @@ fn append_virtual_gpa_import(state: *Transformer, alias: str): bool {
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     if (!builder.append(state.source_file.file_data)
-        || !builder.append("\nimport \"core:gpa/gpa\" as ")
+        || !builder.append("\nimport \"core:gpa\" as ")
         || !builder.append(alias)
         || !builder.append(";\n")) {
         builder.free();
@@ -687,7 +687,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                     return false;
                 }
                 const path_node: *ast.Ast = track_generated_ast(state, ast.create_terminal(
-                    ast.ast_str, 0, 0, "\"core:gpa/gpa\""
+                    ast.ast_str, 0, 0, "\"core:gpa\""
                 ));
                 const alias_node: *ast.Ast = track_generated_ast(state, ast.create_terminal(
                     ast.ast_idn, 0, 0, alias

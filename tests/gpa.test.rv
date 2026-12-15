@@ -1,4 +1,4 @@
-import "core:gpa/gpa" as gpa;
+import "core:gpa" as gpa;
 import "core:c/stdlib" as stdlib;
 
 struct RuntimeObject {
