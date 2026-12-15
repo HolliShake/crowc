@@ -1,0 +1,43 @@
+import "../bootstrap/module.rv" as modules;
+import "core:c/string" as string;
+import "core:c/stdlib" as stdlib;
+
+fn matches_and_free(value: str, expected: str): bool {
+    if (value == null) return false;
+    const matches: bool = string.strcmp(value, expected) == 0;
+    stdlib.free(value as *void);
+    return matches;
+}
+
+fn main(): i32 {
+    if (!matches_and_free(
+        modules.decode_string("\"\\u03bb.rv\""), "λ.rv"
+    )) return 1;
+    if (!matches_and_free(
+        modules.decode_string("\"\\U0001f600.rv\""), "😀.rv"
+    )) return 2;
+
+    if (!matches_and_free(
+        modules.resolve_module_path_from(
+            "app.rv", "core:gpa/gpa", "/opt/crow"
+        ),
+        "/opt/crow/core/gpa/gpa.rv"
+    )) return 3;
+
+    if (!matches_and_free(
+        modules.resolve_module_path_from(
+            "app.rv", "helpers.file:sub\\module", "/opt/crow"
+        ),
+        "/opt/crow/helpers/file/sub/module.rv"
+    )) return 4;
+
+    if (!matches_and_free(
+        modules.resolve_module_path("app.rv", "core:gpa/gpa"),
+        "core/gpa/gpa.rv"
+    )) return 5;
+
+    if (!matches_and_free(modules.module_name_from_path("λ.rv"), "λ")) return 6;
+    if (!matches_and_free(modules.module_name_from_path("2λ.rv"), "_2λ")) return 7;
+
+    return 0;
+}

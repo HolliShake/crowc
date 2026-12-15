@@ -212,15 +212,38 @@ fn append_literal_character(
     else if (value == '\f') append(builder, "\\f");
     else if (character && value == '\'') append(builder, "\\'");
     else if (!character && value == '"') append(builder, "\\\"");
-    else if ((value as i32) < 32 || (value as i32) == 127) {
+    else if (((value as i32) & 255) < 32 || ((value as i32) & 255) == 127) {
         append_char(builder, '\\');
-        const first_digit: i32 = (value as i32) / 64;
-        const second_digit: i32 = ((value as i32) / 8) % 8;
-        const third_digit: i32 = (value as i32) % 8;
+        const codepoint: i32 = (value as i32) & 255;
+        const first_digit: i32 = codepoint / 64;
+        const second_digit: i32 = (codepoint / 8) % 8;
+        const third_digit: i32 = codepoint % 8;
         append_char(builder, ('0' as i32 + first_digit) as char);
         append_char(builder, ('0' as i32 + second_digit) as char);
         append_char(builder, ('0' as i32 + third_digit) as char);
     } else append_char(builder, value);
+}
+
+fn append_literal_codepoint(
+    builder: *stringbuilder.StringBuilder,
+    codepoint: u64,
+    character: bool
+): void {
+    if (codepoint < 128) {
+        append_literal_character(builder, codepoint as char, character);
+    } else if (codepoint < 2048) {
+        append_char(builder, (192 | (codepoint >> 6)) as char);
+        append_char(builder, (128 | (codepoint & 63)) as char);
+    } else if (codepoint < 65536) {
+        append_char(builder, (224 | (codepoint >> 12)) as char);
+        append_char(builder, (128 | ((codepoint >> 6) & 63)) as char);
+        append_char(builder, (128 | (codepoint & 63)) as char);
+    } else {
+        append_char(builder, (240 | (codepoint >> 18)) as char);
+        append_char(builder, (128 | ((codepoint >> 12) & 63)) as char);
+        append_char(builder, (128 | ((codepoint >> 6) & 63)) as char);
+        append_char(builder, (128 | (codepoint & 63)) as char);
+    }
 }
 
 fn emit_literal_string(
@@ -255,14 +278,8 @@ fn emit_literal_string(
                     codepoint = codepoint * 16 + digit_value;
                     offset++;
                 }
-                if (codepoint < 128) {
-                    append_literal_character(builder, codepoint as char, character);
-                    index = index + count + 1;
-                    continue;
-                }
-                append_char(builder, '\\');
-                append_char(builder, value);
-                index++;
+                append_literal_codepoint(builder, codepoint, character);
+                index = index + count + 1;
                 continue;
             }
             if (value == 'n') value = '\n';
@@ -754,33 +771,34 @@ fn append_literal_compound(
     append_type(builder, node.data_type);
     append(builder, "){");
     let field: *ast.Ast = node.b;
-    if (field == null) append_char(builder, '0');
+    let wrote: bool = false;
     while (field != null) {
-        if (field != node.b) append(builder, ", ");
+        if (wrote) append(builder, ", ");
         append_char(builder, '.');
         append_name(generator, builder, field.a.value, field.a);
         append(builder, " = ");
         append_expression(generator, builder, field.b, true);
+        wrote = true;
         field = field.next;
     }
     if (node.data_type.kind == typetag.type_struct) {
         let data_field: *typetag.TypeField =
             node.data_type.fields as *typetag.TypeField;
-        let comma: bool = node.b != null;
         while (data_field != null) {
             if (data_field.data_type.kind != typetag.type_function
                 && has_special_default(data_field.data_type)
                 && !has_literal_field(node, data_field.name)) {
-                if (comma) append(builder, ", ");
+                if (wrote) append(builder, ", ");
                 append_char(builder, '.');
                 append(builder, data_field.name);
                 append(builder, " = ");
                 append_default_value(builder, data_field.data_type);
-                comma = true;
+                wrote = true;
             }
             data_field = data_field.next as *typetag.TypeField;
         }
     }
+    if (!wrote) append_char(builder, '0');
     append_char(builder, '}');
 }
 
@@ -2130,7 +2148,7 @@ fn generate_program_internal(
             append(body, "        exit(EXIT_FAILURE);\n    }\n");
             append(body, "    ");
             append(body, state.gpa_runtime_prefix);
-            append(body, "_GeneralPurposeAllocator_init(gpa_runtime_allocator);\n");
+            append(body, "_GeneralPurposeAllocator_construct(gpa_runtime_allocator);\n");
         }
         append(body, dependency_initializers);
         append(body, "    ");
@@ -2150,7 +2168,7 @@ fn generate_program_internal(
         if (state.gpa_runtime_required) {
             append(body, "    ");
             append(body, state.gpa_runtime_prefix);
-            append(body, "_GeneralPurposeAllocator_deinit(gpa_runtime_allocator);\n");
+            append(body, "_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);\n");
             append(body, "    free(gpa_runtime_allocator);\n");
             append(body, "    gpa_runtime_allocator = NULL;\n");
         }
@@ -2276,7 +2294,7 @@ pub fn generate(
         append(output, "_GeneralPurposeAllocator* gpa_runtime_allocator;\n");
         append(output, "void ");
         append(output, state.gpa_runtime_prefix);
-        append(output, "_GeneralPurposeAllocator_init(");
+        append(output, "_GeneralPurposeAllocator_construct(");
         append(output, state.gpa_runtime_prefix);
         append(output, "_GeneralPurposeAllocator*);\nvoid* ");
         append(output, state.gpa_runtime_prefix);
@@ -2288,7 +2306,7 @@ pub fn generate(
         append(output, state.gpa_runtime_prefix);
         append(output, "_GeneralPurposeAllocator*, void*);\nsize_t ");
         append(output, state.gpa_runtime_prefix);
-        append(output, "_GeneralPurposeAllocator_deinit(");
+        append(output, "_GeneralPurposeAllocator_destroy(");
         append(output, state.gpa_runtime_prefix);
         append(output, "_GeneralPurposeAllocator*);\n\n");
     }

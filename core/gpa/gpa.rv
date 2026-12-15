@@ -60,10 +60,6 @@ pub struct GeneralPurposeAllocator {
         }
     }
 
-    pub fn init(): void {
-        self.construct();
-    }
-
     fn bucket_index_for_size(size: usize): i32 {
         let index: usize = 0;
         while (index < GPA_NUM_BUCKETS) {
@@ -267,7 +263,7 @@ pub struct GeneralPurposeAllocator {
         return new_ptr;
     }
 
-    pub fn deinit(): usize {
+    pub fn destroy(): usize {
         let leaks: usize = 0;
         let header: *GpaAllocHeader = self.live_list;
         while (header != null) {
@@ -300,12 +296,8 @@ pub struct GeneralPurposeAllocator {
         string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
         return leaks;
     }
-
-    pub fn destroy(): usize {
-        return self.deinit();
-    }
 }
 
 // Do not delete this variable. 
 // It is used by the runtime to allocate memory for the runtime itself.
-let runtime_allocator: *GeneralPurposeAllocator;
+pub var runtime_allocator: *GeneralPurposeAllocator;

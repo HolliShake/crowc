@@ -32,6 +32,8 @@ pub struct Transformer {
     pub loop_depth: i32;
     pub switch_depth: i32;
     pub branch_depth: i32;
+    pub write_only_target: bool;
+    pub allocations: *scope.Allocation;
     pub error_message: str;
     pub error_message_owned: bool;
     pub error_line: i32;
@@ -40,6 +42,8 @@ pub struct Transformer {
     pub virtual_gpa_source_appended: bool;
     pub imports_loaded: bool;
     pub imports: *modules.Module;
+    pub module_cache_root: *Transformer;
+    pub module_cache: *modules.Module;
     pub generic_bindings: *typetag.TypeBinding;
     pub generic_bindings_fallback: *typetag.TypeBinding;
     pub error_type: *typetag.TypeTag;
@@ -206,6 +210,12 @@ fn collect_destroy(
     state.destroyed = true;
 
     scope.destroy(state.global_scope, destroyer);
+    let allocation: *scope.Allocation = state.allocations;
+    while (allocation != null) {
+        const next: *scope.Allocation = allocation.next;
+        allocation.free();
+        allocation = next;
+    }
     typetag.add_to_destroyer(destroyer, state.error_type);
     typetag.add_to_destroyer(destroyer, state.result_types);
     let owned_type: *typetag.TypeTag = state.owned_types;
@@ -252,6 +262,18 @@ fn collect_destroy(
         }
         module.free();
         module = next;
+    }
+    if (state.module_cache_root == state && state.module_cache != null) {
+        const root_module: *modules.Module = state.module_cache;
+        if (root_module.module_transformer == state) {
+            if (root_module.path != null) {
+                stdlib.free(root_module.path as *void);
+            }
+            if (root_module.module_name != null) {
+                stdlib.free(root_module.module_name as *void);
+            }
+            root_module.free();
+        }
     }
 
     let library: *LinkLibrary = state.link_libraries;
@@ -398,12 +420,39 @@ fn find_module(state: *Transformer, alias: str): *modules.Module {
 }
 
 fn find_module_by_path(state: *Transformer, path: str): *modules.Module {
-    let module: *modules.Module = state.imports;
+    if (state.module_cache_root == null) return null;
+    let module: *modules.Module = state.module_cache_root.module_cache;
     while (module != null) {
         if (core_string.string_equal(module.path, path)) return module;
-        module = module.next;
+        module = module.cache_next;
     }
     return null;
+}
+
+fn initialize_module_cache(state: *Transformer, program: *ast.Ast): bool {
+    if (state.module_cache_root != null) return true;
+    if (state.source_file == null || state.source_file.file_path == null) {
+        return false;
+    }
+    const root_path: str =
+        modules.normalize_module_path(state.source_file.file_path);
+    if (root_path == null) return false;
+    const root_name: str = modules.module_name_from_path(root_path);
+    if (root_name == null) {
+        stdlib.free(root_path as *void);
+        return false;
+    }
+    state.program = program;
+    const root_module: *modules.Module = new modules.Module {
+        path = root_path,
+        module_name = root_name,
+        program = program,
+        source_file = state.source_file,
+        module_transformer = state
+    };
+    state.module_cache_root = state;
+    state.module_cache = root_module;
+    return true;
 }
 
 fn append_module(state: *Transformer, module: *modules.Module): void {
@@ -432,8 +481,8 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
         return path;
     }
 
-    const module_path: str = modules.resolve_module_path(
-        state.source_file.file_path, "core:gpa/gpa.rv"
+    const module_path: str = modules.resolve_module_path_from(
+        state.source_file.file_path, "core:gpa/gpa.rv", state.pexe_path
     );
     if (module_path == null) return null;
 
@@ -499,8 +548,8 @@ fn program_has_gpa_import(state: *Transformer, program: *ast.Ast): bool {
         if (actual.kind == ast.ast_import_declaration && actual.a != null) {
             const import_path: str = modules.decode_string(actual.a.value);
             if (import_path != null) {
-                const resolved: str = modules.resolve_module_path(
-                    state.source_file.file_path, import_path
+                const resolved: str = modules.resolve_module_path_from(
+                    state.source_file.file_path, import_path, state.pexe_path
                 );
                 const matches: bool = core_string.string_equal(resolved, runtime_path);
                 stdlib.free(resolved as *void);
@@ -579,8 +628,8 @@ fn program_gpa_import_alias(state: *Transformer, program: *ast.Ast): str {
         if (actual.kind == ast.ast_import_declaration && actual.a != null) {
             const import_path: str = modules.decode_string(actual.a.value);
             if (import_path != null) {
-                const resolved: str = modules.resolve_module_path(
-                    state.source_file.file_path, import_path
+                const resolved: str = modules.resolve_module_path_from(
+                    state.source_file.file_path, import_path, state.pexe_path
                 );
                 const matches: bool = core_string.string_equal(resolved, runtime_path);
                 stdlib.free(resolved as *void);
@@ -598,6 +647,10 @@ fn program_gpa_import_alias(state: *Transformer, program: *ast.Ast): str {
 }
 
 pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
+    if (!initialize_module_cache(state, program)) {
+        set_error(state, null, "unable to initialize module cache");
+        return false;
+    }
     if (state.require_main) {
         if (is_gpa_module_source(state)) {
             state.gpa_runtime_prefix = "gpa";
@@ -682,8 +735,8 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 declaration = declaration.next;
                 continue;
             }
-            const path: str = modules.resolve_module_path(
-                state.source_file.file_path, import_path
+            const path: str = modules.resolve_module_path_from(
+                state.source_file.file_path, import_path, state.pexe_path
             );
             if (path == null) {
                 stdlib.free(import_path as *void);
@@ -761,6 +814,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             const module_state: *Transformer = create_transformer();
             module_state.require_main = false;
             module_state.pexe_path = state.pexe_path;
+            module_state.module_cache_root = state.module_cache_root;
             const module_source: *source_file.SourceFile = new source_file.SourceFile {
                 file_path = path,
                 file_data = module_file.file_data,
@@ -782,6 +836,8 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 owns_alias = owns_alias
             };
             append_module(state, module);
+            module.cache_next = state.module_cache_root.module_cache.cache_next;
+            state.module_cache_root.module_cache.cache_next = module;
             stdlib.free(import_path as *void);
             if (!load_imports(module_state, module_ast)) {
                 if (module_state.error_message != null) {
@@ -1125,12 +1181,52 @@ pub fn resolve_type(
 
     if (node.kind == ast.ast_member && node.a != null && node.a.kind == ast.ast_idn) {
         const module: *modules.Module = find_module(state, node.a.value);
-        if (module == null) return null;
+        if (module == null) {
+            set_error(state, node, "unsupported data type");
+            return null;
+        }
+        let declaration: *ast.Ast = module.program.a;
+        while (declaration != null) {
+            const actual: *ast.Ast = unwrap_public(declaration);
+            if (declaration_is_public(declaration)
+                && actual.kind == ast.ast_struct_declaration
+                && actual.c != null
+                && core_string.string_equal(actual.a.value, node.b.value)) {
+                const builder: *stringbuilder.StringBuilder =
+                    new stringbuilder.StringBuilder {};
+                if (!builder.append("generic struct '")
+                    || !builder.append(node.b.value)
+                    || !builder.append("' requires type arguments")) {
+                    builder.free();
+                    set_error(state, node, "generic struct requires type arguments");
+                } else {
+                    finish_error_builder(state, node, builder);
+                }
+                return null;
+            }
+            declaration = declaration.next;
+        }
         const module_state: *Transformer = module.module_transformer as *Transformer;
         const variable: *scope.Variable = scope.find_local(
             module_state.global_scope, node.b.value
         );
-        if (variable == null || !variable.is_public || !variable.is_type) return null;
+        if (variable == null || !variable.is_public || !variable.is_type
+            || (variable.data_type.kind != typetag.type_struct
+                && variable.data_type.kind != typetag.type_union)) {
+            const builder: *stringbuilder.StringBuilder =
+                new stringbuilder.StringBuilder {};
+            if (!builder.append("'")
+                || !builder.append(node.a.value)
+                || !builder.append(".")
+                || !builder.append(node.b.value)
+                || !builder.append("' is not a public struct or union")) {
+                builder.free();
+                set_error(state, node, "imported type is not a public struct or union");
+            } else {
+                finish_error_builder(state, node, builder);
+            }
+            return null;
+        }
         node.data_type = variable.data_type;
         return node.data_type;
     }
@@ -1479,6 +1575,286 @@ fn check_store(
     return true;
 }
 
+fn warn_allocation(
+    state: *Transformer,
+    allocation: *scope.Allocation,
+    reason: str
+): void {
+    if (allocation == null || allocation.freed || allocation.escaped
+        || allocation.warned || state.source_file == null) return;
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    if (!builder.append("reference count of 'new ")
+        || !builder.append(allocation.type_name)
+        || !builder.append("' is 0 and it can be freed: ")
+        || !builder.append(reason)) {
+        builder.free();
+        return;
+    }
+    const message: str = builder.to_string();
+    builder.free();
+    if (message == null) return;
+    allocation.warned = true;
+    error.emit_warning(
+        state.source_file, message, allocation.line, allocation.column
+    );
+    stdlib.free(message as *void);
+}
+
+fn unlink_variable_reference(
+    variable: *scope.Variable,
+    reference: *scope.AllocationReference
+): void {
+    let previous: *scope.AllocationReference = null;
+    let current: *scope.AllocationReference =
+        variable.allocations as *scope.AllocationReference;
+    while (current != null) {
+        if (current == reference) {
+            if (previous == null) {
+                variable.allocations = current.next_variable as *void;
+            }
+            else previous.next_variable = current.next_variable;
+            return;
+        }
+        previous = current;
+        current = current.next_variable;
+    }
+}
+
+fn unlink_allocation_reference(
+    allocation: *scope.Allocation,
+    reference: *scope.AllocationReference
+): void {
+    let previous: *scope.AllocationReference = null;
+    let current: *scope.AllocationReference =
+        allocation.holders as *scope.AllocationReference;
+    while (current != null) {
+        if (current == reference) {
+            if (previous == null) {
+                allocation.holders = current.next_allocation as *void;
+            }
+            else previous.next_allocation = current.next_allocation;
+            return;
+        }
+        previous = current;
+        current = current.next_allocation;
+    }
+}
+
+fn release_reference(
+    state: *Transformer,
+    reference: *scope.AllocationReference,
+    reason: str
+): void {
+    if (reference == null) return;
+    const allocation: *scope.Allocation = reference.allocation;
+    unlink_variable_reference(reference.variable, reference);
+    unlink_allocation_reference(allocation, reference);
+    reference.free();
+    if (allocation.holders == null) warn_allocation(state, allocation, reason);
+}
+
+fn value_has_allocation(
+    value: *ast.Ast,
+    allocation: *scope.Allocation
+): bool {
+    if (value == null || allocation == null) return false;
+    if (value.kind == ast.ast_new) {
+        return value.allocation as *scope.Allocation == allocation;
+    }
+    if (value.kind == ast.ast_idn && value.variable != null) {
+        let reference: *scope.AllocationReference =
+            value.variable.allocations as *scope.AllocationReference;
+        while (reference != null) {
+            if (reference.allocation == allocation) return true;
+            reference = reference.next_variable;
+        }
+        return false;
+    }
+    if (value.kind == ast.ast_parenthesized || value.kind == ast.ast_cast) {
+        return value_has_allocation(value.a, allocation);
+    }
+    if (value.kind == ast.ast_ternary) {
+        return value_has_allocation(value.b, allocation)
+            || value_has_allocation(value.c, allocation);
+    }
+    if (value.kind == ast.ast_assig) {
+        return value_has_allocation(value.b, allocation);
+    }
+    return false;
+}
+
+fn is_identifier_target(value: *ast.Ast): bool {
+    if (value == null) return false;
+    if (value.kind == ast.ast_idn) return true;
+    if (value.kind == ast.ast_parenthesized) {
+        return is_identifier_target(value.a);
+    }
+    return false;
+}
+
+fn identifier_target(value: *ast.Ast): *scope.Variable {
+    if (value == null) return null;
+    if (value.kind == ast.ast_idn) return value.variable;
+    if (value.kind == ast.ast_parenthesized) return identifier_target(value.a);
+    return null;
+}
+
+fn bind_allocation(
+    variable: *scope.Variable,
+    allocation: *scope.Allocation
+): void {
+    let reference: *scope.AllocationReference =
+        variable.allocations as *scope.AllocationReference;
+    while (reference != null) {
+        if (reference.allocation == allocation) return;
+        reference = reference.next_variable;
+    }
+    const added: *scope.AllocationReference = new scope.AllocationReference {
+        variable = variable,
+        allocation = allocation,
+        next_variable = variable.allocations as *scope.AllocationReference,
+        next_allocation = allocation.holders as *scope.AllocationReference
+    };
+    variable.allocations = added as *void;
+    allocation.holders = added as *void;
+    allocation.ever_held = true;
+}
+
+fn mark_value(
+    state: *Transformer,
+    value: *ast.Ast,
+    variable: *scope.Variable,
+    mode: i32
+): void {
+    if (value == null) return;
+    if (value.kind == ast.ast_new) {
+        const allocation: *scope.Allocation = value.allocation as *scope.Allocation;
+        if (allocation != null) {
+            if (mode == 1 && variable != null) bind_allocation(variable, allocation);
+            if (mode == 2) allocation.escaped = true;
+            if (mode == 3) allocation.freed = true;
+        }
+        return;
+    }
+    if (value.kind == ast.ast_idn && value.variable != null) {
+        let reference: *scope.AllocationReference =
+            value.variable.allocations as *scope.AllocationReference;
+        while (reference != null) {
+            const allocation: *scope.Allocation = reference.allocation;
+            if (mode == 1 && variable != null) bind_allocation(variable, allocation);
+            if (mode == 2) allocation.escaped = true;
+            if (mode == 3) allocation.freed = true;
+            reference = reference.next_variable;
+        }
+        return;
+    }
+    if (value.kind == ast.ast_parenthesized || value.kind == ast.ast_cast) {
+        mark_value(state, value.a, variable, mode);
+    } else if (value.kind == ast.ast_ternary) {
+        mark_value(state, value.b, variable, mode);
+        mark_value(state, value.c, variable, mode);
+    } else if (value.kind == ast.ast_assig) {
+        mark_value(state, value.b, variable, mode);
+    }
+}
+
+fn bind_allocations(
+    state: *Transformer,
+    variable: *scope.Variable,
+    value: *ast.Ast,
+    strong: bool
+): void {
+    if (strong) {
+        let reference: *scope.AllocationReference =
+            variable.allocations as *scope.AllocationReference;
+        while (reference != null) {
+            const next: *scope.AllocationReference = reference.next_variable;
+            if (!value_has_allocation(value, reference.allocation)) {
+                const reason: *stringbuilder.StringBuilder =
+                    new stringbuilder.StringBuilder {};
+                if (reason.append("'")
+                    && reason.append(variable.name)
+                    && reason.append("' was its last reference and has been reassigned")) {
+                    const message: str = reason.to_string();
+                    reason.free();
+                    if (message != null) {
+                        release_reference(state, reference, message);
+                        stdlib.free(message as *void);
+                    }
+                } else reason.free();
+            }
+            reference = next;
+        }
+    }
+    mark_value(state, value, variable, 1);
+}
+
+fn close_scope(state: *Transformer, current_scope: *scope.Scope): void {
+    if (current_scope == null) return;
+    let variable: *scope.Variable = current_scope.variables;
+    while (variable != null) {
+        if (variable.file_name == null && !variable.is_parameter) {
+            if (!variable.is_used && state.source_file != null) {
+                const builder: *stringbuilder.StringBuilder =
+                    new stringbuilder.StringBuilder {};
+                let ok: bool = true;
+                if (variable.is_assigned) {
+                    ok = builder.append("variable '")
+                        && builder.append(variable.name)
+                        && builder.append("' is assigned but its value is never used");
+                } else {
+                    ok = builder.append("unused variable '")
+                        && builder.append(variable.name)
+                        && builder.append("'");
+                }
+                if (ok) {
+                    const message: str = builder.to_string();
+                    if (message != null) {
+                        error.emit_warning(
+                            state.source_file, message, variable.line, variable.column
+                        );
+                        stdlib.free(message as *void);
+                    }
+                }
+                builder.free();
+            }
+            let reference: *scope.AllocationReference =
+                variable.allocations as *scope.AllocationReference;
+            while (reference != null) {
+                const next: *scope.AllocationReference = reference.next_variable;
+                const builder: *stringbuilder.StringBuilder =
+                    new stringbuilder.StringBuilder {};
+                if (builder.append("'")
+                    && builder.append(variable.name)
+                    && builder.append("' was its last reference and goes out of scope")) {
+                    const reason: str = builder.to_string();
+                    builder.free();
+                    if (reason != null) {
+                        release_reference(state, reference, reason);
+                        stdlib.free(reason as *void);
+                    }
+                } else {
+                    builder.free();
+                    release_reference(state, reference, "local variable goes out of scope");
+                }
+                reference = next;
+            }
+        }
+        variable = variable.next;
+    }
+}
+
+fn report_unreferenced_allocations(state: *Transformer): void {
+    let allocation: *scope.Allocation = state.allocations;
+    while (allocation != null) {
+        if (!allocation.ever_held) {
+            warn_allocation(state, allocation, "no variable ever refers to it");
+        }
+        allocation = allocation.next;
+    }
+}
+
 fn visit_expression_list(
     state: *Transformer,
     current_scope: *scope.Scope,
@@ -1678,6 +2054,11 @@ fn specialize_generic_method(
         method.parameters as *typetag.FunctionParameter;
     if (parameter != null) parameter = parameter.next as *typetag.FunctionParameter;
     let argument: *ast.Ast = call.b;
+    let escaped_argument: *ast.Ast = call.b;
+    while (escaped_argument != null) {
+        mark_value(state, escaped_argument, null, 2);
+        escaped_argument = escaped_argument.next;
+    }
     while (parameter != null && argument != null) {
         if (!infer_method_type(parameter.data_type, argument.data_type, bindings)) {
             free_type_bindings(bindings);
@@ -1879,6 +2260,11 @@ fn transform_imported_call(
         return null;
     }
     if (!visit_expression_list(state, current_scope, call.b)) return null;
+    let escaped_argument: *ast.Ast = call.b;
+    while (escaped_argument != null) {
+        mark_value(state, escaped_argument, null, 2);
+        escaped_argument = escaped_argument.next;
+    }
     let parameter: *typetag.FunctionParameter =
         variable.data_type.parameters as *typetag.FunctionParameter;
     let argument: *ast.Ast = call.b;
@@ -2052,6 +2438,7 @@ fn transform_method_call(
             set_error(state, receiver, "cannot call 'set': the array is not assignable");
             return null;
         }
+        mark_value(state, call.b.next, null, 2);
         member.a = receiver;
         call.array_helper = "set";
         call.data_type = tracked_named_type(state, keyword.key_bool);
@@ -2079,6 +2466,9 @@ fn transform_method_call(
             && state.current_method_owner != owner)) {
         set_error(state, member.b, "method does not exist or is private");
         return null;
+    }
+    if (core_string.string_equal(member.b.value, "free")) {
+        mark_value(state, receiver, null, 3);
     }
     if (method.generic_parameters != null) {
         method = specialize_generic_method(
@@ -2163,6 +2553,7 @@ fn transform_struct_literal(
         }
         if (transform_expression(state, current_scope, item.b) == null
             || !check_store(state, field.data_type, item.b)) return null;
+        mark_value(state, item.b, null, 2);
         item.a.data_type = field.data_type;
         item.data_type = field.data_type;
         item = item.next;
@@ -2251,6 +2642,14 @@ pub fn transform_expression(
     if (node.kind == ast.ast_new) {
         if (transform_expression(state, current_scope, node.a) == null) return null;
         node.data_type = tracked_pointer_type(state, node.a.data_type);
+        const allocation: *scope.Allocation = new scope.Allocation {
+            type_name = node.a.data_type.name,
+            line = node.line,
+            column = node.column,
+            next = state.allocations
+        };
+        state.allocations = allocation;
+        node.allocation = allocation as *void;
         return node;
     }
     if (node.kind == ast.ast_member) {
@@ -2314,7 +2713,12 @@ pub fn transform_expression(
             node.owns_value = true;
             builder.free();
         }
-        variable.is_used = true;
+        if (state.write_only_target) {
+            variable.is_assigned = true;
+        } else {
+            variable.is_used = true;
+        }
+        node.variable = variable;
         return node;
     }
     if (node.kind == ast.ast_parenthesized) {
@@ -2373,12 +2777,22 @@ pub fn transform_expression(
         return node;
     }
     if (node.kind >= ast.ast_binmul && node.kind <= ast.ast_logor) {
-        if (transform_expression(state, current_scope, node.a) == null
-            || transform_expression(state, current_scope, node.b) == null) return null;
+        if (transform_expression(state, current_scope, node.a) == null) return null;
+        const short_circuit: bool =
+            node.kind == ast.ast_logand || node.kind == ast.ast_logor;
+        if (short_circuit) state.branch_depth++;
+        const right: *ast.Ast = transform_expression(state, current_scope, node.b);
+        if (short_circuit) state.branch_depth--;
+        if (right == null) return null;
         return visit_binary_expression(state, node);
     }
     if (is_assignment(node.kind)) {
-        if (transform_expression(state, current_scope, node.a) == null
+        const simple_identifier: bool =
+            node.kind == ast.ast_assig && is_identifier_target(node.a);
+        state.write_only_target = simple_identifier;
+        const target: *ast.Ast = transform_expression(state, current_scope, node.a);
+        state.write_only_target = false;
+        if (target == null
             || transform_expression(state, current_scope, node.b) == null) return null;
         if (node.a.is_const) {
             set_error(state, node.a, "cannot assign to a constant");
@@ -2386,6 +2800,15 @@ pub fn transform_expression(
         }
         if (node.kind == ast.ast_assig) {
             if (!check_store(state, node.a.data_type, node.b)) return null;
+            const variable: *scope.Variable = identifier_target(node.a);
+            if (variable != null && variable.file_name == null) {
+                bind_allocations(
+                    state, variable, node.b,
+                    state.branch_depth == variable.branch_depth
+                );
+            } else {
+                mark_value(state, node.b, null, 2);
+            }
         } else if (is_integer_operator(node.kind)) {
             if (!is_integer(node.a.data_type) || !is_integer(node.b.data_type)) {
                 set_error(state, node, "compound bitwise assignment requires integers");
@@ -2405,13 +2828,23 @@ pub fn transform_expression(
             set_error(state, node, "invalid type cast");
             return null;
         }
+        if ((node.a.data_type.kind == typetag.type_pointer
+                || node.a.data_type.kind == typetag.type_str)
+            && node.data_type.kind != typetag.type_pointer
+            && node.data_type.kind != typetag.type_str) {
+            mark_value(state, node.a, null, 2);
+        }
         node.b.data_type = node.data_type;
         return node;
     }
     if (node.kind == ast.ast_ternary) {
         if (transform_expression(state, current_scope, node.a) == null
-            || transform_expression(state, current_scope, node.b) == null
-            || transform_expression(state, current_scope, node.c) == null) return null;
+            ) return null;
+        state.branch_depth++;
+        const true_value: *ast.Ast = transform_expression(state, current_scope, node.b);
+        const false_value: *ast.Ast = transform_expression(state, current_scope, node.c);
+        state.branch_depth--;
+        if (true_value == null || false_value == null) return null;
         if (!is_scalar(node.a.data_type)
             || !typetag.same_type(node.b.data_type, node.c.data_type)) {
             set_error(state, node, "invalid ternary condition or branch types");
@@ -2436,12 +2869,17 @@ pub fn transform_expression(
         }
         if (transform_expression(state, current_scope, node.a) == null
             || !visit_expression_list(state, current_scope, node.b)) return null;
+        let argument: *ast.Ast = node.b;
+        while (argument != null) {
+            mark_value(state, argument, null, 2);
+            argument = argument.next;
+        }
         if (node.a.data_type.kind != typetag.type_function) {
             set_error(state, node, "expression is not callable");
             return null;
         }
         let parameter: *typetag.FunctionParameter = node.a.data_type.parameters as *typetag.FunctionParameter;
-        let argument: *ast.Ast = node.b;
+        argument = node.b;
         while (parameter != null && argument != null) {
             if (!check_store(state, parameter.data_type, argument)) return null;
             parameter = parameter.next as *typetag.FunctionParameter;
@@ -2777,6 +3215,11 @@ fn transform_local_declaration(
             set_error(state, item.a, "duplicate declaration in scope");
             return false;
         }
+        const variable: *scope.Variable = scope.find_local(current_scope, item.a.value);
+        variable.line = item.a.line;
+        variable.column = item.a.column;
+        variable.branch_depth = state.branch_depth;
+        if (item.c != null) bind_allocations(state, variable, item.c, true);
         item = item.next;
     }
     return true;
@@ -2816,10 +3259,14 @@ fn transform_branch(
         || branch.kind == ast.ast_expression_statement
         || branch.kind == ast.ast_empty_statement) {
         const branch_scope: *scope.Scope = create_scope(parent_scope);
-        return transform_statement(state, branch_scope, branch);
+        const ok: bool = transform_statement(state, branch_scope, branch);
+        if (ok) close_scope(state, branch_scope);
+        return ok;
     }
     const branch_scope: *scope.Scope = create_scope(parent_scope);
-    return visit_expression_list(state, branch_scope, branch);
+    const ok: bool = visit_expression_list(state, branch_scope, branch);
+    if (ok) close_scope(state, branch_scope);
+    return ok;
 }
 
 pub fn transform_statement(
@@ -2855,6 +3302,7 @@ pub fn transform_statement(
             if (transform_expression(state, current_scope, node.a) == null) {
                 return false;
             }
+            mark_value(state, node.a, null, 2);
             if (typetag.same_type(node.a.data_type, state.error_type)) {
                 node.result_wrap = true;
                 node.result_is_error = true;
@@ -2872,13 +3320,16 @@ pub fn transform_statement(
             node.data_type = state.return_type;
             return true;
         }
-        return transform_expression(state, current_scope, node.a) != null
-            && check_store(state, state.return_type, node.a);
+        if (transform_expression(state, current_scope, node.a) == null
+            || !check_store(state, state.return_type, node.a)) return false;
+        mark_value(state, node.a, null, 2);
+        return true;
     }
     if (node.kind == ast.ast_block_statement) {
-        return transform_statement_list(
-            state, create_scope(current_scope), node.a
-        );
+        const block_scope: *scope.Scope = create_scope(current_scope);
+        const ok: bool = transform_statement_list(state, block_scope, node.a);
+        if (ok) close_scope(state, block_scope);
+        return ok;
     }
     if (node.kind == ast.ast_if_statement) {
         if (transform_expression(state, current_scope, node.a) == null) return false;
@@ -2894,10 +3345,11 @@ pub fn transform_statement(
     }
     if (node.kind == ast.ast_while_statement || node.kind == ast.ast_do_while_statement) {
         state.loop_depth++;
-        state.branch_depth++;
         let ok: bool = true;
         if (node.kind == ast.ast_do_while_statement) {
+            state.branch_depth++;
             ok = transform_branch(state, current_scope, node.a);
+            state.branch_depth--;
             if (ok) ok = transform_expression(state, current_scope, node.b) != null;
         } else {
             ok = transform_expression(state, current_scope, node.a) != null;
@@ -2905,16 +3357,18 @@ pub fn transform_statement(
                 set_error(state, node.a, "loop condition must be a scalar");
                 ok = false;
             }
-            if (ok) ok = transform_branch(state, current_scope, node.b);
+            if (ok) {
+                state.branch_depth++;
+                ok = transform_branch(state, current_scope, node.b);
+                state.branch_depth--;
+            }
         }
-        state.branch_depth--;
         state.loop_depth--;
         return ok;
     }
     if (node.kind == ast.ast_for_statement) {
         const loop_scope: *scope.Scope = create_scope(current_scope);
         state.loop_depth++;
-        state.branch_depth++;
         let ok: bool = true;
         if (node.a != null) {
             if (node.a.kind == ast.ast_var_declaration
@@ -2925,6 +3379,7 @@ pub fn transform_statement(
                 ok = transform_expression(state, loop_scope, node.a) != null;
             }
         }
+        state.branch_depth++;
         if (ok && node.b != null) {
             ok = transform_expression(state, loop_scope, node.b) != null;
             if (ok && !is_scalar(node.b.data_type)) {
@@ -2935,9 +3390,14 @@ pub fn transform_statement(
         if (ok && node.c != null) {
             ok = transform_expression(state, loop_scope, node.c) != null;
         }
-        if (ok) ok = transform_branch(state, loop_scope, node.d);
         state.branch_depth--;
+        if (ok) {
+            state.branch_depth++;
+            ok = transform_branch(state, loop_scope, node.d);
+            state.branch_depth--;
+        }
         state.loop_depth--;
+        if (ok) close_scope(state, loop_scope);
         return ok;
     }
     if (node.kind == ast.ast_switch_statement) {
@@ -2949,18 +3409,28 @@ pub fn transform_statement(
         state.switch_depth++;
         let switch_case: *ast.Ast = node.b;
         while (switch_case != null) {
-            if (!visit_expression_list(state, current_scope, switch_case.a)
-                || !transform_statement_list(
-                    state, create_scope(current_scope), switch_case.b
-                )) {
+            if (!visit_expression_list(state, current_scope, switch_case.a)) {
+                state.switch_depth--;
+                return false;
+            }
+            state.branch_depth++;
+            const case_scope: *scope.Scope = create_scope(current_scope);
+            const case_ok: bool =
+                transform_statement_list(state, case_scope, switch_case.b);
+            state.branch_depth--;
+            if (case_ok) close_scope(state, case_scope);
+            if (!case_ok) {
                 state.switch_depth--;
                 return false;
             }
             switch_case = switch_case.next;
         }
-        const default_ok: bool = transform_statement_list(
-            state, create_scope(current_scope), node.c
-        );
+        state.branch_depth++;
+        const default_scope: *scope.Scope = create_scope(current_scope);
+        const default_ok: bool =
+            transform_statement_list(state, default_scope, node.c);
+        state.branch_depth--;
+        if (default_ok) close_scope(state, default_scope);
         state.switch_depth--;
         return default_ok;
     }
@@ -3005,6 +3475,7 @@ fn transform_function_body(
             set_error(state, declaration, "unable to register method receiver");
             return false;
         }
+        scope.find_local(function_scope, "self").is_parameter = true;
         parameter_type = parameter_type.next as *typetag.FunctionParameter;
     }
     while (parameter != null && parameter_type != null) {
@@ -3018,6 +3489,9 @@ fn transform_function_body(
             set_error(state, parameter.a, "duplicate function parameter");
             return false;
         }
+        scope.find_local(function_scope, parameter.a.value).is_parameter = true;
+        scope.find_local(function_scope, parameter.a.value).line = parameter.a.line;
+        scope.find_local(function_scope, parameter.a.value).column = parameter.a.column;
         parameter.data_type = parameter_type.data_type;
         parameter = parameter.next;
         parameter_type = parameter_type.next as *typetag.FunctionParameter;
@@ -3025,6 +3499,7 @@ fn transform_function_body(
     state.return_type = function_type.return_type;
     const ok: bool = transform_statement_list(state, function_scope, declaration.d);
     state.return_type = null;
+    if (ok) close_scope(state, function_scope);
     if (ok && function_type.return_type.kind != typetag.type_void
         && !statement_list_returns(declaration.d)) {
         set_error(state, declaration.a, "function does not return on every path");
@@ -3189,6 +3664,7 @@ pub fn transform_registered_bodies(
                 if (item.c != null
                     && (transform_expression(state, state.global_scope, item.c) == null
                         || !check_store(state, item.data_type, item.c))) return false;
+                if (item.c != null) mark_value(state, item.c, null, 2);
                 item = item.next;
             }
         }
@@ -3207,6 +3683,7 @@ pub fn transform_registered_bodies(
         }
         declaration = declaration.next;
     }
+    report_unreferenced_allocations(state);
     return true;
 }
 

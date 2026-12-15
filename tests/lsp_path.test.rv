@@ -1,0 +1,19 @@
+import "core:c/stdlib" as stdlib;
+import "core:c/string" as string;
+import "../bootstrap/lsp" as lsp;
+
+fn expect_path(uri: str, expected: str): void {
+    const path: str = lsp.path_from_uri(uri);
+    if (path == null || string.strcmp(path, expected) != 0) stdlib.abort();
+    stdlib.free(path);
+}
+
+fn main(): void {
+    expect_path("https://example.test/a%20b", "https://example.test/a%20b");
+    expect_path("file:///home/user/a%20b.rv", "/home/user/a b.rv");
+    expect_path("file://localhost/home/user/a%20b.rv", "/home/user/a b.rv");
+    expect_path("file://remote.example/work/a%20b.rv", "//remote.example/work/a b.rv");
+    expect_path("file:/home/user/a%2Fb.rv", "/home/user/a/b.rv");
+    expect_path("file://localhost", ".");
+    expect_path("file:///home//user/./folder/", "/home/user/folder");
+}

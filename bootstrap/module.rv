@@ -17,6 +17,7 @@ pub struct Module {
     pub owns_contents: bool;
     pub owns_alias: bool;
     pub next: *Module;
+    pub cache_next: *Module;
 }
 
 struct PathPart {
@@ -165,6 +166,10 @@ fn normalize_path(path: str): str {
     return result;
 }
 
+pub fn normalize_module_path(path: str): str {
+    return normalize_path(path);
+}
+
 fn has_rv_extension(path: str): bool {
     const length: usize = string.strlen(path);
     if (length < 3) return false;
@@ -186,6 +191,56 @@ pub fn decode_string(token: str): str {
         if (value == '\\' && index + 2 < length) {
             index++;
             const escaped: char = token[index];
+            if (escaped == 'u' || escaped == 'U') {
+                let digit_count: usize = 4;
+                if (escaped == 'U') digit_count = 8;
+                let codepoint: u32 = 0;
+                let digit_index: usize = 0;
+                while (digit_index < digit_count) {
+                    const digit_position: usize = index + digit_index + 1;
+                    if (digit_position >= length - 1) {
+                        builder.free();
+                        return null;
+                    }
+                    const digit: char = token[digit_position];
+                    let digit_value: i32 = -1;
+                    if (digit >= '0' && digit <= '9') {
+                        digit_value = digit as i32 - '0' as i32;
+                    } else if (digit >= 'a' && digit <= 'f') {
+                        digit_value = digit as i32 - 'a' as i32 + 10;
+                    } else if (digit >= 'A' && digit <= 'F') {
+                        digit_value = digit as i32 - 'A' as i32 + 10;
+                    }
+                    if (digit_value < 0) {
+                        builder.free();
+                        return null;
+                    }
+                    codepoint = codepoint * 16 + digit_value as u32;
+                    digit_index++;
+                }
+                let appended: bool = false;
+                if (codepoint < 128) {
+                    appended = builder.append_char(codepoint as char);
+                } else if (codepoint < 2048) {
+                    appended = builder.append_char((192 | (codepoint >> 6)) as char)
+                        && builder.append_char((128 | (codepoint & 63)) as char);
+                } else if (codepoint < 65536) {
+                    appended = builder.append_char((224 | (codepoint >> 12)) as char)
+                        && builder.append_char((128 | ((codepoint >> 6) & 63)) as char)
+                        && builder.append_char((128 | (codepoint & 63)) as char);
+                } else {
+                    appended = builder.append_char((240 | (codepoint >> 18)) as char)
+                        && builder.append_char((128 | ((codepoint >> 12) & 63)) as char)
+                        && builder.append_char((128 | ((codepoint >> 6) & 63)) as char)
+                        && builder.append_char((128 | (codepoint & 63)) as char);
+                }
+                if (!appended) {
+                    builder.free();
+                    return null;
+                }
+                index = index + digit_count + 1;
+                continue;
+            }
             if (escaped == 'n') value = '\n';
             else if (escaped == 't') value = '\t';
             else if (escaped == 'r') value = '\r';
@@ -221,31 +276,41 @@ pub fn module_name_from_path(path: str): str {
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     index = start;
-    if (!((path[index] >= 'a' && path[index] <= 'z')
-        || (path[index] >= 'A' && path[index] <= 'Z')
-        || path[index] == '_')) {
+    let codepoint: u32 = parser.identifier_codepoint_at(path, index);
+    let width: usize = parser.identifier_width_at(path, index);
+    if (!parser.identifier_start_codepoint(codepoint)
+        && parser.identifier_part_codepoint(codepoint)) {
         if (!builder.append_char('_')) {
             builder.free();
             return null;
         }
-        if (!((path[index] >= '0' && path[index] <= '9')
-            || path[index] == '.')) index++;
     }
+    let byte_index: usize = 0;
+    while (byte_index < width && index + byte_index < end) {
+        if (!builder.append_char(path[index + byte_index])) {
+            builder.free();
+            return null;
+        }
+        byte_index++;
+    }
+    index = index + width;
     while (index < end) {
-        const character: char = path[index];
-        if ((character >= 'a' && character <= 'z')
-            || (character >= 'A' && character <= 'Z')
-            || (character >= '0' && character <= '9')
-            || character == '_') {
-            if (!builder.append_char(character)) {
-                builder.free();
-                return null;
+        codepoint = parser.identifier_codepoint_at(path, index);
+        width = parser.identifier_width_at(path, index);
+        if (parser.identifier_part_codepoint(codepoint)) {
+            byte_index = 0;
+            while (byte_index < width && index + byte_index < end) {
+                if (!builder.append_char(path[index + byte_index])) {
+                    builder.free();
+                    return null;
+                }
+                byte_index++;
             }
         } else if (!builder.append_char('_')) {
             builder.free();
             return null;
         }
-        index++;
+        index = index + width;
     }
     let name: str = builder.to_string();
     builder.free();
@@ -291,18 +356,48 @@ pub fn default_alias(spec: str): str {
     return name;
 }
 
-pub fn resolve_module_path(importer_path: str, spec: str): str {
+pub fn resolve_module_path_from(
+    importer_path: str,
+    spec: str,
+    executable_directory: str
+): str {
     if (importer_path == null || spec == null) return null;
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     const length: usize = string.strlen(spec);
     let index: usize = 0;
-    if (length >= 5 && string.strncmp(spec, "core:", 5) == 0) {
-        if (!builder.append("core/")) {
+    let colon_index: usize = 0;
+    while (colon_index < length && spec[colon_index] != ':') colon_index++;
+    if (colon_index < length) {
+        if (executable_directory != null) {
+            if (!builder.append(executable_directory)) {
+                builder.free();
+                return null;
+            }
+            const directory_length: usize = string.strlen(executable_directory);
+            if (directory_length > 0
+                && executable_directory[directory_length - 1] != '/'
+                && executable_directory[directory_length - 1] != '\\'
+                && !builder.append_char('/')) {
+                builder.free();
+                return null;
+            }
+        }
+        index = 0;
+        while (index < colon_index) {
+            let character: char = spec[index];
+            if (character == '.' || character == '\\') character = '/';
+            if (!builder.append_char(character)) {
+                builder.free();
+                return null;
+            }
+            index++;
+        }
+        if (!builder.append_char('/')) {
             builder.free();
             return null;
         }
-        index = 5;
+        index = colon_index + 1;
         while (index < length) {
             let character: char = spec[index];
             if (character == '\\') character = '/';
@@ -367,4 +462,8 @@ pub fn resolve_module_path(importer_path: str, spec: str): str {
     if (source_path != path) stdlib.free(source_path as *void);
     stdlib.free(path as *void);
     return normalized_path;
+}
+
+pub fn resolve_module_path(importer_path: str, spec: str): str {
+    return resolve_module_path_from(importer_path, spec, null);
 }

@@ -1,0 +1,27 @@
+import "../bootstrap/parser.rv" as parser;
+import "../bootstrap/token.rv" as tokens;
+import "core:c/string" as string;
+
+fn main(): i32 {
+    const source: str = "λ́2";
+    const state: *parser.Parser = parser.parser(source);
+    const unicode_token_matches: bool = state.lookahead != null
+        && state.lookahead.kind == tokens.token_idn
+        && string.strcmp(state.lookahead.value, source) == 0
+        && state.index == 5;
+    parser.destroy(state);
+    if (!unicode_token_matches) return 1;
+
+    const declaration: *parser.Parser =
+        parser.parser("fn λ́(): i32 { return 0; }");
+    const declaration_parsed: bool = parser.parse(declaration) != null;
+    parser.destroy(declaration);
+    if (!declaration_parsed) return 2;
+
+    const invalid_start: *parser.Parser = parser.parser("́name");
+    const invalid_start_rejected: bool = invalid_start.lookahead.kind != tokens.token_idn
+        && invalid_start.error != null;
+    parser.destroy(invalid_start);
+    if (!invalid_start_rejected) return 3;
+    return 0;
+}

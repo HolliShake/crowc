@@ -75,6 +75,123 @@ fn append_codepoint(builder: *stringbuilder.StringBuilder, value: i32): bool {
     return builder.append_char((0x80 | (value & 0x3f)) as char);
 }
 
+fn normalize_file_path(path: str): str {
+    const length: usize = string.strlen(path);
+    const normalized: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    let at: usize = 0;
+    let leading_slashes: usize = 0;
+    while (at < length && path[at] == '/') {
+        leading_slashes++;
+        at++;
+    }
+    if (leading_slashes == 2) normalized.append("//");
+    else if (leading_slashes > 0) normalized.append("/");
+
+    while (at < length) {
+        const start: usize = at;
+        while (at < length && path[at] != '/') at++;
+        const segment_length: usize = at - start;
+        if (segment_length > 0
+            && !(segment_length == 1 && path[start] == '.')) {
+            if (normalized.length() > 0
+                && normalized.char_at(normalized.length() - 1) != '/') {
+                normalized.append_char('/');
+            }
+            let index: usize = start;
+            while (index < at) {
+                normalized.append_char(path[index]);
+                index++;
+            }
+        }
+        while (at < length && path[at] == '/') at++;
+    }
+
+    if (normalized.is_empty()) normalized.append(".");
+    const result: str = normalized.to_string();
+    normalized.free();
+    return result;
+}
+
+pub fn path_from_uri(uri: str): str {
+    if (uri == null) return null;
+    const length: usize = string.strlen(uri);
+    const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    if (length < 5
+        || (uri[0] != 'f' && uri[0] != 'F')
+        || (uri[1] != 'i' && uri[1] != 'I')
+        || (uri[2] != 'l' && uri[2] != 'L')
+        || (uri[3] != 'e' && uri[3] != 'E')
+        || uri[4] != ':') {
+        builder.append(uri);
+        const unchanged: str = builder.to_string();
+        builder.free();
+        return unchanged;
+    }
+
+    let path_start: usize = 5;
+    let host_start: usize = 0;
+    let host_end: usize = 0;
+    let has_authority: bool = false;
+    if (path_start + 1 < length && uri[path_start] == '/' && uri[path_start + 1] == '/') {
+        has_authority = true;
+        host_start = path_start + 2;
+        host_end = host_start;
+        while (host_end < length
+            && uri[host_end] != '/'
+            && uri[host_end] != '?'
+            && uri[host_end] != '#') host_end++;
+        path_start = host_end;
+    }
+
+    let path_end: usize = path_start;
+    while (path_end < length && uri[path_end] != '?' && uri[path_end] != '#') path_end++;
+
+    if (has_authority) {
+        let is_localhost: bool = host_end - host_start == 9;
+        if (is_localhost) {
+            const localhost: str = "localhost";
+            let index: usize = 0;
+            while (index < 9 && is_localhost) {
+                if (uri[host_start + index] != localhost[index]) is_localhost = false;
+                index++;
+            }
+        }
+        if (host_end > host_start && !is_localhost) {
+            builder.append("//");
+            let host_index: usize = host_start;
+            while (host_index < host_end) {
+                builder.append_char(uri[host_index]);
+                host_index++;
+            }
+        }
+    }
+
+    let at: usize = path_start;
+    while (at < path_end) {
+        if (uri[at] == '%' && at + 2 < path_end) {
+            const high: i32 = hex_value(uri[at + 1]);
+            const low: i32 = hex_value(uri[at + 2]);
+            if (high >= 0 && low >= 0) {
+                builder.append_char((high * 16 + low) as char);
+                at = at + 3;
+            } else {
+                builder.append_char(uri[at]);
+                at++;
+            }
+        } else {
+            builder.append_char(uri[at]);
+            at++;
+        }
+    }
+
+    const decoded_path: str = builder.to_string();
+    builder.free();
+    if (decoded_path == null) return null;
+    const path: str = normalize_file_path(decoded_path);
+    stdlib.free(decoded_path);
+    return path;
+}
+
 fn parse_string(source: str, start: usize): ParsedString {
     let result: ParsedString = ParsedString { value = null, end = start, valid = false };
     if (start >= string.strlen(source) || source[start] != '"') return result;

@@ -1,5 +1,8 @@
 import "core:c/string" as string;
-import "core:c/stdlib" as stdlib;
+import "core:gpa/gpa" as gpa;
+import "core:crow/mem" as mem;
+
+const GLOBAL_ALLOCATOR: *gpa.GeneralPurposeAllocator = gpa.runtime_allocator;
 
 pub fn string_equal(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
@@ -84,7 +87,7 @@ pub struct String {
             return null;
         }
 
-        const copy: str = stdlib.malloc(self.len + 1);
+        const copy: str = mem.malloc(self.len + 1);
         if (copy == null) {
             return null;
         }
@@ -110,7 +113,7 @@ pub struct String {
             let new_cap: usize = self.capacity * 2;
             if (new_cap < needed) { new_cap = needed; }
 
-            const p: *char = stdlib.realloc(self.buffer, new_cap);
+            const p: *char = mem.realloc(self.buffer, new_cap);
             if (p == null) { return false; }   // original buffer still valid
 
             self.buffer = p;
@@ -142,7 +145,7 @@ pub struct String {
     pub fn destroy(): void {
         if (self.destroyed) return;
         self.destroyed = true;
-        stdlib.free(self.buffer);
+        mem.free(self.buffer);
         self.buffer = null;
         self.len = 0;
         self.capacity = 0;

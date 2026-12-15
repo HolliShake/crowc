@@ -11,14 +11,37 @@ pub struct Variable {
     pub name: str;
     pub file_name: str;
     pub data_type: *typetag.TypeTag;
+    pub line: i32;
+    pub column: i32;
     pub is_const: bool;
     pub is_parameter: bool;
     pub is_public: bool;
     pub is_type: bool;
     pub is_external: bool;
     pub is_used: bool;
+    pub is_assigned: bool;
     pub branch_depth: i32;
+    pub allocations: *void;
     pub next: *Variable;
+}
+
+pub struct Allocation {
+    pub type_name: str;
+    pub line: i32;
+    pub column: i32;
+    pub holders: *void;
+    pub ever_held: bool;
+    pub escaped: bool;
+    pub freed: bool;
+    pub warned: bool;
+    pub next: *Allocation;
+}
+
+pub struct AllocationReference {
+    pub variable: *Variable;
+    pub allocation: *Allocation;
+    pub next_variable: *AllocationReference;
+    pub next_allocation: *AllocationReference;
 }
 
 pub struct Scope {
@@ -52,6 +75,13 @@ pub fn destroy(scope: *Scope, destroyer: *typetag.TypeDestroyer): void {
     let variable: *Variable = scope.variables;
     while (variable != null) {
         const next: *Variable = variable.next;
+        let reference: *AllocationReference =
+            variable.allocations as *AllocationReference;
+        while (reference != null) {
+            const next_reference: *AllocationReference = reference.next_variable;
+            reference.free();
+            reference = next_reference;
+        }
         typetag.add_to_destroyer(destroyer, variable.data_type);
         variable.free();
         variable = next;

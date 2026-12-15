@@ -1,0 +1,94 @@
+import "../bootstrap/ast.rv" as ast;
+import "../bootstrap/parser.rv" as parser;
+import "../bootstrap/source_file.rv" as source_file;
+import "../bootstrap/transformer.rv" as transformer;
+import "../bootstrap/module.rv" as modules;
+import "core:c/stdio" as stdio;
+import "core:c/string" as string;
+
+fn write_fixture(path: str, contents: str): bool {
+    const stream: *void = stdio.fopen(path, "wb");
+    if (stream == null) return false;
+    const length: usize = string.strlen(contents);
+    const written: usize = stdio.fwrite(contents as *void, 1, length, stream);
+    const closed: i32 = stdio.fclose(stream);
+    return written == length && closed == 0;
+}
+
+fn main(): i32 {
+    const root_path: str = "tests/bootstrap_cycle_root.rv";
+    const first_path: str = "tests/bootstrap_cycle_a.rv";
+    const second_path: str = "tests/bootstrap_cycle_b.rv";
+    const root_source: str = "import \"./bootstrap_cycle_a\" as first; import \"./bootstrap_cycle_a.rv\" as second;";
+    const first_source: str = "import \"./bootstrap_cycle_b\" as next;";
+    const second_source: str = "import \"./bootstrap_cycle_a\" as cycle; import \"./bootstrap_cycle_root.rv\" as root;";
+
+    if (!write_fixture(first_path, first_source)
+        || !write_fixture(second_path, second_source)) {
+        stdio.remove(root_path);
+        stdio.remove(first_path);
+        stdio.remove(second_path);
+        return 1;
+    }
+
+    const parsed: *parser.Parser = parser.parser(root_source);
+    const program: *ast.Ast = parser.parse(parsed);
+    if (program == null) {
+        parser.destroy(parsed);
+        stdio.remove(root_path);
+        stdio.remove(first_path);
+        stdio.remove(second_path);
+        return 2;
+    }
+
+    const source: *source_file.SourceFile = new source_file.SourceFile {
+        file_path = root_path,
+        file_data = root_source,
+        owns_file_data = false
+    };
+    const state: *transformer.Transformer = transformer.create_transformer();
+    state.require_main = false;
+    transformer.set_source_file(state, source);
+    const loaded: bool = transformer.load_imports(state, program);
+
+    let passed: bool = loaded;
+    const first: *modules.Module = state.imports;
+    let second: *modules.Module = null;
+    if (first != null) second = first.next;
+    if (first == null || second == null
+        || string.strcmp(first.alias, "first") != 0
+        || string.strcmp(second.alias, "second") != 0
+        || first == second
+        || first.module_transformer != second.module_transformer
+        || second.next != null) {
+        passed = false;
+    } else {
+        const first_state: *transformer.Transformer =
+            first.module_transformer as *transformer.Transformer;
+        const middle: *modules.Module = first_state.imports;
+        if (middle == null) {
+            passed = false;
+        } else {
+            const second_state: *transformer.Transformer =
+                middle.module_transformer as *transformer.Transformer;
+            const cycle_alias: *modules.Module = second_state.imports;
+            let root_alias: *modules.Module = null;
+            if (cycle_alias != null) root_alias = cycle_alias.next;
+            if (cycle_alias == null || root_alias == null
+                || cycle_alias.module_transformer != first.module_transformer
+                || root_alias.module_transformer != state
+                || root_alias.program != program) {
+                passed = false;
+            }
+        }
+    }
+
+    transformer.destroy(state);
+    parser.destroy(parsed);
+    source.free();
+    stdio.remove(root_path);
+    stdio.remove(first_path);
+    stdio.remove(second_path);
+    if (!passed) return 3;
+    return 0;
+}

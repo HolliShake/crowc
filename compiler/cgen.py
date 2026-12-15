@@ -951,14 +951,14 @@ def _c_main(
             f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
             f"{_INDENT}exit(EXIT_FAILURE);",
             "}",
-            f"{gpa_prefix}_GeneralPurposeAllocator_init(gpa_runtime_allocator);",
+            f"{gpa_prefix}_GeneralPurposeAllocator_construct(gpa_runtime_allocator);",
         ])
     body.extend(f"{name}();" for name in initializers)
     if isinstance(main_function.c.data_type, Void):
         body.append(f"{call};")
         if gpa_runtime_required:
             body.extend([
-                f"{gpa_prefix}_GeneralPurposeAllocator_deinit(gpa_runtime_allocator);",
+                f"{gpa_prefix}_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);",
                 "free(gpa_runtime_allocator);",
                 "gpa_runtime_allocator = NULL;",
             ])
@@ -967,7 +967,7 @@ def _c_main(
         if gpa_runtime_required:
             body.extend([
                 f"int crowc_main_result = {call};",
-                f"{gpa_prefix}_GeneralPurposeAllocator_deinit(gpa_runtime_allocator);",
+                f"{gpa_prefix}_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);",
                 "free(gpa_runtime_allocator);",
                 "gpa_runtime_allocator = NULL;",
                 "return crowc_main_result;",
@@ -1645,10 +1645,10 @@ def _gpa_runtime_declarations(prefix: str) -> str:
         "#include <stddef.h>",
         f"typedef struct {allocator_type} {allocator_type};",
         f"extern {allocator_type}* gpa_runtime_allocator;",
-        f"void {prefix}_GeneralPurposeAllocator_init({allocator_type}*);",
+        f"void {prefix}_GeneralPurposeAllocator_construct({allocator_type}*);",
         f"void* {prefix}_GeneralPurposeAllocator_allocate({allocator_type}*, size_t);",
         f"void {prefix}_GeneralPurposeAllocator_release({allocator_type}*, void*);",
-        f"size_t {prefix}_GeneralPurposeAllocator_deinit({allocator_type}*);",
+        f"size_t {prefix}_GeneralPurposeAllocator_destroy({allocator_type}*);",
     ])
 
 

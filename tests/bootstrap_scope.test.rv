@@ -1,0 +1,73 @@
+import "../bootstrap/parser.rv" as parser;
+import "../bootstrap/ast.rv" as ast;
+import "../bootstrap/scope.rv" as scope;
+import "../bootstrap/source_file.rv" as source_file;
+import "../bootstrap/transformer.rv" as transformer;
+
+fn check(source: str, expected: i32): bool {
+    const parsed: *parser.Parser = parser.parser(source);
+    const program: *ast.Ast = parser.parse(parsed);
+    if (program == null) {
+        parser.destroy(parsed);
+        return false;
+    }
+
+    const file: *source_file.SourceFile = new source_file.SourceFile {
+        file_path = "tests/bootstrap_scope.test.rv",
+        file_data = source
+    };
+    const state: *transformer.Transformer = transformer.create_transformer();
+    state.require_main = false;
+    transformer.set_source_file(state, file);
+    const transformed: bool =
+        transformer.transform_program(state, program, "bootstrap_scope_test");
+    let result: bool = transformed;
+    if (transformed && expected == 1) {
+        const function_scope: *scope.Scope = state.global_scope.children;
+        const local: *scope.Variable =
+            scope.find_local(function_scope, "value");
+        result = local != null && local.is_assigned && !local.is_used;
+    } else if (transformed && expected >= 2) {
+        const allocation: *scope.Allocation = state.allocations;
+        if (allocation == null) result = false;
+        else if (expected == 2) {
+            result = !allocation.ever_held && allocation.holders == null
+                && allocation.warned;
+        } else if (expected == 3) {
+            result = allocation.ever_held && allocation.holders == null
+                && allocation.warned;
+        } else if (expected == 4) {
+            result = allocation.freed && !allocation.warned;
+        } else if (expected == 5) {
+            result = allocation.escaped && !allocation.warned;
+        }
+    }
+    transformer.destroy(state);
+    parser.destroy(parsed);
+    file.free();
+    return result;
+}
+
+fn main(): i32 {
+    if (!check(
+        "struct Thing { value: i32; } fn main(): void { let value: i32 = 0; value = 1; }",
+        1
+    )) return 1;
+    if (!check(
+        "struct Thing { value: i32; } fn main(): void { new Thing { value = 1 }; }",
+        2
+    )) return 2;
+    if (!check(
+        "struct Thing { value: i32; } fn main(): void { let value: *Thing = new Thing { value = 1 }; value = null; }",
+        3
+    )) return 3;
+    if (!check(
+        "struct Thing { value: i32; } fn main(): void { let value: *Thing = new Thing { value = 1 }; value.free(); }",
+        4
+    )) return 4;
+    if (!check(
+        "struct Thing { value: i32; } fn sink(value: *Thing): void {} fn main(): void { sink(new Thing { value = 1 }); }",
+        5
+    )) return 5;
+    return 0;
+}
