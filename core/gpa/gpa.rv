@@ -51,7 +51,7 @@ pub struct GeneralPurposeAllocator {
     pub free_count: usize;
 
     fn construct(): void {
-        string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
+        string.memset(self, 0, sizeof(GeneralPurposeAllocator));
         let index: usize = 0;
         while (index < GPA_NUM_BUCKETS) {
             self.buckets[index].slot_payload_size = GPA_BUCKET_SIZES[index];
