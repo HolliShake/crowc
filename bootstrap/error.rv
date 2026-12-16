@@ -8,6 +8,7 @@ import "./source_file.rv" as source_file;
 const diagnostic_padding: i32 = 4;
 
 fn formatting_failed(output: *stringbuilder.StringBuilder): void {
+    output.destroy();
     output.free();
     stdio.console_write_error_string("compiler error: unable to format diagnostic\n");
     stdlib.exit(1);
@@ -202,6 +203,7 @@ pub fn format_diagnostic(
 
     const result: str = output.to_string();
     if (result == null) formatting_failed(output);
+    output.destroy();
     output.free();
     return result;
 }

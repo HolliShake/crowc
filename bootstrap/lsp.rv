@@ -112,6 +112,7 @@ fn normalize_file_path(path: str): str {
 
     if (normalized.is_empty()) normalized.append(".");
     const result: str = normalized.to_string();
+    normalized.destroy();
     normalized.free();
     return result;
 }
@@ -128,6 +129,7 @@ pub fn path_from_uri(uri: str): str {
         || uri[4] != ':') {
         builder.append(uri);
         const unchanged: str = builder.to_string();
+        builder.destroy();
         builder.free();
         return unchanged;
     }
@@ -189,6 +191,7 @@ pub fn path_from_uri(uri: str): str {
     }
 
     const decoded_path: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (decoded_path == null) return null;
     const path: str = normalize_file_path(decoded_path);
@@ -208,6 +211,7 @@ fn parse_string(source: str, start: usize): ParsedString {
             result.value = builder.to_string();
             result.end = at;
             result.valid = result.value != null;
+            builder.destroy();
             builder.free();
             return result;
         }
@@ -266,6 +270,7 @@ fn parse_string(source: str, start: usize): ParsedString {
             builder.append_char(character);
         }
     }
+    builder.destroy();
     builder.free();
     return result;
 }
@@ -423,6 +428,7 @@ fn send_body(body: str): void {
         at++;
     }
     stdio.fflush(null);
+    header.destroy();
     header.free();
 }
 
@@ -438,6 +444,7 @@ fn send_result(id: str, result: str): void {
         send_body(text);
         mem.free(text);
     }
+    body.destroy();
     body.free();
 }
 
@@ -455,6 +462,7 @@ fn send_error(id: str, code: i32, message: str): void {
         send_body(text);
         mem.free(text);
     }
+    body.destroy();
     body.free();
 }
 
@@ -537,6 +545,7 @@ fn publish_diagnostics(uri: str, text: str, version: i32, has_version: bool): vo
         send_body(message);
         mem.free(message);
     }
+    body.destroy();
     body.free();
 }
 
@@ -668,6 +677,7 @@ fn empty_completion_result(): str {
         new stringbuilder.StringBuilder {};
     builder.append("{\"isIncomplete\":false,\"items\":[]}");
     const result: str = builder.to_string();
+    builder.destroy();
     builder.free();
     return result;
 }
@@ -730,6 +740,7 @@ fn append_export_completion(
                     builder, has_item, name, kind, text
                 )) {
                     if (text != null) mem.free(text);
+                    detail.destroy();
                     detail.free();
                     return false;
                 }
@@ -738,13 +749,16 @@ fn append_export_completion(
             variable_item = variable_item.next;
             detail.clear();
         }
+        detail.destroy();
         detail.free();
         return true;
     } else {
+        detail.destroy();
         detail.free();
         return true;
     }
     const text: str = detail.to_string();
+    detail.destroy();
     detail.free();
     if (name == null || string.strncmp(name, prefix, string.strlen(prefix)) != 0) {
         if (text != null) mem.free(text);
@@ -885,7 +899,9 @@ fn completion_items(
     }
     result_builder.append("]}");
     const result: str = result_builder.to_string();
+    result_builder.destroy();
     result_builder.free();
+    items.destroy();
     items.free();
     if (source != null) parser.destroy(source);
     mem.free(sanitized);
@@ -983,6 +999,7 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
                 send_body(message_body);
                 mem.free(message_body);
             }
+            body.destroy();
             body.free();
             mem.free(uri);
         }
@@ -1024,6 +1041,7 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
                 send_error(id, -32601, error_text);
                 mem.free(error_text);
             }
+            error_body.destroy();
             error_body.free();
         }
     } else if (is_request) {
@@ -1045,6 +1063,7 @@ fn read_lsp_message(): str {
             character = stdio.getchar();
         }
         if (character == -1 && !got_data) {
+            line.destroy();
             line.free();
             return null;
         }
@@ -1067,6 +1086,7 @@ fn read_lsp_message(): str {
                 mem.free(line_text);
             }
         }
+        line.destroy();
         line.free();
         if (character == -1) {
             return null;
@@ -1078,6 +1098,7 @@ fn read_lsp_message(): str {
     while (remaining > 0) {
         const character: i32 = stdio.getchar();
         if (character < 0) {
+            body.destroy();
             body.free();
             return null;
         }
@@ -1085,6 +1106,7 @@ fn read_lsp_message(): str {
         remaining--;
     }
     const result: str = body.to_string();
+    body.destroy();
     body.free();
     return result;
 }

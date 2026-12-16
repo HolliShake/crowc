@@ -11,7 +11,7 @@ import "core:c/string" as string;
  *  - capacity >= len + 1
  *  - capacity is the exact number of bytes allocated for buffer
  *
- * buffer is null only before construct(), after free(), or after a failed
+ * buffer is null only before construct(), after destroy(), or after a failed
  * allocation in construct(). Every method tolerates that state: reads treat
  * the builder as empty, writes try to allocate a fresh buffer.
  *
@@ -46,10 +46,11 @@ pub struct StringBuilder {
 
     /**
      * @brief Releases the buffer. Idempotent; the builder may be reused
-     * afterwards (the next write reallocates).
+     * afterwards (the next write reallocates). For a builder allocated with
+     * `new`, call free() after destroy() to release the struct allocation.
      * @return void
      */
-    pub fn free(): void {
+    pub fn destroy(): void {
         if (self.buffer != null) {
             mem.free(self.buffer);
         }
@@ -83,27 +84,27 @@ pub struct StringBuilder {
      * @brief Returns an independent deep copy of this builder. O(n).
      *
      * The copy is initialized (construct() need not be called) and owns its
-     * own buffer; the caller must free() it. On allocation failure the
+     * own buffer; the caller must destroy() it. On allocation failure the
      * returned builder is empty (buffer == null).
-     * @return heap-allocated StringBuilder copy
+     * @return initialized StringBuilder copy
      */
     pub fn clone(): StringBuilder {
         let copy: StringBuilder = StringBuilder {};
         if (self.buffer == null) {
-            copy.free();
+            copy.destroy();
             return copy;
         }
 
         const text: str = self.to_string();
         if (text == null) {
-            copy.free();
+            copy.destroy();
             return copy;
         }
 
         const copied: bool = copy.append(text);
         mem.free(text);
         if (!copied) {
-            copy.free();
+            copy.destroy();
         }
         return copy;
     }

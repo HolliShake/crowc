@@ -19,11 +19,13 @@ fn main(): i32 {
     const name_builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     if (!name_builder.append("fixture")) {
+        name_builder.destroy();
         name_builder.free();
         parser.destroy(module_parser);
         return 3;
     }
     const module_name: str = name_builder.to_string();
+    name_builder.destroy();
     name_builder.free();
     if (module_name == null) {
         parser.destroy(module_parser);

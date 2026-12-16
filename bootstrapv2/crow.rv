@@ -36,6 +36,8 @@ fn main(): i32 {
         source = src,
     };
 
+    p.init();
+
     while (true) {
         let tok: token.Token = p.next_token();
         if (tok.kind == token.TK_EOF) {

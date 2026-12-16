@@ -14,6 +14,8 @@ include "./core/extern/extern.h" {
     fn crowc_strconv_u32_to_string(value: u32): str;
     fn crowc_strconv_u64_to_string(value: u64): str;
     fn crowc_strconv_usize_to_string(value: usize): str;
+    fn crowc_strconv_f32_to_string(value: f32): str;
+    fn crowc_strconv_f64_to_string(value: f64): str;
     
 }
 
@@ -41,3 +43,32 @@ pub fn runtime_rpath_option(): str {
     return crowc_runtime_rpath_option();
 }
 
+
+
+pub fn i32_to_string(value: i32): str {
+    return crowc_strconv_i32_to_string(value);
+}
+
+pub fn i64_to_string(value: i64): str {
+    return crowc_strconv_i64_to_string(value);
+}
+
+pub fn u32_to_string(value: u32): str {
+    return crowc_strconv_u32_to_string(value);
+}
+
+pub fn u64_to_string(value: u64): str {
+    return crowc_strconv_u64_to_string(value);
+}
+
+pub fn usize_to_string(value: usize): str {
+    return crowc_strconv_usize_to_string(value);
+}
+
+pub fn f32_to_string(value: f32): str {
+    return crowc_strconv_f32_to_string(value);
+}
+
+pub fn f64_to_string(value: f64): str {
+    return crowc_strconv_f64_to_string(value);
+}

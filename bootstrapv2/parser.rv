@@ -3,6 +3,7 @@
 import "./position.rv" as position;
 import "./token.rv" as token;
 import "./source.rv" as source;
+import "core:io" as io;
 import "core:c/string" as string;
 import "core:stringbuilder" as sb;
 import "./compile_error" as ce;
@@ -31,7 +32,7 @@ pub struct Parser {
         self.indx = 0;
     }
 
-    fn init(): void {
+    pub fn init(): void {
         self.source_len = string.strlen(self.source.content);
         self.rune = self.next_rune();
         self.pos  = position.create_position(1, 1);
@@ -61,7 +62,11 @@ pub struct Parser {
     }
 
     fn is_eof(): bool {
-        return self.rune == token.TK_EOF;
+        return self.indx >= self.source_len;
+    }
+
+    fn is_whitespace(ch: i32): bool {
+        return ch == ' ' as i32 || ch == '\t' as i32 || ch == '\n' as i32 || ch == '\r' as i32;
     }
 
     fn is_identifier_start(ch: i32): bool {
@@ -79,23 +84,27 @@ pub struct Parser {
             strb.append_char(self.rune as char);
             self.forward();
         }
-        return token.Token{
+        const tok: token.Token = token.Token{
             kind = token.TK_IDN,
             value = strb.to_string(),
             pos = position
         };
+
+        strb.destroy();
+
+        return tok;
     }
 
     pub fn next_token(): token.Token {
         while (!self.is_eof()) {
 
+            while (self.is_whitespace(self.rune))
+                self.forward();
+
             if (self.is_identifier_start(self.rune))
                 return self.next_identifier();
-            else {
-                // handle token error!
-                ce.raise_compile_error(self.source, self.pos, "Unexpected character");
-            }
-
+            
+            io.println("Loop...");
         }
         return token.Token{
             kind = token.TK_EOF,
@@ -105,7 +114,7 @@ pub struct Parser {
     }
 
     pub fn parse(): void {
-        self.init();
+        
     }
 }
 

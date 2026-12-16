@@ -307,13 +307,14 @@ builder.append("hello");
 builder.append(" world");
 builder.clear();
 builder.append("safe");
-builder.free();
+builder.destroy();
 ```
 
 `append()` reallocates safely, `clear()` resets the text, and `to_string()`
 returns an independently allocated copy. Release that copy with
-`io.free_string()` or C `free()`; `free()` on the builder releases its internal
-buffer and any dynamic struct storage.
+`io.free_string()` or C `free()`. `destroy()` releases the builder's internal
+buffer; for a builder created with `new`, call `destroy()` and then `free()` to
+release the heap-allocated struct as well.
 
 Block declarations support `let` and `const`. A `for` initializer can use
 `var`, `let`, or `const`. Declarations use `name: type`, with an optional

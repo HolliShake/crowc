@@ -337,10 +337,12 @@ fn finish_error_builder(
     state: *Transformer, node: *ast.Ast, builder: *stringbuilder.StringBuilder
 ): void {
     if (state == null || state.error_message != null) {
+        builder.destroy();
         builder.free();
         return;
     }
     const message: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (message == null) {
         set_error(state, node, "unable to format compiler error");
@@ -364,6 +366,7 @@ fn set_duplicate_name_error(
         && builder.append(name)
         && builder.append("' already exists in scope");
     if (!formatted) {
+        builder.destroy();
         builder.free();
         set_error(state, node, "unable to format compiler error");
     } else {
@@ -475,10 +478,12 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
         if (!builder.append(state.pexe_path)
             || !builder.append("/core/")
             || !builder.append(filename)) {
+            builder.destroy();
             builder.free();
             return null;
         }
         const path: str = builder.to_string();
+        builder.destroy();
         builder.free();
         return path;
     }
@@ -502,6 +507,7 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
     index = 0;
     while (index < directory_end) {
         if (!builder.append_char(module_path[index])) {
+            builder.destroy();
             builder.free();
             mem.free(module_path as *void);
             return null;
@@ -509,11 +515,13 @@ fn gpa_runtime_file_path(state: *Transformer, filename: str): str {
         index++;
     }
     if (!builder.append(filename)) {
+        builder.destroy();
         builder.free();
         mem.free(module_path as *void);
         return null;
     }
     const path: str = builder.to_string();
+    builder.destroy();
     builder.free();
     mem.free(module_path as *void);
     return path;
@@ -603,10 +611,12 @@ fn append_virtual_gpa_import(state: *Transformer, alias: str): bool {
         || !builder.append("\nimport \"core:gpa\" as ")
         || !builder.append(alias)
         || !builder.append(";\n")) {
+        builder.destroy();
         builder.free();
         return false;
     }
     const contents: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (contents == null) return false;
     if (state.source_file.owns_file_data) {
@@ -665,12 +675,14 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                     const builder: *stringbuilder.StringBuilder =
                         new stringbuilder.StringBuilder {};
                     if (!builder.append(alias) || !builder.append("_")) {
+                        builder.destroy();
                         builder.free();
                         if (owns_alias_value) mem.free(alias as *void);
                         set_error(state, null, "unable to create implicit GPA import alias");
                         return false;
                     }
                     const next_alias: str = builder.to_string();
+                    builder.destroy();
                     builder.free();
                     if (next_alias == null) {
                         if (owns_alias_value) mem.free(alias as *void);
@@ -777,6 +789,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 mem.free(import_path as *void);
                 if (owns_alias) mem.free(alias as *void);
                 if (!formatted) {
+                    builder.destroy();
                     builder.free();
                     set_error(state, import_node, "unable to format compiler error");
                 } else {
@@ -979,6 +992,7 @@ fn instantiate_generic_type(
     const name_builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     if (!name_builder.append(type_name)) {
+        name_builder.destroy();
         name_builder.free();
         return null;
     }
@@ -989,6 +1003,7 @@ fn instantiate_generic_type(
             resolve_type(state, current_scope, argument);
         if (argument_type == null || !name_builder.append_char('_')
             || !typetag.append_type_argument_name(name_builder, argument_type)) {
+            name_builder.destroy();
             name_builder.free();
             free_type_bindings(bindings);
             return null;
@@ -1004,6 +1019,7 @@ fn instantiate_generic_type(
         argument = argument.next;
     }
     const instance_name: str = name_builder.to_string();
+    name_builder.destroy();
     name_builder.free();
     if (instance_name == null) {
         free_type_bindings(bindings);
@@ -1156,6 +1172,7 @@ pub fn resolve_type(
             if (!builder.append("type '")
                 || !builder.append(node.value)
                 || !builder.append("' not found in scope")) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "unable to format compiler error");
             } else {
@@ -1169,6 +1186,7 @@ pub fn resolve_type(
             if (!builder.append("variable '")
                 || !builder.append(node.value)
                 || !builder.append("' is not a type definition")) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "unable to format compiler error");
             } else {
@@ -1201,6 +1219,7 @@ pub fn resolve_type(
                         if (!builder.append("generic struct '")
                             || !builder.append(node.b.value)
                             || !builder.append("' requires type arguments")) {
+                            builder.destroy();
                             builder.free();
                             set_error(state, node, "generic struct requires type arguments");
                         } else {
@@ -1223,6 +1242,7 @@ pub fn resolve_type(
                 || !builder.append(".")
                 || !builder.append(node.b.value)
                 || !builder.append("' is not a public struct or union")) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "imported type is not a public struct or union");
             } else {
@@ -1259,6 +1279,7 @@ pub fn resolve_type(
                 || !builder.append(".")
                 || !builder.append(node.b.value)
                 || !builder.append("' is not a public struct or union")) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "imported type is not a public struct or union");
             } else {
@@ -1291,10 +1312,12 @@ pub fn register_struct(
     if (state == null || current_scope == null || name == null || module_name == null) return null;
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append(module_name) || !builder.append_char('_') || !builder.append(name)) {
+        builder.destroy();
         builder.free();
         return null;
     }
     const c_name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (c_name == null) return null;
     const data_type: *typetag.TypeTag = track_type(
@@ -1321,10 +1344,12 @@ pub fn register_union(
     if (state == null || current_scope == null || name == null || module_name == null) return null;
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append(module_name) || !builder.append_char('_') || !builder.append(name)) {
+        builder.destroy();
         builder.free();
         return null;
     }
     const c_name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (c_name == null) return null;
     const data_type: *typetag.TypeTag = track_type(
@@ -1604,6 +1629,7 @@ fn check_store(
             || !builder.append("' in '")
             || !builder.append(destination_type_name)
             || !builder.append("'")) {
+            builder.destroy();
             builder.free();
             set_error(state, value, "unable to format compiler error");
         } else {
@@ -1627,10 +1653,12 @@ fn warn_allocation(
         || !builder.append(allocation.type_name)
         || !builder.append("' is 0 and it can be freed: ")
         || !builder.append(reason)) {
+        builder.destroy();
         builder.free();
         return;
     }
     const message: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (message == null) return;
     allocation.warned = true;
@@ -1816,12 +1844,16 @@ fn bind_allocations(
                     && reason.append(variable.name)
                     && reason.append("' was its last reference and has been reassigned")) {
                     const message: str = reason.to_string();
+                    reason.destroy();
                     reason.free();
                     if (message != null) {
                         release_reference(state, reference, message);
                         mem.free(message as *void);
                     }
-                } else reason.free();
+                } else {
+                    reason.destroy();
+                    reason.free();
+                }
             }
             reference = next;
         }
@@ -1856,6 +1888,7 @@ fn close_scope(state: *Transformer, current_scope: *scope.Scope): void {
                         mem.free(message as *void);
                     }
                 }
+                builder.destroy();
                 builder.free();
             }
             let reference: *scope.AllocationReference =
@@ -1868,12 +1901,14 @@ fn close_scope(state: *Transformer, current_scope: *scope.Scope): void {
                     && builder.append(variable.name)
                     && builder.append("' was its last reference and goes out of scope")) {
                     const reason: str = builder.to_string();
+                    builder.destroy();
                     builder.free();
                     if (reason != null) {
                         release_reference(state, reference, reason);
                         mem.free(reason as *void);
                     }
                 } else {
+                    builder.destroy();
                     builder.free();
                     release_reference(state, reference, "local variable goes out of scope");
                 }
@@ -2126,6 +2161,7 @@ fn specialize_generic_method(
         new stringbuilder.StringBuilder {};
     if (!name_builder.append(method.method_name)
         || !name_builder.append("__generic_")) {
+        name_builder.destroy();
         name_builder.free();
         free_type_bindings(bindings);
         set_error(state, member, "unable to lower generic method name");
@@ -2135,6 +2171,7 @@ fn specialize_generic_method(
     while (binding != null) {
         if (!typetag.append_type_argument_name(name_builder, binding.data_type)
             || (binding.next != null && !name_builder.append_char('_'))) {
+            name_builder.destroy();
             name_builder.free();
             free_type_bindings(bindings);
             set_error(state, member, "unable to lower generic method type");
@@ -2143,6 +2180,7 @@ fn specialize_generic_method(
         binding = binding.next;
     }
     const specialized_name: str = name_builder.to_string();
+    name_builder.destroy();
     name_builder.free();
     if (specialized_name == null) {
         free_type_bindings(bindings);
@@ -2305,6 +2343,7 @@ fn imported_member(
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (variable.is_external) {
         if (!builder.append(node.b.value)) {
+            builder.destroy();
             builder.free();
             set_error(state, node, "unable to lower C function name");
             return null;
@@ -2312,6 +2351,7 @@ fn imported_member(
     } else if (variable.data_type.kind == typetag.type_function) {
         if (!builder.append(module.module_name) || !builder.append_char('_')
             || !builder.append(node.b.value)) {
+            builder.destroy();
             builder.free();
             set_error(state, node, "unable to lower imported function name");
             return null;
@@ -2319,12 +2359,14 @@ fn imported_member(
     } else {
         if (!builder.append(module.module_name) || !builder.append_char('_')
             || !builder.append(node.b.value)) {
+            builder.destroy();
             builder.free();
             set_error(state, node, "unable to lower imported variable name");
             return null;
         }
     }
     c_identifier = builder.to_string();
+    builder.destroy();
     builder.free();
     if (c_identifier == null) {
         set_error(state, node, "unable to lower imported member");
@@ -2383,11 +2425,13 @@ fn transform_imported_call(
     if ((!variable.is_external
             && (!builder.append(module.module_name) || !builder.append_char('_')))
         || !builder.append(member.b.value)) {
+        builder.destroy();
         builder.free();
         set_error(state, call, "unable to lower imported function call");
         return null;
     }
     const name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     call.a = track_generated_ast(state, new ast.Ast {
         kind = ast.ast_idn,
@@ -2606,11 +2650,13 @@ fn transform_method_call(
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append(owner.c_name) || !builder.append_char('_')
         || !builder.append(method.method_name)) {
+        builder.destroy();
         builder.free();
         set_error(state, call, "unable to lower method name");
         return null;
     }
     const callee_name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (callee_name == null) {
         set_error(state, call, "unable to lower method name");
@@ -2790,6 +2836,7 @@ pub fn transform_expression(
             if (!builder.append("'")
                 || !builder.append(node.value)
                 || !builder.append("' not found in scope")) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "unable to format compiler error");
             } else {
@@ -2807,12 +2854,14 @@ pub fn transform_expression(
             const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
             if (!builder.append(variable.file_name) || !builder.append_char('_')
                 || !builder.append(node.value)) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "unable to qualify global identifier");
                 return null;
             }
             node.value = builder.to_string();
             node.owns_value = true;
+            builder.destroy();
             builder.free();
         }
         if (state.write_only_target) {
@@ -3008,6 +3057,7 @@ pub fn transform_expression(
                 && builder.append(" argument(s), got ")
                 && builder.append_int(argument_count);
             if (!formatted) {
+                builder.destroy();
                 builder.free();
                 set_error(state, node, "unable to format compiler error");
             } else {
@@ -3206,6 +3256,7 @@ fn validate_unique_members(state: *Transformer, program: *ast.Ast): bool {
                             && builder.append(field.a.value)
                             && builder.append("'");
                         if (!formatted) {
+                            builder.destroy();
                             builder.free();
                             set_error(state, field.a, "unable to format compiler error");
                         } else {
@@ -3248,6 +3299,7 @@ fn validate_unique_public_exports(state: *Transformer, program: *ast.Ast): bool 
                     if (!builder.append("duplicate public export '")
                         || !builder.append(actual.a.value)
                         || !builder.append("'")) {
+                        builder.destroy();
                         builder.free();
                         set_error(state, actual, "unable to format compiler error");
                     } else {

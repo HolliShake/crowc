@@ -160,10 +160,12 @@ pub fn pointer_type(element_type: *TypeTag): *TypeTag {
     if (element_type == null) return null;
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append(element_type.c_name) || !builder.append_char('*')) {
+        builder.destroy();
         builder.free();
         return null;
     }
     const c_name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (c_name == null) return null;
     const result: *TypeTag = new TypeTag {
@@ -186,6 +188,7 @@ pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
     if (element_type == null || length == 0 || length > 2147483647) return null;
     const builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!builder.append("Array_")) {
+        builder.destroy();
         builder.free();
         return null;
     }
@@ -194,29 +197,35 @@ pub fn array_type(element_type: *TypeTag, length: usize): *TypeTag {
     while (index < element_name_length) {
         if (element_type.c_name[index] == '*') {
             if (!builder.append("__ptr")) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
         } else if (!builder.append_char(element_type.c_name[index])) {
+            builder.destroy();
             builder.free();
             return null;
         }
         index++;
     }
     if (!builder.append_char('_') || !builder.append_int(length as i32)) {
+        builder.destroy();
         builder.free();
         return null;
     }
     const c_name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (c_name == null) return null;
     const name_builder: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
     if (!name_builder.append_char('[') || !name_builder.append_int(length as i32)
         || !name_builder.append_char(']') || !name_builder.append(element_type.name)) {
+        name_builder.destroy();
         name_builder.free();
         return null;
     }
     const name: str = name_builder.to_string();
+    name_builder.destroy();
     name_builder.free();
     if (name == null) return null;
     const result: *TypeTag = new TypeTag {
@@ -375,19 +384,23 @@ pub fn result_type(wrapped_type: *TypeTag, error: *TypeTag): *TypeTag {
     const name_builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     if (!name_builder.append_char('!') || !name_builder.append(wrapped_type.name)) {
+        name_builder.destroy();
         name_builder.free();
         return null;
     }
     const name: str = name_builder.to_string();
+    name_builder.destroy();
     name_builder.free();
     const c_name_builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     if (!c_name_builder.append("_result_")
         || !append_type_argument_name(c_name_builder, wrapped_type)) {
+        c_name_builder.destroy();
         c_name_builder.free();
         return null;
     }
     const c_name: str = c_name_builder.to_string();
+    c_name_builder.destroy();
     c_name_builder.free();
     if (name == null || c_name == null) return null;
     const result: *TypeTag = create_type(type_result, name, c_name, 0);

@@ -172,6 +172,7 @@ fn append_name(
         append(message_builder, name);
         append(message_builder, "' is a reserved word in C");
         const message: str = message_builder.to_string();
+        message_builder.destroy();
         message_builder.free();
         compile_error(generator, node, message);
     }
@@ -339,6 +340,7 @@ fn append_decimal_u64(
         index--;
         append_char(builder, digits.char_at(index));
     }
+    digits.destroy();
     digits.free();
 }
 
@@ -389,12 +391,14 @@ fn decode_string_literal(token: str): str {
             else if (value == '0') value = '\0';
         }
         if (!builder.append_char(value)) {
+            builder.destroy();
             builder.free();
             return null;
         }
         index++;
     }
     const result: str = builder.to_string();
+    builder.destroy();
     builder.free();
     return result;
 }
@@ -1427,6 +1431,7 @@ fn function_name(
     }
     append(builder, node.a.value);
     const name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     return name;
 }
@@ -2181,13 +2186,21 @@ fn generate_program_internal(
     append_guarded_body(output, state.source_file.file_path, body_text);
     mem.free(body_text as *void);
     const result: str = output.to_string();
+    output.destroy();
     output.free();
+    body.destroy();
     body.free();
+    functions.destroy();
     functions.free();
+    typedefs.destroy();
     typedefs.free();
+    prototypes.destroy();
     prototypes.free();
+    definitions.destroy();
     definitions.free();
+    variables.destroy();
     variables.free();
+    runtime.destroy();
     runtime.free();
     destroy_generator(generator);
     return result;
@@ -2324,7 +2337,9 @@ pub fn generate(
     append(output, root);
     mem.free(root as *void);
     const generated: str = output.to_string();
+    output.destroy();
     output.free();
+    initializers.destroy();
     initializers.free();
     let path: *GeneratedPath = visited;
     while (path != null) {

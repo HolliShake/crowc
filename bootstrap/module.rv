@@ -117,6 +117,7 @@ fn normalize_path(path: str): str {
     let root_only: bool = false;
     if (has_drive) {
         if (!builder.append_char(path[0]) || !builder.append_char(':')) {
+            builder.destroy();
             builder.free();
             destroy_path_parts(parts);
             return null;
@@ -124,6 +125,7 @@ fn normalize_path(path: str): str {
         has_output = true;
         if (absolute) {
             if (!builder.append_char('/')) {
+                builder.destroy();
                 builder.free();
                 destroy_path_parts(parts);
                 return null;
@@ -132,6 +134,7 @@ fn normalize_path(path: str): str {
         }
     } else if (absolute) {
         if (!builder.append_char('/')) {
+            builder.destroy();
             builder.free();
             destroy_path_parts(parts);
             return null;
@@ -143,11 +146,13 @@ fn normalize_path(path: str): str {
     let part: *PathPart = parts.head;
     while (part != null) {
         if (has_output && !root_only && !builder.append_char('/')) {
+            builder.destroy();
             builder.free();
             destroy_path_parts(parts);
             return null;
         }
         if (!builder.append(part.value)) {
+            builder.destroy();
             builder.free();
             destroy_path_parts(parts);
             return null;
@@ -157,11 +162,13 @@ fn normalize_path(path: str): str {
         part = part.next;
     }
     if (!has_output && !builder.append_char('.')) {
+        builder.destroy();
         builder.free();
         destroy_path_parts(parts);
         return null;
     }
     const result: str = builder.to_string();
+    builder.destroy();
     builder.free();
     destroy_path_parts(parts);
     return result;
@@ -200,6 +207,7 @@ pub fn decode_string(token: str): str {
                 while (digit_index < digit_count) {
                     const digit_position: usize = index + digit_index + 1;
                     if (digit_position >= length - 1) {
+                        builder.destroy();
                         builder.free();
                         return null;
                     }
@@ -213,6 +221,7 @@ pub fn decode_string(token: str): str {
                         digit_value = digit as i32 - 'A' as i32 + 10;
                     }
                     if (digit_value < 0) {
+                        builder.destroy();
                         builder.free();
                         return null;
                     }
@@ -236,6 +245,7 @@ pub fn decode_string(token: str): str {
                         && builder.append_char((128 | (codepoint & 63)) as char);
                 }
                 if (!appended) {
+                    builder.destroy();
                     builder.free();
                     return null;
                 }
@@ -251,12 +261,14 @@ pub fn decode_string(token: str): str {
             else value = escaped;
         }
         if (!builder.append_char(value)) {
+            builder.destroy();
             builder.free();
             return null;
         }
         index++;
     }
     const result: str = builder.to_string();
+    builder.destroy();
     builder.free();
     return result;
 }
@@ -282,6 +294,7 @@ pub fn module_name_from_path(path: str): str {
     if (!parser.identifier_start_codepoint(codepoint)
         && parser.identifier_part_codepoint(codepoint)) {
         if (!builder.append_char('_')) {
+            builder.destroy();
             builder.free();
             return null;
         }
@@ -289,6 +302,7 @@ pub fn module_name_from_path(path: str): str {
     let byte_index: usize = 0;
     while (byte_index < width && index + byte_index < end) {
         if (!builder.append_char(path[index + byte_index])) {
+            builder.destroy();
             builder.free();
             return null;
         }
@@ -302,27 +316,32 @@ pub fn module_name_from_path(path: str): str {
             byte_index = 0;
             while (byte_index < width && index + byte_index < end) {
                 if (!builder.append_char(path[index + byte_index])) {
+                    builder.destroy();
                     builder.free();
                     return null;
                 }
                 byte_index++;
             }
         } else if (!builder.append_char('_')) {
+            builder.destroy();
             builder.free();
             return null;
         }
         index = index + width;
     }
     let name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (keyword.is_keyword(name)) {
         const prefixed: *stringbuilder.StringBuilder =
             new stringbuilder.StringBuilder {};
         if (!prefixed.append_char('_') || !prefixed.append(name)) {
+            prefixed.destroy();
             prefixed.free();
             return null;
         }
         name = prefixed.to_string();
+        prefixed.destroy();
         prefixed.free();
     }
     return name;
@@ -347,12 +366,14 @@ pub fn default_alias(spec: str): str {
     index = start;
     while (index < end) {
         if (!builder.append_char(spec[index])) {
+            builder.destroy();
             builder.free();
             return null;
         }
         index++;
     }
     const name: str = builder.to_string();
+    builder.destroy();
     builder.free();
     return name;
 }
@@ -372,6 +393,7 @@ pub fn resolve_module_path_from(
     if (colon_index < length) {
         if (executable_directory != null) {
             if (!builder.append(executable_directory)) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
@@ -380,6 +402,7 @@ pub fn resolve_module_path_from(
                 && executable_directory[directory_length - 1] != '/'
                 && executable_directory[directory_length - 1] != '\\'
                 && !builder.append_char('/')) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
@@ -389,12 +412,14 @@ pub fn resolve_module_path_from(
             let character: char = spec[index];
             if (character == '.' || character == '\\') character = '/';
             if (!builder.append_char(character)) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
             index++;
         }
         if (!builder.append_char('/')) {
+            builder.destroy();
             builder.free();
             return null;
         }
@@ -403,6 +428,7 @@ pub fn resolve_module_path_from(
             let character: char = spec[index];
             if (character == '\\') character = '/';
             if (!builder.append_char(character)) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
@@ -423,6 +449,7 @@ pub fn resolve_module_path_from(
             let character: char = importer_path[index];
             if (character == '\\') character = '/';
             if (!builder.append_char(character)) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
@@ -433,6 +460,7 @@ pub fn resolve_module_path_from(
             let character: char = spec[index];
             if (character == '\\') character = '/';
             if (!builder.append_char(character)) {
+                builder.destroy();
                 builder.free();
                 return null;
             }
@@ -440,6 +468,7 @@ pub fn resolve_module_path_from(
         }
     }
     const path: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (path == null) return null;
     let source_path: str = path;
@@ -448,11 +477,13 @@ pub fn resolve_module_path_from(
             new stringbuilder.StringBuilder {};
         if (!result_builder.append(source_path)
             || !result_builder.append(".rv")) {
+            result_builder.destroy();
             result_builder.free();
             mem.free(path as *void);
             return null;
         }
         source_path = result_builder.to_string();
+        result_builder.destroy();
         result_builder.free();
         if (source_path == null) {
             mem.free(path as *void);

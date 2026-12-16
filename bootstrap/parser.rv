@@ -326,6 +326,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
                 if (!builder.append("missing digits after '")
                     || !builder.append(slice(p, start, digits))
                     || !builder.append("' prefix")) {
+                    builder.destroy();
                     builder.free();
                     fail_at(p, "unable to format parser error", line, column);
                 } else {
@@ -359,6 +360,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
             if (!builder.append("invalid numeric literal '")
                 || !builder.append(slice(p, start, p.index))
                 || !builder.append("'")) {
+                builder.destroy();
                 builder.free();
                 fail_at(p, "unable to format parser error", line, column);
             } else {
@@ -400,6 +402,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
                         || !builder.append_char('\\')
                         || !builder.append_char(escaped)
                         || !builder.append("'")) {
+                        builder.destroy();
                         builder.free();
                         fail_at(p, "unable to format parser error", escape_line, escape_column);
                     } else {
@@ -438,6 +441,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
                         if (!builder.append("invalid unicode escape sequence, expected ")
                             || !builder.append_int(expected_digits)
                             || !builder.append(" hexadecimal digits")) {
+                            builder.destroy();
                             builder.free();
                             fail_at(p, "unable to format parser error", escape_line, escape_column);
                         } else {
@@ -469,6 +473,7 @@ fn next_token(p: *Parser): *tokens.ParserToken {
             || (c == '\\' && !builder.append("\\\\"))
             || (c != '\\' && !builder.append_char(c))
             || !builder.append("'")) {
+            builder.destroy();
             builder.free();
             fail_at(p, "unable to format parser error", line, column);
         } else {
@@ -516,10 +521,12 @@ fn finish_error_builder(
     p: *Parser, builder: *stringbuilder.StringBuilder, line: i32, column: i32
 ): void {
     if (p.error != null) {
+        builder.destroy();
         builder.free();
         return;
     }
     const message: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (message == null) {
         fail_at(p, "unable to format parser error", line, column);
@@ -545,11 +552,13 @@ fn fail_expected(p: *Parser, expected: str, quoted: bool): void {
     const builder: *stringbuilder.StringBuilder =
         new stringbuilder.StringBuilder {};
     if (!builder.append("expected ")) {
+        builder.destroy();
         builder.free();
         fail(p, "unable to format parser error");
         return;
     }
     if (quoted && !builder.append("'")) {
+        builder.destroy();
         builder.free();
         fail(p, "unable to format parser error");
         return;
@@ -557,12 +566,14 @@ fn fail_expected(p: *Parser, expected: str, quoted: bool): void {
     if (!builder.append(expected)
         || (quoted && !builder.append("'"))
         || !builder.append(", found ")) {
+        builder.destroy();
         builder.free();
         fail(p, "unable to format parser error");
         return;
     }
     if (token.kind == tokens.token_eof) {
         if (!builder.append("end of file")) {
+            builder.destroy();
             builder.free();
             fail(p, "unable to format parser error");
             return;
@@ -570,11 +581,13 @@ fn fail_expected(p: *Parser, expected: str, quoted: bool): void {
     } else if (!builder.append("'")
         || !builder.append(token.value)
         || !builder.append("'")) {
+        builder.destroy();
         builder.free();
         fail(p, "unable to format parser error");
         return;
     }
     const message: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (message == null) {
         fail(p, "unable to format parser error");
@@ -594,11 +607,13 @@ fn fail_expected_after_operator(p: *Parser, what: str, operator: str): void {
         || !builder.append(" after '")
         || !builder.append(operator)
         || !builder.append("'")) {
+        builder.destroy();
         builder.free();
         fail(p, "unable to format parser error");
         return;
     }
     const expected: str = builder.to_string();
+    builder.destroy();
     builder.free();
     if (expected == null) {
         fail(p, "unable to format parser error");
@@ -1218,6 +1233,7 @@ fn parse_struct(p: *Parser): *ast.Ast {
                     if (!builder.append("duplicate type parameter '")
                         || !builder.append(parameter.value)
                         || !builder.append("'")) {
+                        builder.destroy();
                         builder.free();
                         fail_at(p, "unable to format parser error", parameter.line, parameter.column);
                     } else {
