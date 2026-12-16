@@ -1,6 +1,19 @@
+import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
+import "core:gpa" as gpa;
+import "core:io" as io;
 import "core:extern/extern" as extern;
 
 pub fn run(path: str): i32 {
     return extern.process_run(path);
+}
+
+pub fn exit(code: i32): void {
+    gpa.runtime_allocator.free();
+    stdlib.exit(code);
+}
+
+pub fn abort(): void {
+    gpa.runtime_allocator.free();
+    stdlib.abort();
 }

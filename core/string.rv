@@ -1,5 +1,6 @@
 import "core:c/string" as string;
 import "core:crow/mem" as mem;
+import "core:list" as list;
 
 
 pub fn string_equal(left: str, right: str): bool {
@@ -167,4 +168,70 @@ pub fn string(s: *char): String {
     return value;
 }
 
+// Returns the index of the first match at or after `from`, or `s_len` if none.
+fn find_from(s: str, s_len: usize, delimiter: str, delim_len: usize, from: usize): usize {
+    if (delim_len == 0 || s_len < delim_len) {
+        return s_len;
+    }
 
+    let i: usize = from;
+    while (i + delim_len <= s_len) {
+        let j: usize = 0;
+        while (j < delim_len && s[i + j] == delimiter[j]) {
+            j += 1;
+        }
+        if (j == delim_len) {
+            return i;
+        }
+        i += 1;
+    }
+    return s_len;
+}
+
+// Copies s[from .. from + len) into a new null-terminated string, or null on failure.
+fn substr(s: str, from: usize, len: usize): str {
+    let out: *char = mem.allocate(len + 1);
+    if (out == null) {
+        return null;
+    }
+    let k: usize = 0;
+    while (k < len) {
+        out[k] = s[from + k];
+        k += 1;
+    }
+    out[len] = '\0';
+    return out as str;
+}
+
+pub fn split(s: str, delimiter: str): list.List<str> {
+    let result: list.List<str> = list.List<str> {};
+    const s_len: usize = string.strlen(s);
+    const delim_len: usize = string.strlen(delimiter);
+    let start: usize = 0;
+
+    while (true) {
+        const end: usize = find_from(s, s_len, delimiter, delim_len, start);
+        if (end == s_len) {
+            break;
+        }
+
+        const token: str = substr(s, start, end - start);
+        if (token == null) {
+            result.destroy();
+            return result;
+        }
+        result.push(token);
+
+        start = end + delim_len;
+    }
+
+    // Add the last token after the final delimiter
+    const last_token: str = substr(s, start, s_len - start);
+    if (last_token == null) {
+        result.destroy();
+        return result;
+    }
+    result.push(last_token);
+
+    return result;
+}

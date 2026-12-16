@@ -2507,6 +2507,7 @@ def is_assignable(node: Ast) -> bool:
         container = node.a.data_type
         if isinstance(container, ArrayType):
             return is_assignable(node.a)  # items are part of the array
+        
         # Text is read-only; a pointer's target may be changed.
         return isinstance(container, PointerType)
 

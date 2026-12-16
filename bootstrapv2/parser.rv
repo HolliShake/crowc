@@ -1,22 +1,83 @@
-
-
-import "./position.rv" as position;
-import "./token.rv" as token;
-import "./source.rv" as source;
 import "core:io" as io;
 import "core:c/string" as string;
 import "core:stringbuilder" as sb;
+import "./position.rv" as position;
+import "./token.rv" as token;
+import "./source.rv" as source;
 import "./compile_error" as ce;
 import "./keyword" as keyword;
 
-const NEW_LINE: char = '\n';
+
 const ID_A: i32 = 'A' as i32;
+const ID_B: i32 = 'B' as i32;
+const ID_F: i32 = 'F' as i32;
+const ID_O: i32 = 'O' as i32;
+const ID_X: i32 = 'X' as i32;
 const ID_Z: i32 = 'Z' as i32;
 const ID_a: i32 = 'a' as i32;
+const ID_b: i32 = 'b' as i32;
+const ID_f: i32 = 'f' as i32;
+const ID_o: i32 = 'o' as i32;
+const ID_x: i32 = 'x' as i32;
 const ID_z: i32 = 'z' as i32;
 const ID_U: i32 = '_' as i32;
-const ID_0: i32 = '0' as i32;
-const ID_9: i32 = '9' as i32;
+const DI_0: i32 = '0' as i32;
+const DI_1: i32 = '1' as i32;
+const DI_7: i32 = '7' as i32;
+const DI_9: i32 = '9' as i32;
+
+const NULL_CHAR: i32       = '\0' as i32;
+const CARRIAGE_RETURN: i32 = '\r' as i32;
+const NEW_LINE: i32        = '\n' as i32;
+const TAB: i32             = '\t' as i32;
+const SPACE: i32           = ' ' as i32;
+
+
+const LPAREN: i32    = '(' as i32;
+const RPAREN: i32    = ')' as i32;
+const LBRACE: i32    = '{' as i32;
+const RBRACE: i32    = '}' as i32;
+const LBRACK: i32    = '[' as i32;
+const RBRACK: i32    = ']' as i32;
+const DOT: i32       = '.' as i32;
+const BANG: i32      = '!' as i32;
+const STAR: i32      = '*' as i32;
+const SLASH: i32     = '/' as i32;
+const PERCENT: i32   = '%' as i32;
+const PLUS: i32      = '+' as i32;
+const MINUS: i32     = '-' as i32;
+const CHEVR:i32      = '>' as i32;
+const CHEVL:i32      = '<' as i32;
+const EQUAL: i32     = '=' as i32;
+const AMPERSAND: i32 = '&' as i32;
+const PIPE: i32      = '|' as i32;
+const CARET: i32     = '^' as i32;
+const COMMA: i32     = ',' as i32;
+const COLON: i32     = ':' as i32;
+const SEMICOLON: i32 = ';' as i32;
+
+const SYMBOLS: [19]i32 = [
+    LPAREN,
+    RPAREN,
+    LBRACE,
+    RBRACE,
+    LBRACK,
+    RBRACK,
+    DOT,
+    BANG,
+    STAR,
+    SLASH,
+    PERCENT,
+    PLUS,
+    MINUS,
+    CHEVR,
+    CHEVL,
+    EQUAL,
+    COMMA,
+    COLON,
+    SEMICOLON
+];
+
 
 pub struct Parser {
 
@@ -41,11 +102,11 @@ pub struct Parser {
 
     fn next_rune(): i32 {
         if (self.indx >= self.source_len) {
-            self.rune = '\0' as i32;
+            self.rune = NULL_CHAR;
             return self.rune;
         }
 
-        const ch: char = self.source.content[self.indx];
+        const ch: i32 = self.source.content[self.indx] as i32;
         self.indx += 1;
 
         if (ch == NEW_LINE) {
@@ -63,11 +124,16 @@ pub struct Parser {
     }
 
     fn is_eof(): bool {
-        return self.indx >= self.source_len;
+        return self.rune == NULL_CHAR;
     }
 
     fn is_whitespace(ch: i32): bool {
-        return ch == ' ' as i32 || ch == '\t' as i32 || ch == '\n' as i32 || ch == '\r' as i32;
+        return 
+            ch == SPACE      ||
+            ch == TAB        ||
+            ch == NEW_LINE   ||
+            ch == NULL_CHAR  ||
+            ch == CARRIAGE_RETURN;
     }
 
     fn is_identifier_start(ch: i32): bool {
@@ -75,7 +141,19 @@ pub struct Parser {
     }
 
     fn is_identifier_part(ch: i32): bool {
-        return self.is_identifier_start(ch) || (ch >= ID_0 && ch <= ID_9);
+        return self.is_identifier_start(ch) || (ch >= DI_0 && ch <= DI_9);
+    }
+
+    fn is_digit(ch: i32): bool {
+        return ch >= DI_0 && ch <= DI_9;
+    }
+
+    fn is_symbol(ch: i32): bool {
+        for (let i: usize = 0; i < SYMBOLS.length(); i += 1) {
+            if (ch == SYMBOLS[i])
+                return true;
+        }
+        return false;
     }
 
     fn next_identifier(): token.Token {
@@ -89,7 +167,7 @@ pub struct Parser {
         }
 
         const ident: str = strb.to_string();
-        const tok: token.Token = token.Token{
+        const tok: token.Token = token.Token {
             kind  = keyword.is_keyword(ident) ? token.TK_KEY : token.TK_IDN,
             value = ident,
             pos   = position
@@ -100,6 +178,206 @@ pub struct Parser {
         return tok;
     }
 
+    fn next_number(): token.Token {
+        let strb: sb.StringBuilder = sb.StringBuilder{};
+        let position: position.Position = self.pos;
+
+        while ((!self.is_eof()) && self.is_digit(self.rune)) {
+            strb.append_char(self.rune as char);
+            self.forward();
+        }
+
+        if (strb.equals("0")) {
+            // maybe hex, octal or binary number
+            if (self.rune == ID_x || self.rune == ID_X) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if ((self.rune < DI_0 || self.rune > DI_9) && (self.rune < ID_a || self.rune > ID_f) && (self.rune < ID_A || self.rune > ID_F)) {
+                    // error, hex number must be 0-9, a-f or A-F
+                    ce.raise_compile_error(self.source, self.pos, "Invalid hex number, must be 0-9, a-f or A-F");
+                }
+
+                while ((!self.is_eof()) && ((self.rune >= DI_0 && self.rune <= DI_9) || (self.rune >= ID_a && self.rune <= ID_f) || (self.rune >= ID_A && self.rune <= ID_F))) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == ID_o || self.rune == ID_O) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune < DI_0 || self.rune > DI_7) {
+                    // error, octal number must be 0-7
+                    ce.raise_compile_error(self.source, self.pos, "Invalid octal number, must be 0-7");
+                }
+
+                while ((!self.is_eof()) && (self.rune >= DI_0 && self.rune <= DI_7)) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == ID_b || self.rune == ID_B) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune != DI_0 && self.rune != DI_1) {
+                    // error, binary number must be 0 or 1
+                    ce.raise_compile_error(self.source, self.pos, "Invalid binary number, must be 0 or 1");
+                }
+
+                while ((!self.is_eof()) && (self.rune == DI_0 || self.rune == DI_1)) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            }
+
+            if (!strb.equals("0")) {
+                // Dili na siya zero, so naay na change sa ibabaw na condition, basin 0x|0X, 0o|0O, 0b|0B
+                const num_str: str = strb.to_string();
+                strb.destroy();
+
+                return token.Token{
+                    kind  = token.TK_INT,
+                    value = num_str,
+                    pos   = position
+                };
+            }
+        }
+
+        const num_str: str = strb.to_string();
+        const tok: token.Token = token.Token{
+            kind  = token.TK_NUM,
+            value = num_str,
+            pos   = position
+        };
+
+        strb.destroy();
+
+        return tok;
+    }
+
+    fn next_symbol(): token.Token {
+        let strb: sb.StringBuilder = sb.StringBuilder{};
+        let position: position.Position = self.pos;
+
+        while ((!self.is_eof()) && self.is_symbol(self.rune)) {
+            if (self.rune == BANG) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == STAR) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == SLASH) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == PERCENT) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == PLUS) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == PLUS || self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == MINUS) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == MINUS || self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == CHEVR) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == CHEVR) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == CHEVL) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == CHEVL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == EQUAL) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == AMPERSAND) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == AMPERSAND || self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == PIPE) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == PIPE || self.rune == EQUAL) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                }
+            } else if (self.rune == CARET) {
+                strb.append_char(self.rune as char);
+                self.forward();
+            } else {
+                strb.append_char(self.rune as char);
+                self.forward();
+            }
+            break;
+        }
+
+        const token_str: str = strb.to_string();
+        strb.destroy();
+
+        return token.Token{
+            kind  = token.TK_SYM,
+            value = token_str,
+            pos   = position
+        };
+    }
+
     pub fn next_token(): token.Token {
         while (!self.is_eof()) {
 
@@ -108,9 +386,16 @@ pub struct Parser {
 
             if (self.is_identifier_start(self.rune))
                 return self.next_identifier();
+
+            if (self.is_digit(self.rune))
+                return self.next_number();
+
+            if (self.is_symbol(self.rune))
+                return self.next_symbol();
             
-            io.println("Loop...");
+            ce.raise_compile_error(self.source, self.pos, "Unexpected character: ");
         }
+        
         return token.Token{
             kind = token.TK_EOF,
             value = null,

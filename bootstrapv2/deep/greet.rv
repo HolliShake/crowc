@@ -1,0 +1,6 @@
+
+import "core:io" as io;
+
+pub fn greet(): void {
+    io.println("Hello from the deep module!");
+}

@@ -44,6 +44,7 @@ fn main(): i32 {
             break;
         }
         io.println(tok.value);
+        mem.free(tok.value);
     }
 
     src.destroy();

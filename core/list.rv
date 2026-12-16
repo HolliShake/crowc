@@ -32,7 +32,8 @@ pub struct List<T> {
                 return false;
             }
 
-            const allocated: *T = mem.resize(self.elements, new_size);
+            const allocated: *T =
+                mem.resize(self.elements as *void, new_size) as *T;
             if (allocated == null) {
                 return false;
             }
