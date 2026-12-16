@@ -2,6 +2,7 @@ import "core:stringbuilder" as sb;
 import "core:string" as string;
 import "core:list" as list;
 import "core:io" as io;
+import "core:crow/mem" as mem;
 import "core:c/stdlib" as stdlib;
 import "core:strconv" as strconv;
 import "core:process" as process;
@@ -9,7 +10,7 @@ import "./position" as position;
 import "./source" as source;
 
 
-pub fn raise_compile_error(src: *source.Source, pos: position.Position, msg: str): void {
+pub fn format_message(src: *source.Source, pos: position.Position, msg: str, i:i32): str {
     let LINES:list.List<str> = string.split(src.content, "\n");
     let strb: sb.StringBuilder = sb.StringBuilder{};
     strb.append("[");
@@ -20,6 +21,12 @@ pub fn raise_compile_error(src: *source.Source, pos: position.Position, msg: str
     strb.append(strconv.u32_to_string(pos.colm));
     strb.append("] Error: ");
     strb.append(msg);
-    io.println(strb.to_string());
+    return strb.to_string();
+}
+
+pub fn raise_compile_error(src: *source.Source, pos: position.Position, msg: str): void {
+    const formatted_msg: str = format_message(src, pos, msg, 0);
+    io.println(formatted_msg);
+    mem.free(formatted_msg);
     process.exit(1);
 }

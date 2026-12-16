@@ -9,11 +9,13 @@ pub fn run(path: str): i32 {
 }
 
 pub fn exit(code: i32): void {
-    gpa.runtime_allocator.free();
+    gpa.runtime_allocator.clear();
+    gpa.runtime_allocator.destroy();
     stdlib.exit(code);
 }
 
 pub fn abort(): void {
-    gpa.runtime_allocator.free();
+    gpa.runtime_allocator.clear();
+    gpa.runtime_allocator.destroy();
     stdlib.abort();
 }

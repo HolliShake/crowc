@@ -263,6 +263,33 @@ pub struct GeneralPurposeAllocator {
         return new_ptr;
     }
 
+    pub fn clear(): void {
+        let bucket_index: usize = 0;
+        while (bucket_index < GPA_NUM_BUCKETS) {
+            let slab: *Slab = self.buckets[bucket_index].slabs;
+            while (slab != null) {
+                const next: *Slab = slab.next;
+                stdlib.free(slab.base);
+                stdlib.free(slab as *void);
+                slab = next;
+            }
+            self.buckets[bucket_index].slabs = null;
+            self.buckets[bucket_index].free_list = null;
+            bucket_index++;
+        }
+
+        let header: *GpaAllocHeader = self.live_list;
+        while (header != null) {
+            const next: *GpaAllocHeader = header.next;
+            if (header.bucket_index == -1) {
+                stdlib.free(header as *void);
+            }
+            header = next;
+        }
+
+        string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
+    }
+
     pub fn destroy(): usize {
         let leaks: usize = 0;
         let header: *GpaAllocHeader = self.live_list;

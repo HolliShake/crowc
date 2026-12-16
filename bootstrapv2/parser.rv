@@ -56,26 +56,11 @@ const COMMA: i32     = ',' as i32;
 const COLON: i32     = ':' as i32;
 const SEMICOLON: i32 = ';' as i32;
 
-const SYMBOLS: [19]i32 = [
-    LPAREN,
-    RPAREN,
-    LBRACE,
-    RBRACE,
-    LBRACK,
-    RBRACK,
-    DOT,
-    BANG,
-    STAR,
-    SLASH,
-    PERCENT,
-    PLUS,
-    MINUS,
-    CHEVR,
-    CHEVL,
-    EQUAL,
-    COMMA,
-    COLON,
-    SEMICOLON
+const SYMBOLS: [23]i32 = [
+    LPAREN, RPAREN, LBRACE, RBRACE, LBRACK, RBRACK,
+    DOT, BANG, STAR, SLASH, PERCENT, PLUS, MINUS,
+    CHEVR, CHEVL, EQUAL, AMPERSAND, PIPE, CARET,
+    COMMA, COLON, SEMICOLON
 ];
 
 
@@ -387,6 +372,7 @@ pub struct Parser {
             if (self.is_identifier_start(self.rune))
                 return self.next_identifier();
 
+                //[0-9] or [0x|0X][0-9a-fA-F] or [0o|0O][0-7] or [0b|0B][01]
             if (self.is_digit(self.rune))
                 return self.next_number();
 
