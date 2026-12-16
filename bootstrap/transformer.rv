@@ -1058,6 +1058,7 @@ fn instantiate_generic_type(
             binding.free();
             binding = next_binding;
         }
+        mem.free(instance_name as *void);
         return existing.data_type;
     }
     if (!load_gpa_runtime(target_state, template)) {

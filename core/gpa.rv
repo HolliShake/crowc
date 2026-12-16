@@ -263,11 +263,7 @@ pub struct GeneralPurposeAllocator {
         return new_ptr;
     }
 
-    pub fn destory(): usize {
-
-    }
-
-    pub fn deinit(free_all: bool): usize {
+    pub fn destroy(): usize {
         let leaks: usize = 0;
         let header: *GpaAllocHeader = self.live_list;
         while (header != null) {
