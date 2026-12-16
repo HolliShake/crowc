@@ -1,0 +1,111 @@
+
+
+import "./position.rv" as position;
+import "./token.rv" as token;
+import "./source.rv" as source;
+import "core:c/string" as string;
+import "core:stringbuilder" as sb;
+import "./compile_error" as ce;
+
+const NEW_LINE: char = '\n';
+const ID_A: i32 = 'A' as i32;
+const ID_Z: i32 = 'Z' as i32;
+const ID_a: i32 = 'a' as i32;
+const ID_z: i32 = 'z' as i32;
+const ID_U: i32 = '_' as i32;
+const ID_0: i32 = '0' as i32;
+const ID_9: i32 = '9' as i32;
+
+pub struct Parser {
+
+    pub source: *source.Source;
+    pub source_len: usize;
+    rune: i32;
+    indx: usize;
+    pos: position.Position;
+    
+    fn construct(): void {
+        self.source = null;
+        self.source_len = 0;
+        self.rune = 0;
+        self.indx = 0;
+    }
+
+    fn init(): void {
+        self.source_len = string.strlen(self.source.content);
+        self.rune = self.next_rune();
+        self.pos  = position.create_position(1, 1);
+    }
+
+    fn next_rune(): i32 {
+        if (self.indx >= self.source_len) {
+            self.rune = '\0' as i32;
+            return self.rune;
+        }
+
+        const ch: char = self.source.content[self.indx];
+        self.indx += 1;
+
+        if (ch == NEW_LINE) {
+            self.pos.line += 1;
+            self.pos.colm  = 1;
+        } else {
+            self.pos.colm += 1;
+        }
+        
+        return ch as i32;
+    }
+
+    fn forward(): void {
+        self.rune = self.next_rune();
+    }
+
+    fn is_eof(): bool {
+        return self.rune == token.TK_EOF;
+    }
+
+    fn is_identifier_start(ch: i32): bool {
+        return (ch >= ID_a && ch <= ID_z) || (ch >= ID_A && ch <= ID_Z) || ch == ID_U;
+    }
+
+    fn is_identifier_part(ch: i32): bool {
+        return self.is_identifier_start(ch) || (ch >= ID_0 && ch <= ID_9);
+    }
+
+    fn next_identifier(): token.Token {
+        let strb: sb.StringBuilder = sb.StringBuilder{};
+        let position: position.Position = self.pos;
+        while ((!self.is_eof()) && self.is_identifier_part(self.rune)) {
+            strb.append_char(self.rune as char);
+            self.forward();
+        }
+        return token.Token{
+            kind = token.TK_IDN,
+            value = strb.to_string(),
+            pos = position
+        };
+    }
+
+    pub fn next_token(): token.Token {
+        while (!self.is_eof()) {
+
+            if (self.is_identifier_start(self.rune))
+                return self.next_identifier();
+            else {
+                // handle token error!
+                ce.raise_compile_error(self.source, self.pos, "Unexpected character");
+            }
+
+        }
+        return token.Token{
+            kind = token.TK_EOF,
+            value = null,
+            pos = self.pos
+        };
+    }
+
+    pub fn parse(): void {
+        self.init();
+    }
+}
+

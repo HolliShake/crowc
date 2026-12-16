@@ -1,0 +1,22 @@
+
+
+import "core:stringbuilder" as sb;
+import "core:io" as io;
+import "core:c/stdlib" as stdlib;
+import "core:strconv" as strconv;
+import "./position" as position;
+import "./source" as source;
+
+
+fn raise_compile_error(src: *source.Source, pos: position.Position, msg: str): void {
+    let strb: sb.StringBuilder = sb.StringBuilder{};
+    strb.append("[");
+    strb.append(strconv.i32_to_string(pos.line));
+    strb.append(":");
+    strb.append(strconv.i32_to_string(pos.colm));
+    strb.append("] Error: ");
+    strb.append(msg);
+    io.println(strb.to_string());
+    strb.destroy();
+    stdlib.abort();
+}

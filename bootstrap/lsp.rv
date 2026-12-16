@@ -2,7 +2,10 @@ import "core:c/stdio" as stdio;
 import "core:c/stdlib" as stdlib;
 import "core:crow/mem" as mem;
 import "core:c/string" as string;
+import "core:file" as fileio;
 import "core:stringbuilder" as stringbuilder;
+import "./ast.rv" as ast;
+import "./module.rv" as modules;
 import "./parser.rv" as parser;
 
 struct Span {
@@ -600,6 +603,298 @@ fn process_change(source: str, changes: Span): ChangedText {
     return result;
 }
 
+fn previous_codepoint_start(text: str, offset: usize): usize {
+    if (offset == 0) return 0;
+    let start: usize = offset - 1;
+    while (start > 0 && (((text[start] as i32) & 0xc0) == 0x80)) start--;
+    return start;
+}
+
+fn identifier_part(codepoint: u32): bool {
+    return codepoint == '_' as u32 || parser.identifier_part_codepoint(codepoint);
+}
+
+fn identifier_start(codepoint: u32): bool {
+    return codepoint == '_' as u32 || parser.identifier_start_codepoint(codepoint);
+}
+
+fn line_start_offset(text: str, target_line: i32): usize {
+    let at: usize = 0;
+    let line: i32 = 0;
+    while (at < string.strlen(text) && line < target_line) {
+        if (text[at] == '\n') line++;
+        at++;
+    }
+    return at;
+}
+
+fn utf16_offset(text: str, start: usize, target: i32): usize {
+    let at: usize = start;
+    let units: i32 = 0;
+    while (at < string.strlen(text) && text[at] != '\n' && units < target) {
+        const width: i32 = utf8_width(text[at]);
+        const next_units: i32 = width == 4 ? 2 : 1;
+        if (units + next_units > target) return at;
+        units += next_units;
+        at = at + width as usize;
+    }
+    return at;
+}
+
+fn copy_span(text: str, start: usize, end: usize): str {
+    if (text == null || end < start) return null;
+    const result: *char = mem.allocate(end - start + 1);
+    if (result == null) return null;
+    let index: usize = start;
+    while (index < end) {
+        result[index - start] = text[index];
+        index++;
+    }
+    result[end - start] = '\0';
+    return result;
+}
+
+fn completion_alias(import_node: *ast.Ast): str {
+    if (import_node.b != null) return import_node.b.value;
+    const spec: str = modules.decode_string(import_node.a.value);
+    if (spec == null) return null;
+    const alias: str = modules.default_alias(spec);
+    mem.free(spec);
+    return alias;
+}
+
+fn empty_completion_result(): str {
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    builder.append("{\"isIncomplete\":false,\"items\":[]}");
+    const result: str = builder.to_string();
+    builder.free();
+    return result;
+}
+
+fn append_completion_item(
+    builder: *stringbuilder.StringBuilder,
+    has_item: *bool,
+    label: str,
+    kind: i32,
+    detail: str
+): bool {
+    if (label == null || detail == null) return false;
+    if (*has_item && !builder.append_char(',')) return false;
+    if (!builder.append("{\"label\":")
+        || !append_json_string(builder, label)
+        || !builder.append(",\"kind\":")) return false;
+    if (!builder.append_int(kind)) return false;
+    if (!builder.append(",\"detail\":")
+        || !append_json_string(builder, detail)
+        || !builder.append("}")) return false;
+    *has_item = true;
+    return true;
+}
+
+fn append_export_completion(
+    builder: *stringbuilder.StringBuilder,
+    has_item: *bool,
+    declaration: *ast.Ast,
+    prefix: str
+): bool {
+    let kind: i32 = 0;
+    let name: str = null;
+    let detail: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    if (declaration.kind == ast.ast_fn_declaration) {
+        kind = 3;
+        name = declaration.a.value;
+        detail.append("fn ");
+        detail.append(name);
+    } else if (declaration.kind == ast.ast_struct_declaration) {
+        kind = 22;
+        name = declaration.a.value;
+        detail.append("struct ");
+        detail.append(name);
+    } else if (declaration.kind == ast.ast_union_declaration) {
+        kind = 10;
+        name = declaration.a.value;
+        detail.append("union ");
+        detail.append(name);
+    } else if (declaration.kind == ast.ast_var_declaration
+        || declaration.kind == ast.ast_const_declaration) {
+        kind = 6;
+        let variable_item: *ast.Ast = declaration.a;
+        while (variable_item != null) {
+            name = variable_item.a.value;
+            if (string.strncmp(name, prefix, string.strlen(prefix)) == 0) {
+                detail.append("variable ");
+                detail.append(name);
+                const text: str = detail.to_string();
+                if (text == null || !append_completion_item(
+                    builder, has_item, name, kind, text
+                )) {
+                    if (text != null) mem.free(text);
+                    detail.free();
+                    return false;
+                }
+                mem.free(text);
+            }
+            variable_item = variable_item.next;
+            detail.clear();
+        }
+        detail.free();
+        return true;
+    } else {
+        detail.free();
+        return true;
+    }
+    const text: str = detail.to_string();
+    detail.free();
+    if (name == null || string.strncmp(name, prefix, string.strlen(prefix)) != 0) {
+        if (text != null) mem.free(text);
+        return true;
+    }
+    const result: bool = append_completion_item(builder, has_item, name, kind, text);
+    if (text != null) mem.free(text);
+    return result;
+}
+
+fn completion_items(
+    uri: str,
+    text: str,
+    line: i32,
+    character: i32
+): str {
+    if (text == null || uri == null || line < 0 || character < 0) {
+        return empty_completion_result();
+    }
+    const line_start: usize = line_start_offset(text, line);
+    if (line > 0 && line_start == 0) return empty_completion_result();
+    const cursor: usize = utf16_offset(text, line_start, character);
+    let prefix_start: usize = cursor;
+    while (prefix_start > line_start) {
+        const previous: usize = previous_codepoint_start(text, prefix_start);
+        const codepoint: u32 = parser.identifier_codepoint_at(text, previous);
+        if (!identifier_part(codepoint)) break;
+        prefix_start = previous;
+    }
+    if (prefix_start == line_start || text[prefix_start - 1] != '.') {
+        return empty_completion_result();
+    }
+
+    const alias_end: usize = prefix_start - 1;
+    let alias_start: usize = alias_end;
+    while (alias_start > line_start) {
+        const previous: usize = previous_codepoint_start(text, alias_start);
+        const codepoint: u32 = parser.identifier_codepoint_at(text, previous);
+        if (!identifier_part(codepoint)) break;
+        alias_start = previous;
+    }
+    if (alias_start == alias_end
+        || !identifier_start(parser.identifier_codepoint_at(text, alias_start))) {
+        return empty_completion_result();
+    }
+    const alias: str = copy_span(text, alias_start, alias_end);
+    const prefix: str = copy_span(text, prefix_start, cursor);
+    if (alias == null || prefix == null) {
+        if (alias != null) mem.free(alias);
+        if (prefix != null) mem.free(prefix);
+        return empty_completion_result();
+    }
+
+    const sanitized: *char = mem.allocate(string.strlen(text) + 1);
+    if (sanitized == null) {
+        mem.free(alias);
+        mem.free(prefix);
+        return empty_completion_result();
+    }
+    let write_at: usize = 0;
+    let read_at: usize = 0;
+    while (read_at < alias_start) {
+        sanitized[write_at] = text[read_at];
+        read_at++;
+        write_at++;
+    }
+    sanitized[write_at] = '0';
+    write_at++;
+    read_at = cursor;
+    while (read_at < string.strlen(text)) {
+        sanitized[write_at] = text[read_at];
+        read_at++;
+        write_at++;
+    }
+    sanitized[write_at] = '\0';
+
+    const source: *parser.Parser = parser.parser(sanitized);
+    const program: *ast.Ast = parser.parse(source);
+    let imported_path: str = null;
+    let declaration: *ast.Ast = null;
+    if (program != null) declaration = program.a;
+    while (declaration != null) {
+        let import_node: *ast.Ast = declaration;
+        if (import_node.kind == ast.ast_public_modifier) import_node = import_node.a;
+        if (import_node.kind == ast.ast_import_declaration) {
+            const import_alias: str = completion_alias(import_node);
+            const matches: bool = import_alias != null
+                && string.strcmp(import_alias, alias) == 0;
+            if (import_node.b == null && import_alias != null) {
+                mem.free(import_alias);
+            }
+            if (matches) {
+                const spec: str = modules.decode_string(import_node.a.value);
+                const importer_path: str = path_from_uri(uri);
+                imported_path = modules.resolve_module_path(importer_path, spec);
+                if (importer_path != null) mem.free(importer_path);
+                if (spec != null) mem.free(spec);
+                break;
+            }
+        }
+        declaration = declaration.next;
+    }
+
+    const items: *stringbuilder.StringBuilder = new stringbuilder.StringBuilder {};
+    let has_item: bool = false;
+    if (imported_path != null) {
+        let imported_file: fileio.File = fileio.file(imported_path);
+        imported_file.read();
+        if (imported_file.file_data != null) {
+            const imported_parser: *parser.Parser = parser.parser(imported_file.file_data);
+            let imported_program: *ast.Ast = null;
+            if (imported_parser != null) imported_program = parser.parse(imported_parser);
+            if (imported_program != null) {
+                declaration = imported_program.a;
+                while (declaration != null) {
+                    if (declaration.kind == ast.ast_public_modifier
+                        && !append_export_completion(
+                            items, &has_item, declaration.a, prefix
+                        )) {
+                        break;
+                    }
+                    declaration = declaration.next;
+                }
+            }
+            if (imported_parser != null) parser.destroy(imported_parser);
+        }
+        imported_file.destroy();
+        mem.free(imported_path);
+    }
+
+    const result_builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    result_builder.append("{\"isIncomplete\":false,\"items\":[");
+    const item_text: str = items.to_string();
+    if (item_text != null) {
+        result_builder.append(item_text);
+        mem.free(item_text);
+    }
+    result_builder.append("]}");
+    const result: str = result_builder.to_string();
+    result_builder.free();
+    items.free();
+    if (source != null) parser.destroy(source);
+    mem.free(sanitized);
+    mem.free(alias);
+    mem.free(prefix);
+    if (result == null) return empty_completion_result();
+    return result;
+}
+
 fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str, is_request: bool): void {
     const method_field: Span = object_property(source, message, "method");
     const method: str = string_in_span(source, method_field);
@@ -610,7 +905,7 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
 
     if (string.strcmp(method, "initialize") == 0) {
         if (is_request) {
-            send_result(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"crowc\",\"version\":\"0.1.0\"}}");
+            send_result(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"crowc\",\"version\":\"0.1.0\"}}");
         }
     } else if (string.strcmp(method, "shutdown") == 0) {
         server.shutdown_requested = true;
@@ -689,6 +984,33 @@ fn dispatch(server: *Server, source: str, message: usize, params: Span, id: str,
                 mem.free(message_body);
             }
             body.free();
+            mem.free(uri);
+        }
+    } else if (string.strcmp(method, "textDocument/completion") == 0) {
+        const document_field: Span = object_property(source, params.start, "textDocument");
+        const uri_field: Span = object_property(source, document_field.start, "uri");
+        const position_field: Span = object_property(source, params.start, "position");
+        const line_field: Span = object_property(source, position_field.start, "line");
+        const character_field: Span =
+            object_property(source, position_field.start, "character");
+        const uri: str = string_in_span(source, uri_field);
+        const parsed_line: ParsedInteger = integer_in_span(source, line_field);
+        const parsed_character: ParsedInteger =
+            integer_in_span(source, character_field);
+        if (uri == null || !position_field.found
+            || !parsed_line.valid || !parsed_character.valid) {
+            if (uri != null) mem.free(uri);
+            if (is_request) send_error(id, -32602, "textDocument and position are required");
+        } else {
+            const document: *Document = find_document(server, uri);
+            let result: str = "{\"isIncomplete\":false,\"items\":[]}";
+            if (document != null) {
+                result = completion_items(
+                    uri, document.text, parsed_line.value, parsed_character.value
+                );
+            }
+            if (is_request) send_result(id, result);
+            if (document != null && result != null) mem.free(result);
             mem.free(uri);
         }
     } else if (string.strcmp(method, "initialized") != 0

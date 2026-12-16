@@ -1,3 +1,4 @@
+#include <math.h>
 #include <ctype.h>
 #include <errno.h>
 #include <stddef.h>
@@ -625,3 +626,164 @@ int crowc_process_run(const char *path) {
     return 1;
 }
 #endif
+
+
+
+#pragma region STRCONV_CODE
+ 
+/* ------------------------------------------------------------------------- */
+/* Integer conversion                                                        */
+/* ------------------------------------------------------------------------- */
+ 
+/* Longest output: "-9223372036854775808" = 20 chars, "18446744073709551615" = 20 chars. */
+#define CROWC_STRCONV_BUF_SIZE 24
+ 
+/* Converts an unsigned magnitude (with optional '-' prefix) to a heap string. */
+static char* crowc_strconv_u64_impl(uint64_t value, int negative)
+{
+    char buf[CROWC_STRCONV_BUF_SIZE];
+    char* end = buf + CROWC_STRCONV_BUF_SIZE;
+    char* p = end;
+ 
+    *--p = '\0';
+ 
+    do {
+        *--p = (char)('0' + (value % 10));
+        value /= 10;
+    } while (value != 0);
+ 
+    if (negative) {
+        *--p = '-';
+    }
+ 
+    size_t len = (size_t)(end - p); /* includes null terminator */
+    char* result = (char*)malloc(len);
+    if (result == NULL) {
+        return NULL;
+    }
+ 
+    memcpy(result, p, len);
+    return result;
+}
+ 
+char* crowc_strconv_i32_to_string(int32_t value)
+{
+    if (value < 0) {
+        /* Negate in unsigned space so INT32_MIN is safe. */
+        return crowc_strconv_u64_impl((uint64_t)0 - (uint64_t)(int64_t)value, 1);
+    }
+    return crowc_strconv_u64_impl((uint64_t)value, 0);
+}
+ 
+char* crowc_strconv_i64_to_string(int64_t value)
+{
+    if (value < 0) {
+        /* Unsigned negation is well-defined, even for INT64_MIN. */
+        return crowc_strconv_u64_impl((uint64_t)0 - (uint64_t)value, 1);
+    }
+    return crowc_strconv_u64_impl((uint64_t)value, 0);
+}
+ 
+char* crowc_strconv_u32_to_string(uint32_t value)
+{
+    return crowc_strconv_u64_impl((uint64_t)value, 0);
+}
+ 
+char* crowc_strconv_u64_to_string(uint64_t value)
+{
+    return crowc_strconv_u64_impl(value, 0);
+}
+ 
+char* crowc_strconv_usize_to_string(size_t value)
+{
+    return crowc_strconv_u64_impl((uint64_t)value, 0);
+}
+ 
+/* ------------------------------------------------------------------------- */
+/* Floating-point conversion                                                 */
+/* ------------------------------------------------------------------------- */
+ 
+/* Longest: "-1.7976931348623157e+308" = 24 chars, plus ".0" margin and '\0'. */
+#define CROWC_STRCONV_FP_BUF_SIZE 32
+ 
+/* Fixes locale separators, appends ".0" to integral-looking output, returns heap copy. */
+static char* crowc_strconv_fp_finish(char* buf)
+{
+    int looks_integral = 1;
+ 
+    for (char* c = buf; *c != '\0'; ++c) {
+        if (*c == ',') {
+            *c = '.'; /* guard against locales that use ',' as decimal separator */
+        }
+        if (*c == '.' || *c == 'e' || *c == 'E') {
+            looks_integral = 0;
+        }
+    }
+ 
+    if (looks_integral) {
+        size_t n = strlen(buf);
+        buf[n]     = '.';
+        buf[n + 1] = '0';
+        buf[n + 2] = '\0';
+    }
+ 
+    size_t len = strlen(buf) + 1;
+    char* result = (char*)malloc(len);
+    if (result == NULL) {
+        return NULL;
+    }
+    memcpy(result, buf, len);
+    return result;
+}
+ 
+static char* crowc_strconv_nonfinite(double value)
+{
+    const char* s = isnan(value) ? "nan" : (value < 0 ? "-inf" : "inf");
+    size_t len = strlen(s) + 1;
+    char* result = (char*)malloc(len);
+    if (result == NULL) {
+        return NULL;
+    }
+    memcpy(result, s, len);
+    return result;
+}
+ 
+char* crowc_strconv_f32_to_string(float value)
+{
+    char buf[CROWC_STRCONV_FP_BUF_SIZE];
+ 
+    if (!isfinite(value)) {
+        return crowc_strconv_nonfinite((double)value);
+    }
+ 
+    /* A float needs at most 9 significant digits to round-trip. */
+    for (int prec = 1; prec <= 9; ++prec) {
+        snprintf(buf, sizeof buf, "%.*g", prec, (double)value);
+        if (strtof(buf, NULL) == value) {
+            break;
+        }
+    }
+ 
+    return crowc_strconv_fp_finish(buf);
+}
+ 
+char* crowc_strconv_f64_to_string(double value)
+{
+    char buf[CROWC_STRCONV_FP_BUF_SIZE];
+ 
+    if (!isfinite(value)) {
+        return crowc_strconv_nonfinite(value);
+    }
+ 
+    /* A double needs at most 17 significant digits to round-trip. */
+    for (int prec = 1; prec <= 17; ++prec) {
+        snprintf(buf, sizeof buf, "%.*g", prec, value);
+        if (strtod(buf, NULL) == value) {
+            break;
+        }
+    }
+ 
+    return crowc_strconv_fp_finish(buf);
+}
+ 
+#pragma endregion

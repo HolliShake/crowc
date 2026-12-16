@@ -20,6 +20,8 @@ from contextlib import redirect_stderr
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from compiler.ast import Ast, AstType
+from compiler.module import decode_string, resolve_module_path
 from compiler.parser import parse, parser
 from compiler.source_file import SourceFile
 
@@ -27,6 +29,10 @@ from compiler.source_file import SourceFile
 _DIAGNOSTIC_HEADER = re.compile(
     r"^\[(?P<path>.*):(?P<line>\d+):(?P<column>\d+)\]::"
     r"(?P<severity>error|warning): (?P<message>.*)$"
+)
+_MEMBER_COMPLETION = re.compile(
+    r"(?P<alias>[^\W\d]\w*|_\w*)\.(?P<prefix>(?:[^\W\d]\w*|_\w*)?)$",
+    re.UNICODE,
 )
 
 
@@ -48,6 +54,152 @@ def _path_from_uri(uri: str) -> str:
 
 def _utf16_column(line: str, column: int) -> int:
     return len(line[:column].encode("utf-16-le")) // 2
+
+
+def _codepoint_column(line: str, utf16_column: int) -> int:
+    units = 0
+    for index, character in enumerate(line):
+        if units >= utf16_column:
+            return index
+        units += 2 if ord(character) > 0xFFFF else 1
+    return len(line)
+
+
+def _completion_alias(spec: str) -> str:
+    alias = spec.replace("\\", "/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    return alias[:-3] if alias.lower().endswith(".rv") else alias
+
+
+def _completion_import_path(importer_path: str, spec: str) -> str:
+    resolved = resolve_module_path(importer_path, spec)
+    if ":" not in spec or Path(resolved).is_file():
+        return resolved
+
+    prefix, remainder = spec.split(":", 1)
+    parts = [part for part in prefix.replace(".", "/").split("/") if part]
+    parts.extend(part for part in remainder.split("/") if part)
+    if not parts or parts[-1].lower().endswith(".rv"):
+        relative_parts = parts
+    else:
+        relative_parts = [*parts[:-1], f"{parts[-1]}.rv"]
+    roots = [Path(__file__).resolve().parent.parent, *Path(importer_path).parents]
+    for root in roots:
+        candidate = root.joinpath(*relative_parts)
+        if candidate.is_file():
+            return str(candidate)
+    return resolved
+
+
+def _completion_items(
+    text: str, path: str, position: object
+) -> list[dict[str, object]]:
+    if not isinstance(position, dict):
+        return []
+    line_number = position.get("line")
+    character = position.get("character")
+    if (
+        not isinstance(line_number, int)
+        or isinstance(line_number, bool)
+        or not isinstance(character, int)
+        or isinstance(character, bool)
+        or line_number < 0
+        or character < 0
+    ):
+        return []
+
+    lines = text.splitlines(keepends=True)
+    if line_number >= len(lines):
+        return []
+    line = lines[line_number].rstrip("\r\n")
+    column = _codepoint_column(line, character)
+    match = _MEMBER_COMPLETION.search(line[:column])
+    if match is None:
+        return []
+
+    line_start = sum(len(part) for part in lines[:line_number])
+    cursor = line_start + column
+    sanitized = text[: line_start + match.start()] + "0" + text[cursor:]
+    source = SourceFile(path, sanitized)
+    try:
+        root = parse(parser(source))
+    except SystemExit:
+        return []
+
+    alias = match.group("alias")
+    imported_path: str | None = None
+    declaration = root.a if root is not None else None
+    while declaration is not None:
+        actual = declaration
+        if actual.ast_type == AstType.PUBLIC_MODIFIER:
+            actual = actual.a
+        if actual.ast_type == AstType.IMPORT_DECLARATION:
+            spec = decode_string(actual.a.value)
+            imported_alias = (
+                actual.b.value if actual.b is not None else _completion_alias(spec)
+            )
+            if imported_alias == alias:
+                imported_path = _completion_import_path(path, spec)
+                break
+        declaration = declaration.next
+
+    if imported_path is None:
+        return []
+    try:
+        imported_text = Path(imported_path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    imported_source = SourceFile(imported_path, imported_text)
+    try:
+        imported_root = parse(parser(imported_source))
+    except SystemExit:
+        return []
+
+    prefix = match.group("prefix")
+    items: list[dict[str, object]] = []
+    declaration = imported_root.a if imported_root is not None else None
+    while declaration is not None:
+        if declaration.ast_type == AstType.PUBLIC_MODIFIER:
+            exported = declaration.a
+            kind = 0
+            name: str | None = None
+            detail = ""
+            if exported.ast_type == AstType.FN_DECLARATION:
+                kind, name, detail = 3, exported.a.value, f"fn {exported.a.value}"
+            elif exported.ast_type == AstType.STRUCT_DECLARATION:
+                kind, name, detail = 22, exported.a.value, f"struct {exported.a.value}"
+            elif exported.ast_type == AstType.UNION_DECLARATION:
+                kind, name, detail = 10, exported.a.value, f"union {exported.a.value}"
+            elif exported.ast_type in (
+                AstType.VAR_DECLARATION,
+                AstType.CONST_DECLARATION,
+            ):
+                kind = 6
+                initializer = exported.a
+                while initializer is not None:
+                    name = initializer.a.value
+                    if name.startswith(prefix):
+                        items.append(
+                            {
+                                "label": name,
+                                "kind": kind,
+                                "detail": f"variable {name}",
+                                "sortText": name,
+                            }
+                        )
+                    initializer = initializer.next
+                declaration = declaration.next
+                continue
+            if name is not None and name.startswith(prefix):
+                items.append(
+                    {
+                        "label": name,
+                        "kind": kind,
+                        "detail": detail,
+                        "sortText": name,
+                    }
+                )
+        declaration = declaration.next
+    return items
 
 
 def _parse_diagnostics(source: SourceFile) -> list[dict[str, object]]:
@@ -152,6 +304,7 @@ class LanguageServer:
                 "capabilities": {
                     "positionEncoding": "utf-16",
                     "textDocumentSync": 1,
+                    "completionProvider": {"triggerCharacters": ["."]},
                 },
                 "serverInfo": {"name": "crowc", "version": "0.1.0"},
             }
@@ -216,6 +369,25 @@ class LanguageServer:
                 output,
             )
             return None
+        if method == "textDocument/completion":
+            text_document = params.get("textDocument")
+            position = params.get("position")
+            if (
+                not isinstance(text_document, dict)
+                or not isinstance(text_document.get("uri"), str)
+                or not isinstance(position, dict)
+            ):
+                raise ValueError("textDocument and position are required")
+            uri = text_document["uri"]
+            document = self.documents.get(uri)
+            if document is None:
+                return {"isIncomplete": False, "items": []}
+            return {
+                "isIncomplete": False,
+                "items": _completion_items(
+                    document.text, _path_from_uri(uri), position
+                ),
+            }
         if method in ("initialized", "textDocument/didSave"):
             return None
         raise LookupError(f"method not found: {method}")

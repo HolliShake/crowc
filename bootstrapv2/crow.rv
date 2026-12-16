@@ -1,0 +1,53 @@
+import "core:io" as io;
+import "core:file" as file;
+import "core:path" as path;
+import "core:crow/mem" as mem;
+import "core:c/string" as string;
+import "./token" as token;
+import "./source" as source;
+import "./parser" as parser;
+
+
+fn read_source_file(path: str): *source.Source {
+
+
+    let f: file.File = file.file(path);
+    f.read();
+
+    let content: str = mem.allocate(string.strlen(f.file_data) + 1);
+
+    string.strcpy(content, f.file_data);
+
+    f.destroy();
+
+    return new source.Source{
+        path = path,
+        content = content
+    };
+}
+
+
+fn main(): i32 {
+    io.println("Crow Bootstrap Compiler v2");
+
+    let src: *source.Source = read_source_file("/home/andydevs69420/Documents/crowc/bootstrapv2/test.txt");
+
+    let p: parser.Parser = parser.Parser{
+        source = src,
+    };
+
+    while (true) {
+        let tok: token.Token = p.next_token();
+        if (tok.kind == token.TK_EOF) {
+            break;
+        }
+        io.println(tok.value);
+    }
+
+    src.destroy();
+    src.free();
+
+    
+    return 0;
+}
+

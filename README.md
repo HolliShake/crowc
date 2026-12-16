@@ -128,7 +128,8 @@ Configure your editor's language-server client to launch one of these commands
 using standard input/output (stdio). Run it from the repository root, or set
 the working directory to the repository root. The server publishes compiler
 parser diagnostics for open `.rv` documents and supports full-document open,
-change, and close notifications.
+change, and close notifications. It also completes public declarations from
+imported modules after a module alias and dot (for example, `utils.`).
 
 ## Supported syntax
 

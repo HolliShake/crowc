@@ -1,0 +1,19 @@
+
+import "./position.rv" as pos;
+
+
+pub const TK_KEY:u8 = 0;
+pub const TK_IDN:u8 = 1;
+pub const TK_INT:u8 = 2;
+pub const TK_NUM:u8 = 3;
+pub const TK_STR:u8 = 4;
+pub const TK_SYM:u8 = 5;
+pub const TK_EOF:u8 = 6;
+
+
+pub struct Token {
+    pub kind: u8;
+    pub value: str;
+    pub pos: pos.Position;
+}
+

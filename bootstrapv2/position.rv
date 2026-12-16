@@ -1,0 +1,15 @@
+
+
+
+
+pub struct Position {
+    pub line: u32;
+    pub colm: u32;
+}
+
+pub fn create_position(line: u32, colm: u32): Position {
+    return Position { 
+        line = line, 
+        colm = colm 
+    };
+}

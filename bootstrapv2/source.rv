@@ -1,0 +1,14 @@
+
+import "core:crow/mem" as mem;
+
+pub struct Source {
+    pub path: str;
+    pub content: str;
+
+    pub fn destroy(): void {
+        mem.free(self.content);
+        self.path = null;
+        self.content = null;
+    }
+}
+

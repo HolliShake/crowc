@@ -1,10 +1,20 @@
 include "./core/extern/extern.h" {
+    // glob
     fn crowc_glob_sources(pattern: str, matches: **void): i32;
     fn crowc_glob_free(matches: *void): void;
+    // process
     fn crowc_process_run(path: str): i32;
+    // path
     fn crowc_absolute_path(path: str): str;
     fn crowc_create_parent_directories(path: str): i32;
     fn crowc_runtime_rpath_option(): str;
+    // strconv
+    fn crowc_strconv_i32_to_string(value: i32): str;
+    fn crowc_strconv_i64_to_string(value: i64): str;
+    fn crowc_strconv_u32_to_string(value: u32): str;
+    fn crowc_strconv_u64_to_string(value: u64): str;
+    fn crowc_strconv_usize_to_string(value: usize): str;
+    
 }
 
 pub fn glob_sources(pattern: str, matches: **void): i32 {
@@ -30,3 +40,4 @@ pub fn create_parent_directories(path: str): i32 {
 pub fn runtime_rpath_option(): str {
     return crowc_runtime_rpath_option();
 }
+

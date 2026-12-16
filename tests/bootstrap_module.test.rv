@@ -39,6 +39,7 @@ fn main(): i32 {
 
     if (!matches_and_free(modules.module_name_from_path("λ.rv"), "λ")) return 6;
     if (!matches_and_free(modules.module_name_from_path("2λ.rv"), "_2λ")) return 7;
+    if (!matches_and_free(modules.default_alias("./util.rv"), "util")) return 8;
 
     return 0;
 }
