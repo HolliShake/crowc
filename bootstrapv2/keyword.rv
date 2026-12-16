@@ -1,9 +1,9 @@
 import "core:string" as string;
 
-pub const KEY_CLASS: str = "class";
-pub const KEY_FN: str    = "fn";
-pub const KEY_IF: str    = "if";
-pub const KEY_ELSE: str  = "else";
+/*1*/pub const KEY_CLASS: str = "class";
+/*2*/pub const KEY_FN: str    = "fn";
+/*3*/pub const KEY_IF: str    = "if";
+/*4*/pub const KEY_ELSE: str  = "else";
 
 
 const KEYWORDS: [10]str = [

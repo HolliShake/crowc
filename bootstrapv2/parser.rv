@@ -384,7 +384,7 @@ pub struct Parser {
 
     pub fn next_token(): token.Token {
         while (!self.is_eof()) {
-
+            // \t, \n, \r, ' ', \0, 
             while (self.is_whitespace(self.rune))
                 self.forward();
 
@@ -396,7 +396,8 @@ pub struct Parser {
             if (self.is_digit(self.rune))
                 return self.next_number();
 
-            // Supported symbols only!
+            // Tanawa ang 'const SYMBOLS: [23]i32' sa taas, 
+            // mao ni ang mga symbols nga gi support sa parser.
             if (self.is_symbol(self.rune))
                 return self.next_symbol();
             
