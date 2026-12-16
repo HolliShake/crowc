@@ -91,6 +91,37 @@ pub struct GeneralPurposeAllocator {
         }
     }
 
+    // Frees every large (malloc-backed) allocation still on the live list.
+    // Must run BEFORE slabs are released: small allocations' headers live
+    // inside slab memory, and the list walk reads those headers.
+    fn free_large_live_allocations(): void {
+        let header: *GpaAllocHeader = self.live_list;
+        while (header != null) {
+            const next: *GpaAllocHeader = header.next;
+            if (header.bucket_index == -1) {
+                stdlib.free(header as *void);
+            }
+            header = next;
+        }
+        self.live_list = null;
+    }
+
+    fn free_all_slabs(): void {
+        let bucket_index: usize = 0;
+        while (bucket_index < GPA_NUM_BUCKETS) {
+            let slab: *Slab = self.buckets[bucket_index].slabs;
+            while (slab != null) {
+                const next: *Slab = slab.next;
+                stdlib.free(slab.base);
+                stdlib.free(slab as *void);
+                slab = next;
+            }
+            self.buckets[bucket_index].slabs = null;
+            self.buckets[bucket_index].free_list = null;
+            bucket_index++;
+        }
+    }
+
     fn bucket_grow(bucket_index: usize): bool {
         let bucket: *Bucket = &self.buckets[bucket_index];
         const slot_total: usize = GPA_HEADER_SIZE + bucket.slot_payload_size;
@@ -137,7 +168,14 @@ pub struct GeneralPurposeAllocator {
 
         const bucket_index: i32 = self.bucket_index_for_size(requested_size);
         if (bucket_index == -1) {
-            const memory: *void = stdlib.malloc(GPA_HEADER_SIZE + requested_size);
+            // Overflow guard: unsigned addition wraps, so a total smaller
+            // than the request means the addition overflowed.
+            const total: usize = GPA_HEADER_SIZE + requested_size;
+            if (total < requested_size) {
+                return null;
+            }
+
+            const memory: *void = stdlib.malloc(total);
             if (memory == null) {
                 return null;
             }
@@ -149,7 +187,7 @@ pub struct GeneralPurposeAllocator {
 
             self.live_allocations++;
             self.total_bytes_requested += requested_size;
-            self.total_bytes_from_os += GPA_HEADER_SIZE + requested_size;
+            self.total_bytes_from_os += total;
 
             const payload: *void = (header + 1) as *void;
             string.memset(payload, GPA_POISON_ALLOC, requested_size);
@@ -251,6 +289,8 @@ pub struct GeneralPurposeAllocator {
         }
 
         const new_ptr: *void = self.allocate(new_size);
+        // A resize is one logical operation: undo the allocate() count.
+        self.alloc_count--;
         if (new_ptr == null) {
             return null;
         }
@@ -260,34 +300,20 @@ pub struct GeneralPurposeAllocator {
         }
         string.memcpy(new_ptr, ptr, copy_size);
         self.release(ptr);
+        // ...and the release() count.
+        self.free_count--;
         return new_ptr;
     }
 
     pub fn clear(): void {
-        let bucket_index: usize = 0;
-        while (bucket_index < GPA_NUM_BUCKETS) {
-            let slab: *Slab = self.buckets[bucket_index].slabs;
-            while (slab != null) {
-                const next: *Slab = slab.next;
-                stdlib.free(slab.base);
-                stdlib.free(slab as *void);
-                slab = next;
-            }
-            self.buckets[bucket_index].slabs = null;
-            self.buckets[bucket_index].free_list = null;
-            bucket_index++;
-        }
+        // Order matters: large allocations first (the list walk reads
+        // headers that live inside slabs), then the slabs themselves.
+        self.free_large_live_allocations();
+        self.free_all_slabs();
 
-        let header: *GpaAllocHeader = self.live_list;
-        while (header != null) {
-            const next: *GpaAllocHeader = header.next;
-            if (header.bucket_index == -1) {
-                stdlib.free(header as *void);
-            }
-            header = next;
-        }
-
-        string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
+        // Re-initialize so the allocator is usable again; a bare memset
+        // would zero slot_payload_size / slots_per_slab.
+        self.construct();
     }
 
     pub fn destroy(): usize {
@@ -299,26 +325,8 @@ pub struct GeneralPurposeAllocator {
             header = header.next;
         }
 
-        header = self.live_list;
-        while (header != null) {
-            const next: *GpaAllocHeader = header.next;
-            if (header.bucket_index == -1) {
-                stdlib.free(header as *void);
-            }
-            header = next;
-        }
-
-        let bucket_index: usize = 0;
-        while (bucket_index < GPA_NUM_BUCKETS) {
-            let slab: *Slab = self.buckets[bucket_index].slabs;
-            while (slab != null) {
-                const next: *Slab = slab.next;
-                stdlib.free(slab.base);
-                stdlib.free(slab as *void);
-                slab = next;
-            }
-            bucket_index++;
-        }
+        self.free_large_live_allocations();
+        self.free_all_slabs();
 
         string.memset(self as *void, 0, sizeof(GeneralPurposeAllocator));
         return leaks;

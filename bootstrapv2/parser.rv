@@ -228,9 +228,28 @@ pub struct Parser {
             }
         }
 
+        let kind:u8 = token.TK_INT;
+
+        if (self.rune == DOT) {
+            kind = token.TK_NUM;
+
+            strb.append_char(self.rune as char);
+            self.forward();
+
+            if (!self.is_digit(self.rune)) {
+                // error, decimal number must be 0-9 after dot
+                ce.raise_compile_error(self.source, self.pos, "Invalid decimal number, must be 0-9 after dot");
+            }
+
+            while ((!self.is_eof()) && (self.is_digit(self.rune))) {
+                strb.append_char(self.rune as char);
+                self.forward();
+            }
+        }
+
         const num_str: str = strb.to_string();
         const tok: token.Token = token.Token{
-            kind  = token.TK_NUM,
+            kind  = kind,
             value = num_str,
             pos   = position
         };
@@ -369,13 +388,15 @@ pub struct Parser {
             while (self.is_whitespace(self.rune))
                 self.forward();
 
+            // [a-zA-Z_0-9]
             if (self.is_identifier_start(self.rune))
                 return self.next_identifier();
 
-                //[0-9] or [0x|0X][0-9a-fA-F] or [0o|0O][0-7] or [0b|0B][01]
+            // [0-9] or [0x|0X][0-9a-fA-F] or [0o|0O][0-7] or [0b|0B][01]
             if (self.is_digit(self.rune))
                 return self.next_number();
 
+            // Supported symbols only!
             if (self.is_symbol(self.rune))
                 return self.next_symbol();
             
