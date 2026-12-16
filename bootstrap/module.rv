@@ -467,6 +467,17 @@ pub fn module_name_from_path_relative_to(path: str, root_path: str): str {
     return name;
 }
 
+pub fn module_name_from_import(path: str, spec: str, root_path: str): str {
+    if (path == null || spec == null) return null;
+    let index: usize = 0;
+    const length: usize = string.strlen(spec);
+    while (index < length) {
+        if (spec[index] == ':') return module_name_from_spec(spec);
+        index++;
+    }
+    return module_name_from_path_relative_to(path, root_path);
+}
+
 pub fn default_alias(spec: str): str {
     if (spec == null) return null;
     const length: usize = string.strlen(spec);

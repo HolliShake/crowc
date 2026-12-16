@@ -3,14 +3,15 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifndef CROW_MEM_EXTERN_DECLS
 #define CROW_MEM_EXTERN_DECLS
-extern void *mem_allocate(size_t size);
-extern void *mem_resize(void *ptr, size_t new_size);
-extern void mem_free(void *ptr);
+extern void *core_crow_mem_allocate(size_t size);
+extern void *core_crow_mem_resize(void *ptr, size_t new_size);
+extern void core_crow_mem_free(void *ptr);
 #endif
 
 #ifdef _WIN32
@@ -48,7 +49,7 @@ typedef void (*EntryCallback)(const char *name, int is_directory, void *data);
 
 static char *copy_string(const char *value) {
     size_t length = strlen(value);
-    char *copy = mem_allocate(length + 1);
+    char *copy = core_crow_mem_allocate(length + 1);
     if (copy != NULL) {
         memcpy(copy, value, length + 1);
     }
@@ -64,7 +65,7 @@ static char *join_path(const char *directory, const char *name) {
     if (directory_length > (size_t)-1 - name_length - (size_t)separator - 1) {
         return NULL;
     }
-    char *result = mem_allocate(directory_length + (size_t)separator
+    char *result = core_crow_mem_allocate(directory_length + (size_t)separator
         + name_length + 1);
     if (result == NULL) {
         return NULL;
@@ -136,13 +137,13 @@ static int append_match(PathMatch **head, PathMatch **tail, const char *path) {
             return 1;
         }
     }
-    PathMatch *item = mem_allocate(sizeof(*item));
+    PathMatch *item = core_crow_mem_allocate(sizeof(*item));
     if (item == NULL) {
         return 0;
     }
     item->value = copy_string(path);
     if (item->value == NULL) {
-        mem_free(item);
+        core_crow_mem_free(item);
         return 0;
     }
     item->next = NULL;
@@ -159,8 +160,8 @@ void crowc_glob_free(void *matches) {
     PathMatch *item = matches;
     while (item != NULL) {
         PathMatch *next = item->next;
-        mem_free(item->value);
-        mem_free(item);
+        core_crow_mem_free(item->value);
+        core_crow_mem_free(item);
         item = next;
     }
 }
@@ -199,7 +200,7 @@ static int expand_entry(
             result = expand(next);
         }
     }
-    mem_free(path);
+    core_crow_mem_free(path);
     return result;
 }
 
@@ -234,7 +235,7 @@ static int visit_directory(
     }
     WIN32_FIND_DATAA entry;
     HANDLE handle = FindFirstFileA(search, &entry);
-    mem_free(search);
+    core_crow_mem_free(search);
     if (handle == INVALID_HANDLE_VALUE) {
         return 1;
     }
@@ -259,7 +260,7 @@ static int visit_directory(
             return 0;
         }
         int directory_entry = is_directory(entry_path);
-        mem_free(entry_path);
+        core_crow_mem_free(entry_path);
         callback(entry->d_name, directory_entry, data);
     }
     closedir(handle);
@@ -306,7 +307,7 @@ static int expand(Expansion expansion) {
         if (next.index == next.count || is_directory(path)) {
             result = expand(next);
         }
-        mem_free(path);
+        core_crow_mem_free(path);
         return result;
     }
 
@@ -354,7 +355,7 @@ int crowc_glob_sources(const char *pattern, void **matches) {
     char *part = strtok(normalized + offset, "/");
     while (part != NULL) {
         if (count == MAX_PATTERN_PARTS) {
-            mem_free(normalized);
+            core_crow_mem_free(normalized);
             return -1;
         }
         parts[count++] = part;
@@ -367,7 +368,7 @@ int crowc_glob_sources(const char *pattern, void **matches) {
         parts, count, 0, prefix, 0, &head, &tail
     };
     int success = expand(expansion);
-    mem_free(normalized);
+    core_crow_mem_free(normalized);
     if (!success) {
         crowc_glob_free(head);
         return -1;
@@ -382,7 +383,7 @@ static void normalize_absolute_path(char *path);
 static char *get_current_directory(void) {
     size_t capacity = 256;
     for (;;) {
-        char *directory = mem_allocate(capacity);
+        char *directory = core_crow_mem_allocate(capacity);
         if (directory == NULL) {
             return NULL;
         }
@@ -390,7 +391,7 @@ static char *get_current_directory(void) {
             return directory;
         }
         int error = errno;
-        mem_free(directory);
+        core_crow_mem_free(directory);
         if (error != ERANGE) {
             errno = error;
             return NULL;
@@ -413,20 +414,20 @@ char *crowc_absolute_path(const char *path) {
     if (required == 0) {
         return NULL;
     }
-    char *absolute = mem_allocate((size_t)required);
+    char *absolute = core_crow_mem_allocate((size_t)required);
     if (absolute == NULL) {
         return NULL;
     }
     DWORD written = GetFullPathNameA(path, required, absolute, NULL);
     if (written == 0 || written >= required) {
-        mem_free(absolute);
+        core_crow_mem_free(absolute);
         return NULL;
     }
     return absolute;
 #else
     if (path[0] == '/') {
         size_t length = strlen(path);
-        char *absolute = mem_allocate(length + 1);
+        char *absolute = core_crow_mem_allocate(length + 1);
         if (absolute != NULL) {
             memcpy(absolute, path, length + 1);
             normalize_absolute_path(absolute);
@@ -441,18 +442,18 @@ char *crowc_absolute_path(const char *path) {
     size_t directory_length = strlen(directory);
     size_t path_length = strlen(path);
     if (directory_length > (size_t)-1 - path_length - 2) {
-        mem_free(directory);
+        core_crow_mem_free(directory);
         errno = ENAMETOOLONG;
         return NULL;
     }
-    char *absolute = mem_allocate(directory_length + path_length + 2);
+    char *absolute = core_crow_mem_allocate(directory_length + path_length + 2);
     if (absolute != NULL) {
         memcpy(absolute, directory, directory_length);
         absolute[directory_length] = '/';
         memcpy(absolute + directory_length + 1, path, path_length + 1);
         normalize_absolute_path(absolute);
     }
-    mem_free(directory);
+    core_crow_mem_free(directory);
     return absolute;
 #endif
 }
@@ -514,7 +515,7 @@ int crowc_create_parent_directories(const char *path) {
     if (path == NULL) {
         return 0;
     }
-    char *copy = mem_allocate(strlen(path) + 1);
+    char *copy = core_crow_mem_allocate(strlen(path) + 1);
     if (copy == NULL) {
         return 0;
     }
@@ -539,7 +540,7 @@ int crowc_create_parent_directories(const char *path) {
         }
         copy[index] = separator;
     }
-    mem_free(copy);
+    core_crow_mem_free(copy);
     return success;
 }
 
@@ -563,7 +564,7 @@ int crowc_process_run(const char *path) {
 static char *absolute_path(const char *path) {
     if (path[0] == '/') {
         size_t length = strlen(path);
-        char *resolved = mem_allocate(length + 1);
+        char *resolved = core_crow_mem_allocate(length + 1);
         if (resolved != NULL) {
             memcpy(resolved, path, length + 1);
         }
@@ -576,19 +577,19 @@ static char *absolute_path(const char *path) {
     size_t directory_length = strlen(directory);
     size_t path_length = strlen(path);
     if (directory_length > (size_t)-1 - path_length - 2) {
-        mem_free(directory);
+        core_crow_mem_free(directory);
         errno = ENAMETOOLONG;
         return NULL;
     }
-    char *result = mem_allocate(directory_length + path_length + 2);
+    char *result = core_crow_mem_allocate(directory_length + path_length + 2);
     if (result == NULL) {
-        mem_free(directory);
+        core_crow_mem_free(directory);
         return NULL;
     }
     memcpy(result, directory, directory_length);
     result[directory_length] = '/';
     memcpy(result + directory_length + 1, path, path_length + 1);
-    mem_free(directory);
+    core_crow_mem_free(directory);
     return result;
 }
 
@@ -600,7 +601,7 @@ int crowc_process_run(const char *path) {
 
     pid_t child = fork();
     if (child < 0) {
-        mem_free(resolved);
+        core_crow_mem_free(resolved);
         return -1;
     }
     if (child == 0) {
@@ -612,11 +613,11 @@ int crowc_process_run(const char *path) {
     int status;
     while (waitpid(child, &status, 0) < 0) {
         if (errno != EINTR) {
-            mem_free(resolved);
+            core_crow_mem_free(resolved);
             return -1;
         }
     }
-    mem_free(resolved);
+    core_crow_mem_free(resolved);
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     }

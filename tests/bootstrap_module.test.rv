@@ -61,6 +61,22 @@ fn main(): i32 {
         ),
         "util"
     )) return 13;
+    if (!matches_and_free(
+        modules.module_name_from_import(
+            "/project/release/core/crow/mem.rv",
+            "core:crow/mem",
+            "/project/bootstrap/crowc.rv"
+        ),
+        "core_crow_mem"
+    )) return 14;
+    if (!matches_and_free(
+        modules.module_name_from_import(
+            "/project/bootstrap/ast.rv",
+            "./ast.rv",
+            "/project/tests/main.rv"
+        ),
+        "bootstrap_ast"
+    )) return 15;
 
     return 0;
 }

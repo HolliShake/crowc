@@ -1,12 +1,15 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from compiler.cgen import generate
 from compiler.module import (
     ModuleGraph,
     module_name_from_path_relative_to,
     module_name_from_spec,
 )
+from compiler.parser import parser
 from compiler.source_file import SourceFile
 
 
@@ -42,6 +45,45 @@ class ModuleNameTests(unittest.TestCase):
 
         self.assertEqual(string.module_name, "core_string")
         self.assertEqual(c_string.module_name, "core_c_string")
+
+    def test_initializers_use_module_names_when_import_aliases_repeat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "core").mkdir()
+            (root / "core" / "gpa.rv").write_text(
+                "pub struct GeneralPurposeAllocator {}\n"
+                "pub var runtime_allocator: *GeneralPurposeAllocator = null;\n",
+                encoding="utf-8",
+            )
+            (root / "a").mkdir()
+            (root / "b").mkdir()
+            (root / "a" / "module.rv").write_text(
+                'import "./string.rv";\n', encoding="utf-8"
+            )
+            (root / "b" / "module.rv").write_text(
+                'import "./string.rv";\n', encoding="utf-8"
+            )
+            (root / "a" / "string.rv").write_text("", encoding="utf-8")
+            (root / "b" / "string.rv").write_text("", encoding="utf-8")
+            source = (
+                'import "./a/module.rv" as a;\n'
+                'import "./b/module.rv" as b;\n'
+                "fn main(): i32 { return 0; }\n"
+            )
+            main_path = root / "main.rv"
+            main_path.write_text(source, encoding="utf-8")
+
+            with patch(
+                "compiler.module.executable_directories",
+                return_value=[directory],
+            ):
+                generated = generate(
+                    parser(SourceFile(str(main_path), source))
+                )
+
+        self.assertIn("void a_string_initializer(void)", generated)
+        self.assertIn("void b_string_initializer(void)", generated)
+        self.assertNotIn("void string_initializer(void)", generated)
 
 
 if __name__ == "__main__":

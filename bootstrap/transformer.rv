@@ -57,6 +57,7 @@ pub struct Transformer {
     pub gpa_runtime_required: bool;
     pub gpa_runtime_prefix: str;
     pub gpa_runtime_initializer: str;
+    pub owns_gpa_runtime_prefix: bool;
     pub destroyed: bool;
 }
 
@@ -285,6 +286,10 @@ fn collect_destroy(
         mem.free(library.name as *void);
         library.free();
         library = next;
+    }
+    if (state.owns_gpa_runtime_prefix
+        && state.gpa_runtime_prefix != null) {
+        mem.free(state.gpa_runtime_prefix as *void);
     }
     state.free();
 }
@@ -661,6 +666,10 @@ fn program_gpa_import_alias(state: *Transformer, program: *ast.Ast): str {
     return null;
 }
 
+fn gpa_runtime_module_name(state: *Transformer): str {
+    return modules.module_name_from_spec("core:gpa");
+}
+
 pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
     if (!initialize_module_cache(state, program)) {
         set_error(state, null, "unable to initialize module cache");
@@ -671,9 +680,7 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
             state.gpa_runtime_prefix = "gpa";
             state.gpa_runtime_initializer = "gpa";
         } else {
-            state.gpa_runtime_initializer =
-                program_gpa_import_alias(state, program);
-            if (state.gpa_runtime_initializer == null) {
+            if (program_gpa_import_alias(state, program) == null) {
                 let alias: str = "gpa";
                 let owns_alias_value: bool = false;
                 while (program_has_import_alias(program, alias)) {
@@ -717,9 +724,15 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 );
                 virtual_import.next = program.a;
                 program.a = virtual_import;
-                state.gpa_runtime_initializer = alias;
             }
-            state.gpa_runtime_prefix = "core_gpa";
+            const runtime_module_name: str = gpa_runtime_module_name(state);
+            if (runtime_module_name == null) {
+                set_error(state, null, "unable to determine GPA module name");
+                return false;
+            }
+            state.gpa_runtime_prefix = runtime_module_name;
+            state.gpa_runtime_initializer = runtime_module_name;
+            state.owns_gpa_runtime_prefix = true;
         }
     }
 
@@ -822,8 +835,9 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 set_error(state, import_node, "unable to parse imported module");
                 return false;
             }
-            const module_name: str = modules.module_name_from_path_relative_to(
-                path, state.module_cache_root.source_file.file_path
+            const module_name: str = modules.module_name_from_import(
+                path, import_path,
+                state.module_cache_root.source_file.file_path
             );
             if (module_name == null) {
                 parser.destroy(module_parser);

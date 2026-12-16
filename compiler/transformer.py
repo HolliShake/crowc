@@ -2030,7 +2030,7 @@ def _visit_imported_member(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast
         is_const = export.ast_type == AstType.CONST_DECLARATION
     elif export.ast_type == AstType.FN_DECLARATION:
         data_type = _imported_function_type(t, s, module, export)
-        value = f"{alias}_{export_name}"
+        value = f"{module.module_name}_{export_name}"
         is_const = True
     else:
         _type_error(
@@ -2051,7 +2051,7 @@ def _visit_imported_member(p: Parser, t: Transformer, s: Scope, ast: Ast) -> Ast
 def _visit_imported_call(
     p: Parser, t: Transformer, s: Scope, call: Ast, callee: Ast, alias_node: Ast
 ) -> Ast:
-    """Check `alias.function(args)` and lower it to `alias_function(args)`."""
+    """Check `alias.function(args)` and lower it to its module-qualified name."""
     if callee.generic_arguments is not None:
         _type_error(p, callee, "generic type arguments are only supported on methods")
 
@@ -2067,7 +2067,9 @@ def _visit_imported_call(
 
     function_type = _imported_function_type(t, s, module, export)
     call.b = _visit_expression_list(p, t, s, call.b)
-    call.a = ast_terminal(AstType.IDN, callee.position, f"{alias}_{export_name}")
+    call.a = ast_terminal(
+        AstType.IDN, callee.position, f"{module.module_name}_{export_name}"
+    )
     call.a.data_type = function_type
     _check_arguments(p, function_type, call)
     call.data_type = function_type.return_type

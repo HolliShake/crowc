@@ -1880,13 +1880,11 @@ fn generate_program_internal(
     state: *transformer.Transformer,
     program: *ast.Ast,
     is_main: bool,
-    dependency_initializers: str,
-    initializer_alias: str
+    dependency_initializers: str
 ): str {
     if (state == null || program == null || state.source_file == null
         || state.module_name == null) return null;
-    let initializer_prefix: str = state.module_name;
-    if (initializer_alias != null) initializer_prefix = initializer_alias;
+    const initializer_prefix: str = state.module_name;
     const generator: *Generator = new Generator {
         source_file = state.source_file,
         module_name = state.module_name,
@@ -2228,7 +2226,7 @@ pub fn generate_program(
     program: *ast.Ast,
     is_main: bool
 ): str {
-    return generate_program_internal(state, program, is_main, null, null);
+    return generate_program_internal(state, program, is_main, null);
 }
 
 fn path_was_generated(head: *GeneratedPath, path: str): bool {
@@ -2286,14 +2284,14 @@ fn generate_module_dependencies(
         root_state.gpa_runtime_required = true;
     }
     const generated: str = generate_program_internal(
-        module_state, module.program, false, null, module.alias
+        module_state, module.program, false, null
     );
     merge_link_libraries(root_state, module_state);
     append(output, generated);
     append(output, "\n");
     mem.free(generated as *void);
     append(initializers, "    ");
-    append(initializers, module.alias);
+    append(initializers, module.module_name);
     append(initializers, "_initializer();\n");
     return all_visited;
 }
@@ -2350,7 +2348,7 @@ pub fn generate(
     }
     const initializer_text: str = initializers.to_string();
     const root: str = generate_program_internal(
-        state, program, is_main, initializer_text, null
+        state, program, is_main, initializer_text
     );
     mem.free(initializer_text as *void);
     append(output, root);

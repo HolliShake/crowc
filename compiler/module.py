@@ -194,9 +194,11 @@ class ModuleGraph:
             with open(importer_path, "r", encoding="utf-8") as file:
                 source = SourceFile(importer_path, file.read())
             raise_compile_error(source, f"import '{spec}' not found: {path}", Position(0, 0))
-        return self._load(path, module_name=self._module_name_for_path(path))
+        return self._load(path, module_name=self._module_name_for_import(path, spec))
 
-    def _module_name_for_path(self, path: str) -> str:
+    def _module_name_for_import(self, path: str, spec: str) -> str:
+        if ":" in spec:
+            return module_name_from_spec(spec)
         return module_name_from_path_relative_to(path, self.module_root_path)
 
     def _load(
@@ -303,7 +305,7 @@ class ModuleGraph:
                         declaration.position,
                     )
                 imported = self._load(
-                    resolved, module_name=self._module_name_for_path(resolved)
+                    resolved, module_name=self._module_name_for_import(resolved, spec)
                 )
                 alias = (
                     declaration.b.value

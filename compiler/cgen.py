@@ -1580,47 +1580,13 @@ def generate_program(
 # region Public entry point
 
 
-def _public_function_names(program: Ast) -> list[str]:
-    """Return the names of the functions a module marks as public."""
-    return [
-        node.a.a.value
-        for node in _iter_nodes(program.a)
-        if node.ast_type == AstType.PUBLIC_MODIFIER
-        and node.a.ast_type == AstType.FN_DECLARATION
-    ]
-
-
-def _apply_alias(
-    program: Ast,
-    module_name: str,
-    alias: str,
-    public_names: list[str],
-) -> None:
-    """Rename exported function definitions and references to use `alias`."""
-    renamed_names = {
-        f"{module_name}_{export_name}": f"{alias}_{export_name}"
-        for export_name in public_names
-    }
-    for node in _iter_tree_nodes(program.a):
-        if node.ast_type == AstType.IDN and node.value in renamed_names:
-            node.value = renamed_names[node.value]
-
-
 def _generate_dependency(
     module, gpa_prefix: str
-) -> tuple[str, str | None, list[str], bool]:
-    """Return a module's C code and the initializer `main` must call, if aliased."""
-    aliases = sorted(module.aliases)
-    alias = aliases[0] if aliases else None
-    # Read the exports before the transformer rewrites the tree.
-    public_names = _public_function_names(module.ast) if alias is not None else []
-
+) -> tuple[str, str, list[str], bool]:
+    """Return a module's C code and its canonical initializer name."""
     transformed = transform_ast(module.parser, module.ast, require_main=False)
-    if alias is not None:
-        _apply_alias(transformed, module.module_name, alias, public_names)
 
-    prefix = module.module_name if alias is None else alias
-    init_name = f"{prefix}_initializer"
+    init_name = f"{module.module_name}_initializer"
     code = generate_program(
         module.parser,
         transformed,
@@ -1630,7 +1596,7 @@ def _generate_dependency(
     )
     return (
         code,
-        None if alias is None else init_name,
+        init_name,
         list(getattr(transformed, "link_libraries", [])),
         getattr(transformed, "gpa_runtime_required", False),
     )
@@ -1662,12 +1628,7 @@ def generate(p: Parser) -> str:
     )
     gpa_module = graph.by_path[runtime_path]
     gpa_prefix = gpa_module.module_name
-    gpa_aliases = sorted(gpa_module.aliases)
-    gpa_initializer_name = (
-        f"{gpa_aliases[0]}_initializer"
-        if gpa_aliases
-        else f"{gpa_prefix}_initializer"
-    )
+    gpa_initializer_name = f"{gpa_prefix}_initializer"
 
     units: list[str] = []
     dependency_init_names: list[str] = []
