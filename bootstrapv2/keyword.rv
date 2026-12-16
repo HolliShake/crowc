@@ -1,0 +1,25 @@
+import "core:string" as string;
+
+pub const KEY_CLASS: str = "class";
+pub const KEY_FN: str    = "fn";
+pub const KEY_IF: str    = "if";
+pub const KEY_ELSE: str  = "else";
+
+
+const KEYWORDS: [10]str = [
+    KEY_CLASS,
+    KEY_FN, 
+    KEY_IF,
+    KEY_ELSE
+];
+
+
+pub fn is_keyword(ident: str): bool {
+    for (let i: i32 = 0; i < KEYWORDS.length(); i += 1) {
+        if (string.string_equal(KEYWORDS[i], ident)) {
+            return true;
+        }
+    }
+    return false;
+}
+

@@ -7,6 +7,7 @@ import "core:io" as io;
 import "core:c/string" as string;
 import "core:stringbuilder" as sb;
 import "./compile_error" as ce;
+import "./keyword" as keyword;
 
 const NEW_LINE: char = '\n';
 const ID_A: i32 = 'A' as i32;
@@ -80,14 +81,18 @@ pub struct Parser {
     fn next_identifier(): token.Token {
         let strb: sb.StringBuilder = sb.StringBuilder{};
         let position: position.Position = self.pos;
-        while ((!self.is_eof()) && self.is_identifier_part(self.rune)) {
+        let id_started: bool = self.is_identifier_start(self.rune);
+
+        while ((!self.is_eof()) && id_started && self.is_identifier_part(self.rune)) {
             strb.append_char(self.rune as char);
             self.forward();
         }
+
+        const ident: str = strb.to_string();
         const tok: token.Token = token.Token{
-            kind = token.TK_IDN,
-            value = strb.to_string(),
-            pos = position
+            kind  = keyword.is_keyword(ident) ? token.TK_KEY : token.TK_IDN,
+            value = ident,
+            pos   = position
         };
 
         strb.destroy();
