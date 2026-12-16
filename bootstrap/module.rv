@@ -347,6 +347,126 @@ pub fn module_name_from_path(path: str): str {
     return name;
 }
 
+pub fn module_name_from_spec(spec: str): str {
+    if (spec == null) return null;
+    const length: usize = string.strlen(spec);
+    let colon_index: usize = length;
+    let index: usize = 0;
+    while (index < length && spec[index] != ':') index++;
+    if (index < length) colon_index = index;
+
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    let component_start: usize = 0;
+    let has_component: bool = false;
+    index = 0;
+    while (index <= length) {
+        let separator: bool = index == length;
+        if (index < length) {
+            if (index == colon_index && colon_index < length) {
+                separator = true;
+            } else if (spec[index] == '/' || spec[index] == '\\'
+                || (colon_index < length && index < colon_index
+                    && spec[index] == '.')) {
+                separator = true;
+            }
+        }
+        if (separator) {
+            let component_end: usize = index;
+            let component_length: usize = component_end - component_start;
+            const is_dot: bool = component_length == 1
+                && spec[component_start] == '.';
+            const is_dot_dot: bool = component_length == 2
+                && spec[component_start] == '.'
+                && spec[component_start + 1] == '.';
+            if (index == length && component_length >= 3
+                && spec[component_end - 3] == '.'
+                && (spec[component_end - 2] == 'r'
+                    || spec[component_end - 2] == 'R')
+                && (spec[component_end - 1] == 'v'
+                    || spec[component_end - 1] == 'V')) {
+                component_end = component_end - 3;
+            }
+            if (component_end > component_start && !is_dot && !is_dot_dot) {
+                if (has_component && !builder.append_char('_')) {
+                    builder.destroy();
+                    builder.free();
+                    return null;
+                }
+                let part_index: usize = component_start;
+                while (part_index < component_end) {
+                    if (!builder.append_char(spec[part_index])) {
+                        builder.destroy();
+                        builder.free();
+                        return null;
+                    }
+                    part_index++;
+                }
+                has_component = true;
+            }
+            component_start = index + 1;
+        }
+        index++;
+    }
+
+    const raw_name: str = builder.to_string();
+    builder.destroy();
+    builder.free();
+    if (raw_name == null) return null;
+    const name: str = module_name_from_path(raw_name);
+    mem.free(raw_name as *void);
+    return name;
+}
+
+pub fn module_name_from_path_relative_to(path: str, root_path: str): str {
+    if (path == null || root_path == null) return null;
+    const root_length: usize = string.strlen(root_path);
+    const path_length: usize = string.strlen(path);
+    let root_directory_end: usize = 0;
+    let index: usize = 0;
+    while (index < root_length) {
+        if (root_path[index] == '/' || root_path[index] == '\\') {
+            root_directory_end = index + 1;
+        }
+        index++;
+    }
+
+    let common_length: usize = 0;
+    while (common_length < root_directory_end
+        && common_length < path_length
+        && root_path[common_length] == path[common_length]) {
+        common_length++;
+    }
+    if (common_length == 0 && path_length >= 3
+        && root_length >= 3 && path[1] == ':' && root_path[1] == ':') {
+        common_length = 3;
+    }
+    while (common_length > 0
+        && root_path[common_length - 1] != '/'
+        && root_path[common_length - 1] != '\\') {
+        common_length--;
+    }
+
+    const builder: *stringbuilder.StringBuilder =
+        new stringbuilder.StringBuilder {};
+    index = common_length;
+    while (index < path_length) {
+        if (!builder.append_char(path[index])) {
+            builder.destroy();
+            builder.free();
+            return null;
+        }
+        index++;
+    }
+    const relative_path: str = builder.to_string();
+    builder.destroy();
+    builder.free();
+    if (relative_path == null) return null;
+    const name: str = module_name_from_spec(relative_path);
+    mem.free(relative_path as *void);
+    return name;
+}
+
 pub fn default_alias(spec: str): str {
     if (spec == null) return null;
     const length: usize = string.strlen(spec);

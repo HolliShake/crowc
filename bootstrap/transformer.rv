@@ -56,6 +56,7 @@ pub struct Transformer {
     pub link_libraries_tail: *LinkLibrary;
     pub gpa_runtime_required: bool;
     pub gpa_runtime_prefix: str;
+    pub gpa_runtime_initializer: str;
     pub destroyed: bool;
 }
 
@@ -647,8 +648,10 @@ fn program_gpa_import_alias(state: *Transformer, program: *ast.Ast): str {
                 mem.free(resolved as *void);
                 mem.free(import_path as *void);
                 if (matches) {
+                    const alias: str = actual.b != null
+                        ? actual.b.value : "gpa";
                     mem.free(runtime_path as *void);
-                    return "gpa";
+                    return alias;
                 }
             }
         }
@@ -666,9 +669,11 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
     if (state.require_main) {
         if (is_gpa_module_source(state)) {
             state.gpa_runtime_prefix = "gpa";
+            state.gpa_runtime_initializer = "gpa";
         } else {
-            state.gpa_runtime_prefix = program_gpa_import_alias(state, program);
-            if (state.gpa_runtime_prefix == null) {
+            state.gpa_runtime_initializer =
+                program_gpa_import_alias(state, program);
+            if (state.gpa_runtime_initializer == null) {
                 let alias: str = "gpa";
                 let owns_alias_value: bool = false;
                 while (program_has_import_alias(program, alias)) {
@@ -712,8 +717,9 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 );
                 virtual_import.next = program.a;
                 program.a = virtual_import;
-                state.gpa_runtime_prefix = "gpa";
+                state.gpa_runtime_initializer = alias;
             }
+            state.gpa_runtime_prefix = "core_gpa";
         }
     }
 
@@ -816,7 +822,9 @@ pub fn load_imports(state: *Transformer, program: *ast.Ast): bool {
                 set_error(state, import_node, "unable to parse imported module");
                 return false;
             }
-            const module_name: str = modules.module_name_from_path(path);
+            const module_name: str = modules.module_name_from_path_relative_to(
+                path, state.module_cache_root.source_file.file_path
+            );
             if (module_name == null) {
                 parser.destroy(module_parser);
                 module_file.destroy();

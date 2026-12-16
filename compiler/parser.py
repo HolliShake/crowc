@@ -25,6 +25,8 @@ class Parser:
         "position",
         "lookahead",
         "link_libraries",
+        "module_name",
+        "module_root_path",
     )
 
     def __init__(self, source_file: SourceFile):
@@ -35,6 +37,8 @@ class Parser:
         self.position:Position = Position(0, 0)
         self.lookahead:Token = None
         self.link_libraries: list[str] = []
+        self.module_name: str | None = None
+        self.module_root_path: str | None = None
 
 
 # Longest operators first so that maximal munch works.

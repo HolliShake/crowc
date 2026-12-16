@@ -41,7 +41,7 @@ from compiler.ast import (
 )
 from compiler.error import raise_compile_error
 from compiler.keyword import KEY_NEW, KEY_STRUCT, KEY_UNION
-from compiler.module import ModuleGraph
+from compiler.module import ModuleGraph, resolve_module_path
 from compiler.parser import Parser
 from compiler.transformer import (
     _decode_string,
@@ -718,7 +718,7 @@ def _result_return(p: Parser, node: Ast) -> str:
 def _free_if_dynamic(condition: str, gpa_prefix: str) -> list[str]:
     return [
         f"if ({condition}) {{",
-        f"{_INDENT}{gpa_prefix}_GeneralPurposeAllocator_release(gpa_runtime_allocator, self);",
+        f"{_INDENT}{gpa_prefix}_GeneralPurposeAllocator_release({gpa_prefix}_runtime_allocator, self);",
         "}",
     ]
 
@@ -758,7 +758,7 @@ def _create_helper_body(node: Ast, type_tag: TypeTag) -> list[str]:
 def _new_helper_body(node: Ast, type_tag: TypeTag, gpa_prefix: str) -> list[str]:
     type_name = type_tag.C()
     lines = [
-        f"{type_name}* instance = ({type_name}*){gpa_prefix}_GeneralPurposeAllocator_allocate(gpa_runtime_allocator, sizeof({type_name}));",
+        f"{type_name}* instance = ({type_name}*){gpa_prefix}_GeneralPurposeAllocator_allocate({gpa_prefix}_runtime_allocator, sizeof({type_name}));",
         "if (instance == NULL) {",
         f'{_INDENT}fprintf(stderr, "%s:%d::OOM\\n", __FILE__, __LINE__);',
         f"{_INDENT}exit(EXIT_FAILURE);",
@@ -930,6 +930,7 @@ def _c_main(
     dependency_init_names: list[str] | None = None,
     gpa_runtime_required: bool = False,
     gpa_prefix: str = "gpa",
+    gpa_initializer_name: str | None = None,
 ) -> str:
     """Generate the C entry point, which calls the module's `main`."""
     takes_arguments = main_function.b is not None
@@ -945,26 +946,26 @@ def _c_main(
     if gpa_runtime_required:
         allocator_type = f"{gpa_prefix}_GeneralPurposeAllocator"
         body.extend([
-            f"static {allocator_type} gpa_runtime_allocator_storage;",
-            f"{gpa_prefix}_initializer();",
-            "gpa_runtime_allocator = &gpa_runtime_allocator_storage;",
-            f"{gpa_prefix}_GeneralPurposeAllocator_construct(gpa_runtime_allocator);",
+            f"static {allocator_type} {gpa_prefix}_runtime_allocator_storage;",
+            f"{gpa_initializer_name or f'{gpa_prefix}_initializer'}();",
+            f"{gpa_prefix}_runtime_allocator = &{gpa_prefix}_runtime_allocator_storage;",
+            f"{gpa_prefix}_GeneralPurposeAllocator_construct({gpa_prefix}_runtime_allocator);",
         ])
     body.extend(f"{name}();" for name in initializers)
     if isinstance(main_function.c.data_type, Void):
         body.append(f"{call};")
         if gpa_runtime_required:
             body.extend([
-                f"{gpa_prefix}_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);",
-                "gpa_runtime_allocator = NULL;",
+                f"{gpa_prefix}_GeneralPurposeAllocator_destroy({gpa_prefix}_runtime_allocator);",
+                f"{gpa_prefix}_runtime_allocator = NULL;",
             ])
         body.append("return 0;")
     else:
         if gpa_runtime_required:
             body.extend([
                 f"int crowc_main_result = {call};",
-                f"{gpa_prefix}_GeneralPurposeAllocator_destroy(gpa_runtime_allocator);",
-                "gpa_runtime_allocator = NULL;",
+                f"{gpa_prefix}_GeneralPurposeAllocator_destroy({gpa_prefix}_runtime_allocator);",
+                f"{gpa_prefix}_runtime_allocator = NULL;",
                 "return crowc_main_result;",
             ])
         else:
@@ -1429,20 +1430,19 @@ def _include_section(program: Ast, module_name: str) -> str:
     return f"{section}\n\n{aliases}" if aliases else section
 
 
-def _module_guard_name(module_path: str) -> str:
-    path = os.path.realpath(module_path).replace("\\", "/")
+def _module_guard_name(module_name: str) -> str:
     identifier = "".join(
         character
         if character.isascii() and character.isalnum()
         else "_"
-        for character in path
+        for character in module_name
     )
     return f"MODULE_{identifier}"
 
 
-def _wrap_module(module_path: str, body: str) -> str:
+def _wrap_module(module_name: str, body: str) -> str:
     """Wrap a module's code in an include guard."""
-    return _guarded(f"\n{body}\n", _module_guard_name(module_path)) + "\n"
+    return _guarded(f"\n{body}\n", _module_guard_name(module_name)) + "\n"
 
 
 def generate_program(
@@ -1452,6 +1452,7 @@ def generate_program(
     dependency_init_names: list[str] | None = None,
     initializer_name: str | None = None,
     gpa_prefix: str = "gpa",
+    gpa_initializer_name: str | None = None,
 ) -> str:
     """Generate C source from an already transformed program."""
     typedefs: list[str] = []
@@ -1555,6 +1556,7 @@ def generate_program(
                 dependency_init_names,
                 gpa_runtime_required,
                 gpa_prefix,
+                gpa_initializer_name,
             )
         )
 
@@ -1569,7 +1571,7 @@ def generate_program(
         "\n\n".join(bodies),
     ]
 
-    return _wrap_module(p.source_file.path, "\n\n".join(filter(None, sections)))
+    return _wrap_module(module_name, "\n\n".join(filter(None, sections)))
 
 
 # endregion
@@ -1639,7 +1641,7 @@ def _gpa_runtime_declarations(prefix: str) -> str:
     return "\n".join([
         "#include <stddef.h>",
         f"typedef struct {allocator_type} {allocator_type};",
-        f"extern {allocator_type}* gpa_runtime_allocator;",
+        f"extern {allocator_type}* {prefix}_runtime_allocator;",
         f"void {prefix}_GeneralPurposeAllocator_construct({allocator_type}*);",
         f"void* {prefix}_GeneralPurposeAllocator_allocate({allocator_type}*, size_t);",
         f"void {prefix}_GeneralPurposeAllocator_release({allocator_type}*, void*);",
@@ -1652,8 +1654,20 @@ def generate(p: Parser) -> str:
     graph = ModuleGraph(p.source_file)
     modules = graph.load()
     root_path = os.path.realpath(p.source_file.path)
-
-    gpa_prefix = "gpa"
+    root_module = graph.by_path[root_path]
+    p.module_name = root_module.module_name
+    p.module_root_path = graph.module_root_path
+    runtime_path = os.path.realpath(
+        resolve_module_path(p.source_file.path, "core:gpa")
+    )
+    gpa_module = graph.by_path[runtime_path]
+    gpa_prefix = gpa_module.module_name
+    gpa_aliases = sorted(gpa_module.aliases)
+    gpa_initializer_name = (
+        f"{gpa_aliases[0]}_initializer"
+        if gpa_aliases
+        else f"{gpa_prefix}_initializer"
+    )
 
     units: list[str] = []
     dependency_init_names: list[str] = []
@@ -1687,6 +1701,7 @@ def generate(p: Parser) -> str:
             is_main=True,
             dependency_init_names=dependency_init_names,
             gpa_prefix=gpa_prefix,
+            gpa_initializer_name=gpa_initializer_name,
         )
     )
     generated = "\n\n".join(units)

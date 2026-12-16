@@ -39,7 +39,28 @@ fn main(): i32 {
 
     if (!matches_and_free(modules.module_name_from_path("λ.rv"), "λ")) return 6;
     if (!matches_and_free(modules.module_name_from_path("2λ.rv"), "_2λ")) return 7;
-    if (!matches_and_free(modules.default_alias("./util.rv"), "util")) return 8;
+    if (!matches_and_free(
+        modules.module_name_from_spec("core:string"), "core_string"
+    )) return 8;
+    if (!matches_and_free(
+        modules.module_name_from_spec("core:c/string"), "core_c_string"
+    )) return 9;
+    if (!matches_and_free(
+        modules.module_name_from_spec("./util/file.rv"), "util_file"
+    )) return 10;
+    if (!matches_and_free(modules.default_alias("./util.rv"), "util")) return 11;
+    if (!matches_and_free(
+        modules.module_name_from_path_relative_to(
+            "/project/bootstrap/ast.rv", "/project/tests/main.rv"
+        ),
+        "bootstrap_ast"
+    )) return 12;
+    if (!matches_and_free(
+        modules.module_name_from_path_relative_to(
+            "/project/tests/util.rv", "/project/tests/main.rv"
+        ),
+        "util"
+    )) return 13;
 
     return 0;
 }

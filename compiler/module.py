@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from compiler.ast import Ast, AstType
 from compiler.error import raise_compile_error
 from compiler.keyword import is_keyword
+from compiler.keyword import is_keyword
 from compiler.parser import parser, parse
 from compiler.position import Position
 from compiler.scope import Scope
@@ -55,6 +56,34 @@ def module_name_from_path(path: str) -> str:
     name = PurePosixPath(path.replace("\\", "/")).stem
     if not name:
         name = "module"
+    return _sanitize_module_name(name)
+
+
+def module_name_from_spec(spec: str) -> str:
+    normalized = spec.strip().replace("\\", "/")
+    if ":" in normalized:
+        prefix, remainder = normalized.split(":", 1)
+        parts = prefix.replace(".", "/").split("/") + remainder.split("/")
+    else:
+        parts = normalized.split("/")
+    parts = [part for part in parts if part and part not in (".", "..")]
+    if parts and parts[-1].endswith(".rv"):
+        parts[-1] = parts[-1][:-3]
+    return _sanitize_module_name("_".join(parts) or "module")
+
+
+def module_name_from_path_relative_to(path: str, root_path: str) -> str:
+    module_path = os.path.realpath(path)
+    root_directory = os.path.dirname(os.path.realpath(root_path))
+    try:
+        common_directory = os.path.commonpath((root_directory, module_path))
+    except ValueError:
+        common_directory = os.path.splitdrive(module_path)[0] + os.sep
+    relative_path = os.path.relpath(module_path, common_directory)
+    return module_name_from_spec(relative_path)
+
+
+def _sanitize_module_name(name: str) -> str:
     if not name[0].isidentifier() and f"a{name[0]}".isidentifier():
         name = f"_{name}"
     first = name[0]
@@ -123,8 +152,15 @@ def resolve_module_path(importer_path: str, spec: str) -> str:
 
 
 class ModuleGraph:
-    def __init__(self, root: SourceFile):
+    def __init__(
+        self,
+        root: SourceFile,
+        module_root_path: str | None = None,
+        root_module_name: str | None = None,
+    ):
         self.root = root
+        self.module_root_path = os.path.realpath(module_root_path or root.path)
+        self.root_module_name = root_module_name
         self.modules: list[Module] = []
         self.by_path: dict[str, Module] = {}
         self._loading: set[str] = set()
@@ -158,9 +194,17 @@ class ModuleGraph:
             with open(importer_path, "r", encoding="utf-8") as file:
                 source = SourceFile(importer_path, file.read())
             raise_compile_error(source, f"import '{spec}' not found: {path}", Position(0, 0))
-        return self._load(path)
+        return self._load(path, module_name=self._module_name_for_path(path))
 
-    def _load(self, path: str, content: str | None = None) -> Module:
+    def _module_name_for_path(self, path: str) -> str:
+        return module_name_from_path_relative_to(path, self.module_root_path)
+
+    def _load(
+        self,
+        path: str,
+        content: str | None = None,
+        module_name: str | None = None,
+    ) -> Module:
         path = os.path.realpath(path)
         if path in self.by_path:
             return self.by_path[path]
@@ -171,13 +215,24 @@ class ModuleGraph:
         source = SourceFile(path, content)
         p = parser(source)
         ast = parse(p)
+        resolved_module_name = (
+            module_name
+            or (
+                self.root_module_name
+                if path == os.path.realpath(self.root.path)
+                else None
+            )
+            or module_name_from_path(path)
+        )
+        p.module_name = resolved_module_name
+        p.module_root_path = self.module_root_path
 
         module = Module(
             path=path,
             source_file=source,
             parser=p,
             ast=ast,
-            module_name=module_name_from_path(path),
+            module_name=resolved_module_name,
             aliases=set(),
             dependencies=[],
             exports={},
@@ -247,7 +302,9 @@ class ModuleGraph:
                         f"import '{spec}' not found: {resolved}",
                         declaration.position,
                     )
-                imported = self._load(resolved)
+                imported = self._load(
+                    resolved, module_name=self._module_name_for_path(resolved)
+                )
                 alias = (
                     declaration.b.value
                     if declaration.b is not None

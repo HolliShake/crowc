@@ -503,7 +503,7 @@ def _module_name_from_path(path: str) -> str:
 
 
 def _get_module_name(p: Parser) -> str:
-    return _module_name_from_path(p.source_file.path)
+    return p.module_name or _module_name_from_path(p.source_file.path)
 
 
 def _prepend_module_name(p: Parser, name: str) -> str:
@@ -4017,7 +4017,11 @@ def _process_includes(
 
 def _process_imports(p: Parser, t: Transformer, declarations: list[Ast]) -> list[Ast]:
     """Load the imported modules under their aliases. Return the other nodes."""
-    graph = ModuleGraph(p.source_file)
+    graph = ModuleGraph(
+        p.source_file,
+        module_root_path=p.module_root_path,
+        root_module_name=_get_module_name(p),
+    )
     graph.load()
     remaining = []
 
