@@ -1,32 +1,72 @@
 import "core:stringbuilder" as sb;
-import "core:string" as string;
-import "core:list" as list;
 import "core:io" as io;
 import "core:crow/mem" as mem;
-import "core:c/stdlib" as stdlib;
 import "core:strconv" as strconv;
 import "core:process" as process;
 import "./position" as position;
 import "./source" as source;
 
 
-pub fn format_message(src: *source.Source, pos: position.Position, msg: str, i:i32): str {
-    let LINES:list.List<str> = string.split(src.content, "\n");
+pub fn format_message(src: *source.Source, pos: position.Position, msg: str): str {
     let strb: sb.StringBuilder = sb.StringBuilder{};
     strb.append("[");
     strb.append(src.path);
     strb.append(":");
-    strb.append(strconv.u32_to_string(pos.line));
+    const line_number: str = strconv.u32_to_string(pos.line);
+    strb.append(line_number);
+    mem.free(line_number as *void);
     strb.append(":");
-    strb.append(strconv.u32_to_string(pos.colm));
-    strb.append("] Error: ");
+    const column_number: str = strconv.u32_to_string(pos.colm);
+    strb.append(column_number);
+    mem.free(column_number as *void);
+    strb.append("] error: ");
     strb.append(msg);
-    return strb.to_string();
+
+    let index: usize = 0;
+    let line: u32 = 1;
+    while (line < pos.line && src.content[index] != '\0') {
+        if (src.content[index] == '\n') line++;
+        index++;
+    }
+
+    const line_start: usize = index;
+    while (src.content[index] != '\0'
+        && src.content[index] != '\n'
+        && src.content[index] != '\r') {
+        index++;
+    }
+    const line_end: usize = index;
+
+    strb.append_char('\n');
+    index = line_start;
+    while (index < line_end) {
+        strb.append_char(src.content[index]);
+        index++;
+    }
+
+    strb.append_char('\n');
+    index = line_start;
+    let column: u32 = 1;
+    while (index < line_end && column < pos.colm) {
+        const character: char = src.content[index];
+        strb.append_char(character == '\t' ? '\t' : ' ');
+        index++;
+        column++;
+    }
+    strb.append_char('^');
+
+    const formatted_msg: str = strb.to_string();
+    strb.destroy();
+    return formatted_msg;
 }
 
 pub fn raise_compile_error(src: *source.Source, pos: position.Position, msg: str): void {
-    const formatted_msg: str = format_message(src, pos, msg, 0);
-    io.println(formatted_msg);
+    const formatted_msg: str = format_message(src, pos, msg);
+    if (formatted_msg == null) {
+        io.println("error: unable to format compile error");
+    } else {
+        io.println(formatted_msg);
+    }
     mem.free(formatted_msg);
     process.exit(1);
 }

@@ -32,6 +32,15 @@ const NEW_LINE: i32        = '\n' as i32;
 const TAB: i32             = '\t' as i32;
 const SPACE: i32           = ' ' as i32;
 
+const DOUBLE_QUOTE: i32    = '"' as i32;
+const SINGLE_QUOTE: i32    = '\'' as i32;
+const BACKSLASH: i32       = '\\' as i32;
+const LETTER_B: i32        = 'b' as i32;
+const LETTER_N: i32        = 'n' as i32;
+const LETTER_T: i32        = 't' as i32;
+const LETTER_R: i32        = 'r' as i32;
+
+
 
 const LPAREN: i32    = '(' as i32;
 const RPAREN: i32    = ')' as i32;
@@ -133,6 +142,14 @@ pub struct Parser {
         return ch >= DI_0 && ch <= DI_9;
     }
 
+    fn is_double_quote(ch: i32): bool {
+        return ch == '"' as i32;
+    }
+
+    fn is_single_quote(ch: i32): bool {
+        return ch == '\'' as i32;
+    }
+
     fn is_symbol(ch: i32): bool {
         for (let i: usize = 0; i < SYMBOLS.length(); i += 1) {
             if (ch == SYMBOLS[i])
@@ -142,6 +159,10 @@ pub struct Parser {
     }
 
     fn next_identifier(): token.Token {
+        if (!self.is_identifier_start(self.rune)) {
+            ce.raise_compile_error(self.source, self.pos, "expected an identifier to start with a letter or underscore");
+        }
+
         let strb: sb.StringBuilder = sb.StringBuilder{};
         let position: position.Position = self.pos;
         let id_started: bool = self.is_identifier_start(self.rune);
@@ -164,6 +185,10 @@ pub struct Parser {
     }
 
     fn next_number(): token.Token {
+        if (!self.is_digit(self.rune)) {
+            ce.raise_compile_error(self.source, self.pos, "expected a digit to start a number");
+        }
+
         let strb: sb.StringBuilder = sb.StringBuilder{};
         let position: position.Position = self.pos;
 
@@ -180,7 +205,7 @@ pub struct Parser {
 
                 if ((self.rune < DI_0 || self.rune > DI_9) && (self.rune < ID_a || self.rune > ID_f) && (self.rune < ID_A || self.rune > ID_F)) {
                     // error, hex number must be 0-9, a-f or A-F
-                    ce.raise_compile_error(self.source, self.pos, "Invalid hex number, must be 0-9, a-f or A-F");
+                    ce.raise_compile_error(self.source, self.pos, "expected a hexadecimal digit (0-9, a-f, or A-F) after the 0x prefix");
                 }
 
                 while ((!self.is_eof()) && ((self.rune >= DI_0 && self.rune <= DI_9) || (self.rune >= ID_a && self.rune <= ID_f) || (self.rune >= ID_A && self.rune <= ID_F))) {
@@ -193,7 +218,7 @@ pub struct Parser {
 
                 if (self.rune < DI_0 || self.rune > DI_7) {
                     // error, octal number must be 0-7
-                    ce.raise_compile_error(self.source, self.pos, "Invalid octal number, must be 0-7");
+                    ce.raise_compile_error(self.source, self.pos, "expected an octal digit (0-7) after the 0o prefix");
                 }
 
                 while ((!self.is_eof()) && (self.rune >= DI_0 && self.rune <= DI_7)) {
@@ -206,7 +231,7 @@ pub struct Parser {
 
                 if (self.rune != DI_0 && self.rune != DI_1) {
                     // error, binary number must be 0 or 1
-                    ce.raise_compile_error(self.source, self.pos, "Invalid binary number, must be 0 or 1");
+                    ce.raise_compile_error(self.source, self.pos, "expected a binary digit (0 or 1) after the 0b prefix");
                 }
 
                 while ((!self.is_eof()) && (self.rune == DI_0 || self.rune == DI_1)) {
@@ -238,7 +263,7 @@ pub struct Parser {
 
             if (!self.is_digit(self.rune)) {
                 // error, decimal number must be 0-9 after dot
-                ce.raise_compile_error(self.source, self.pos, "Invalid decimal number, must be 0-9 after dot");
+                ce.raise_compile_error(self.source, self.pos, "expected at least one decimal digit (0-9) after the decimal point");
             }
 
             while ((!self.is_eof()) && (self.is_digit(self.rune))) {
@@ -259,7 +284,103 @@ pub struct Parser {
         return tok;
     }
 
+    fn next_character_literal(): token.Token {
+        if (!self.is_single_quote(self.rune)) {
+            ce.raise_compile_error(self.source, self.pos, "expected a character literal to start with a single quote");
+        }
+
+        let strb: sb.StringBuilder = sb.StringBuilder{};
+        let position: position.Position = self.pos;
+
+        // quote
+        strb.append_char(self.rune as char);
+        self.forward();
+
+        if (self.rune == BACKSLASH) {
+            strb.append_char(self.rune as char);
+            self.forward();
+
+            if (self.rune == LETTER_N || self.rune == LETTER_T || self.rune == LETTER_R || self.rune == BACKSLASH || self.rune == SINGLE_QUOTE || self.rune == DOUBLE_QUOTE) {
+                strb.append_char(self.rune as char);
+                self.forward();
+            } else {
+                ce.raise_compile_error(self.source, self.pos, "unsupported escape sequence in character literal; supported escapes are newline, tab, carriage return, backslash, single quote, and double quote");
+            }
+        } else {
+            strb.append_char(self.rune as char);
+            self.forward();
+        }
+
+        if (self.rune != SINGLE_QUOTE) {
+            ce.raise_compile_error(self.source, self.pos, "expected exactly one character followed by a closing single quote");
+        }
+
+        // quote
+        strb.append_char(self.rune as char);
+        self.forward();
+
+        const char_str: str = strb.to_string();
+        strb.destroy();
+
+        return token.Token{
+            kind  = token.TK_CHR,
+            value = char_str,
+            pos   = position
+        };
+    }
+
+    fn next_string_literal(): token.Token {
+        if (!self.is_double_quote(self.rune)) {
+            ce.raise_compile_error(self.source, self.pos, "expected a string literal to start with a double quote");
+        }
+
+        let strb: sb.StringBuilder = sb.StringBuilder{};
+        let position: position.Position = self.pos;
+
+        // quote
+        strb.append_char(self.rune as char);
+        self.forward();
+
+        while ((!self.is_eof()) && self.rune != DOUBLE_QUOTE) {
+            if (self.rune == BACKSLASH) {
+                strb.append_char(self.rune as char);
+                self.forward();
+
+                if (self.rune == LETTER_N || self.rune == LETTER_T || self.rune == LETTER_R || self.rune == BACKSLASH || self.rune == SINGLE_QUOTE || self.rune == DOUBLE_QUOTE) {
+                    strb.append_char(self.rune as char);
+                    self.forward();
+                } else {
+                    ce.raise_compile_error(self.source, self.pos, "unsupported escape sequence in string literal; supported escapes are newline, tab, carriage return, backslash, single quote, and double quote");
+                }
+            } else {
+                strb.append_char(self.rune as char);
+                self.forward();
+            }
+        }
+
+        if (self.rune != DOUBLE_QUOTE) {
+            ce.raise_compile_error(self.source, self.pos, "expected a closing double quote before the end of the string");
+        }
+
+        // quote
+        strb.append_char(self.rune as char);
+        self.forward();
+
+        const str_str: str = strb.to_string();
+        strb.destroy();
+
+        return token.Token{
+            kind  = token.TK_STR,
+            value = str_str,
+            pos   = position
+        };
+    }
+
     fn next_symbol(): token.Token {
+        if (!self.is_symbol(self.rune)) {
+            ce.raise_compile_error(self.source, self.pos, "expected a supported symbol character");
+        }
+        
         let strb: sb.StringBuilder = sb.StringBuilder{};
         let position: position.Position = self.pos;
 
@@ -396,12 +517,20 @@ pub struct Parser {
             if (self.is_digit(self.rune))
                 return self.next_number();
 
+            // [''] character literal
+            if (self.is_single_quote(self.rune))
+                return self.next_character_literal();
+
+            // ["] string literal
+            if (self.is_double_quote(self.rune))
+                return self.next_string_literal();
+
             // Tanawa ang 'const SYMBOLS: [23]i32' sa taas, 
             // mao ni ang mga symbols nga gi support sa parser.
             if (self.is_symbol(self.rune))
                 return self.next_symbol();
             
-            ce.raise_compile_error(self.source, self.pos, "Unexpected character: ");
+            ce.raise_compile_error(self.source, self.pos, "unexpected character; expected whitespace, an identifier, a number, a character literal, a string literal, or a supported symbol");
         }
         
         return token.Token{
