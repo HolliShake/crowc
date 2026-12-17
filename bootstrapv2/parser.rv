@@ -39,6 +39,8 @@ const LETTER_B: i32        = 'b' as i32;
 const LETTER_N: i32        = 'n' as i32;
 const LETTER_T: i32        = 't' as i32;
 const LETTER_R: i32        = 'r' as i32;
+const LETTER_U: i32        = 'u' as i32;
+const LETTER_CAP_U: i32    = 'U' as i32;
 
 
 
@@ -90,8 +92,8 @@ pub struct Parser {
 
     pub fn init(): void {
         self.source_len = string.strlen(self.source.content);
-        self.rune = self.next_rune();
         self.pos  = position.create_position(1, 1);
+        self.rune = self.next_rune();
     }
 
     fn next_rune(): i32 {
@@ -103,17 +105,16 @@ pub struct Parser {
         const ch: i32 = self.source.content[self.indx] as i32;
         self.indx += 1;
 
-        if (ch == NEW_LINE) {
-            self.pos.line += 1;
-            self.pos.colm  = 1;
-        } else {
-            self.pos.colm += 1;
-        }
-        
         return ch as i32;
     }
 
     fn forward(): void {
+        if (self.rune == NEW_LINE) {
+            self.pos.line += 1;
+            self.pos.colm = 1;
+        } else {
+            self.pos.colm += 1;
+        }
         self.rune = self.next_rune();
     }
 
@@ -140,6 +141,42 @@ pub struct Parser {
 
     fn is_digit(ch: i32): bool {
         return ch >= DI_0 && ch <= DI_9;
+    }
+
+    fn is_hex_digit(ch: i32): bool {
+        return (ch >= DI_0 && ch <= DI_9)
+            || (ch >= ID_a && ch <= ID_f)
+            || (ch >= ID_A && ch <= ID_F);
+    }
+
+    fn append_unicode_escape(strb: *sb.StringBuilder): void {
+        let digit_count: usize = 4;
+        if (self.rune == LETTER_CAP_U) digit_count = 8;
+
+        strb.append_char(self.rune as char);
+        self.forward();
+
+        let digit_index: usize = 0;
+        while (digit_index < digit_count) {
+            if (self.is_eof() || !self.is_hex_digit(self.rune)) {
+                if (digit_count == 4) {
+                    ce.raise_compile_error(
+                        self.source,
+                        self.pos,
+                        "a \\u escape must be followed by exactly four hexadecimal digits"
+                    );
+                } else {
+                    ce.raise_compile_error(
+                        self.source,
+                        self.pos,
+                        "a \\U escape must be followed by exactly eight hexadecimal digits"
+                    );
+                }
+            }
+            strb.append_char(self.rune as char);
+            self.forward();
+            digit_index++;
+        }
     }
 
     fn is_double_quote(ch: i32): bool {
@@ -346,7 +383,9 @@ pub struct Parser {
                 strb.append_char(self.rune as char);
                 self.forward();
 
-                if (self.rune == LETTER_N || self.rune == LETTER_T || self.rune == LETTER_R || self.rune == BACKSLASH || self.rune == SINGLE_QUOTE || self.rune == DOUBLE_QUOTE) {
+                if (self.rune == LETTER_U || self.rune == LETTER_CAP_U) {
+                    self.append_unicode_escape(&strb);
+                } else if (self.rune == LETTER_N || self.rune == LETTER_T || self.rune == LETTER_R || self.rune == BACKSLASH || self.rune == SINGLE_QUOTE || self.rune == DOUBLE_QUOTE) {
                     strb.append_char(self.rune as char);
                     self.forward();
                 } else {

@@ -1,0 +1,27 @@
+import "../bootstrapv2/parser.rv" as parser;
+import "../bootstrapv2/source.rv" as source;
+import "../bootstrapv2/token.rv" as token;
+import "core:c/string" as c_string;
+import "core:crow/mem" as mem;
+
+fn main(): i32 {
+    const string_source: *source.Source = new source.Source {
+        path = "unicode.rv",
+        content = "\"\\u03bb\\U0001f600\\u001b[31mcolor\\u001b[0m\""
+    };
+    let string_parser: parser.Parser = parser.Parser {
+        source = string_source
+    };
+    string_parser.init();
+    const string_token: token.Token = string_parser.next_token();
+    const string_ok: bool = string_token.kind == token.TK_STR
+        && c_string.strcmp(
+            string_token.value,
+            "\"\\u03bb\\U0001f600\\u001b[31mcolor\\u001b[0m\""
+        ) == 0;
+    mem.free(string_token.value as *void);
+    string_source.free();
+    if (!string_ok) return 1;
+
+    return 0;
+}
