@@ -3,7 +3,7 @@ import "core:crow/mem" as mem;
 import "core:list" as list;
 
 
-pub fn string_equal(left: str, right: str): bool {
+pub fn equal(left: str, right: str): bool {
     if (left == null || right == null) return left == right;
     return string.strcmp(left, right) == 0;
 }

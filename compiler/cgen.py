@@ -1379,22 +1379,52 @@ def _type_declaration(
     """Return the (name, typedef, definition) of a struct or union."""
     if node.ast_type == AstType.STRUCT_DECLARATION:
         keyword = KEY_STRUCT
+        c_tag = "struct"
     elif node.ast_type == AstType.UNION_DECLARATION:
         keyword = KEY_UNION
+        c_tag = "union"
     else:
         raise_compile_error(p.source_file, "unsupported declaration", node.position)
 
     name = _name(p, node.a, node.position)
     directive = _line_directive(p, node.position)
-    typedef = f"{directive}\ntypedef struct {name} {name};"
+    typedef = f"{directive}\ntypedef {c_tag} {name} {name};"
     definition = f"{directive}\n{_type_definition(p, keyword, node, name, functions)}"
 
     guard = node.generic_type_guard
     if guard is not None:
         typedef = _guarded(typedef, f"{guard}_TYPEDEF")
         definition = _guarded(definition, f"{guard}_DEFINITION")
+    else:
+        typedef = _guarded(typedef, f"CROW_TYPEDEF_{name.upper()}")
 
     return name, typedef, definition
+
+
+def _module_forward_typedefs(modules) -> str:
+    typedefs: dict[str, str] = {}
+    for module in modules:
+        node = module.ast.a
+        while node is not None:
+            declaration = (
+                node.a if node.ast_type == AstType.PUBLIC_MODIFIER else node
+            )
+            if (
+                declaration.ast_type
+                in (AstType.STRUCT_DECLARATION, AstType.UNION_DECLARATION)
+            ):
+                name = declaration.a.value
+                c_tag = (
+                    "union"
+                    if declaration.ast_type == AstType.UNION_DECLARATION
+                    else "struct"
+                )
+                guard = f"CROW_TYPEDEF_{name.upper()}"
+                typedefs[name] = _guarded(
+                    f"typedef {c_tag} {name} {name};", guard
+                )
+            node = node.next
+    return "\n".join(typedefs.values())
 
 
 def _function_declaration(
@@ -1665,7 +1695,11 @@ def generate(p: Parser) -> str:
             gpa_initializer_name=gpa_initializer_name,
         )
     )
-    generated = "\n\n".join(units)
+    generated = "\n\n".join(
+        part
+        for part in (_module_forward_typedefs(modules), "\n\n".join(units))
+        if part
+    )
     if gpa_runtime_required:
         return "\n\n".join((_gpa_runtime_declarations(gpa_prefix), generated))
     return generated

@@ -72,7 +72,7 @@ class CompletionTests(unittest.TestCase):
                 io.BytesIO(),
             )["items"]
 
-        self.assertIn("string_equal", [item["label"] for item in items])
+        self.assertIn("equal", [item["label"] for item in items])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+import "core:list" as list;
+import "./ast.rv" as ast;
+
+
+
+pub struct State {
+    pub ast_allocated: u32;
+    pub ast_slabs: list.List<*ast.Ast>;
+
+    fn construct(): void {
+        self.ast_allocated = 0;
+        self.ast_slabs = list.List<*ast.Ast> {};
+    }
+}

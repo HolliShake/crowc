@@ -1,11 +1,13 @@
-import "core:io" as io;
 import "core:c/string" as string;
+import "core:io" as io;
+import "core:string" as rvstring;
 import "core:stringbuilder" as sb;
-import "./position.rv" as position;
-import "./token.rv" as token;
-import "./source.rv" as source;
+import "./ast.rv" as ast;
 import "./compile_error" as ce;
 import "./keyword" as keyword;
+import "./position.rv" as position;
+import "./source.rv" as source;
+import "./token.rv" as token;
 
 
 const ID_A: i32 = 'A' as i32;
@@ -81,6 +83,7 @@ pub struct Parser {
     pub source_len: usize;
     rune: i32;
     indx: usize;
+    look: token.Token;
     pos: position.Position;
     
     fn construct(): void {
@@ -95,6 +98,10 @@ pub struct Parser {
         self.pos  = position.create_position(1, 1);
         self.rune = self.next_rune();
     }
+
+    /*==============================================================
+     * Tokenizer functions
+     *==============================================================*/
 
     fn next_rune(): i32 {
         if (self.indx >= self.source_len) {
@@ -241,7 +248,7 @@ pub struct Parser {
                 self.forward();
 
                 if ((self.rune < DI_0 || self.rune > DI_9) && (self.rune < ID_a || self.rune > ID_f) && (self.rune < ID_A || self.rune > ID_F)) {
-                    // error, hex number must be 0-9, a-f or A-F
+                    // error, hex is 0 to 9, a to f or A to F (11 to 15)
                     ce.raise_compile_error(self.source, self.pos, "expected a hexadecimal digit (0-9, a-f, or A-F) after the 0x prefix");
                 }
 
@@ -254,7 +261,7 @@ pub struct Parser {
                 self.forward();
 
                 if (self.rune < DI_0 || self.rune > DI_7) {
-                    // error, octal number must be 0-7
+                    // error, octal is 0 to 7
                     ce.raise_compile_error(self.source, self.pos, "expected an octal digit (0-7) after the 0o prefix");
                 }
 
@@ -267,7 +274,7 @@ pub struct Parser {
                 self.forward();
 
                 if (self.rune != DI_0 && self.rune != DI_1) {
-                    // error, binary number must be 0 or 1
+                    // error, binary is 0 or 1
                     ce.raise_compile_error(self.source, self.pos, "expected a binary digit (0 or 1) after the 0b prefix");
                 }
 
@@ -299,7 +306,7 @@ pub struct Parser {
             self.forward();
 
             if (!self.is_digit(self.rune)) {
-                // error, decimal number must be 0-9 after dot
+                // error, decimal,double or float dili pwede ang other type of form like 2.2e2 or 4e+2 (sa karun)
                 ce.raise_compile_error(self.source, self.pos, "expected at least one decimal digit (0-9) after the decimal point");
             }
 
@@ -579,8 +586,70 @@ pub struct Parser {
         };
     }
 
+    /*==============================================================
+     * Parser functions
+     *==============================================================*/
+
+    fn consume_symbol_or_keyword(s: str): void {
+        if ((self.check_type(token.TK_SYM) || self.check_type(token.TK_KEY)) && rvstring.equal(self.look.value, s)) {
+           self.look = self.next_token();
+           return;
+        }
+        // Error, here
+        ce.raise_compile_error(self.source, self.pos, "expected symbol or keyword");
+    }
+
+    fn consume_type(token_type: u32): void {
+        if (self.check_type(token_type)) {
+            self.look = self.next_token();
+            return;
+        }
+        // Error, here
+        ce.raise_compile_error(self.source, self.pos, "expected token type");
+    }
+
+    fn check_type(token_type: u32):bool {
+        return self.look.kind == token_type;
+    }
+
+    fn parse_identifier(required: bool): *ast.Ast {
+        if (required && !self.check_type(token.TK_IDN)) {
+            ce.raise_compile_error(self.source, self.pos, "expected an identifier");
+        }
+        const node: *ast.Ast = ast.create_terminal(null, ast.AST_IDN, self.look.pos, self.look.value);
+        self.check_type(token.TK_IDN);
+        return node;
+    }
+
+    fn terminal(): *ast.Ast {
+        if (self.check_type(token.TK_IDN)) {
+            return self.parse_identifier(true);
+        }
+        if (self.check_type(token.TK_INT)) {
+            const node: *ast.Ast = ast.create_terminal(null, ast.AST_INT, self.look.pos, self.look.value);
+            self.consume_type(token.TK_INT);
+            return node;
+        }
+        if (self.check_type(token.TK_NUM)) {
+            const node: *ast.Ast = ast.create_terminal(null, ast.AST_NUM, self.look.pos, self.look.value);
+            self.consume_type(token.TK_NUM);
+            return node;
+        }
+        if (self.check_type(token.TK_STR)) {
+            const node: *ast.Ast = ast.create_terminal(null, ast.AST_STR, self.look.pos, self.look.value);
+            self.consume_type(token.TK_STR);
+            return node;
+        }
+        if (self.check_type(token.TK_CHR)) {
+            const node: *ast.Ast = ast.create_terminal(null, ast.AST_STR, self.look.pos, self.look.value);
+            self.consume_type(token.TK_CHR);
+            return node;
+        }
+        return null;
+    }
+
     pub fn parse(): void {
-        
+        self.look = self.next_token();
     }
 }
 

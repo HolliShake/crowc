@@ -1,0 +1,18 @@
+import "../bootstrapv2/ast.rv" as ast;
+import "../bootstrapv2/state.rv" as state;
+
+fn main(): i32 {
+    let parser_state: state.State = state.State {};
+    const node: *ast.Ast = new ast.Ast {};
+    if (!parser_state.ast_slabs.push(node)) {
+        node.free();
+        parser_state.ast_slabs.destroy();
+        return 1;
+    }
+
+    const stored_node: *ast.Ast = parser_state.ast_slabs.get(0);
+    const matches: bool = stored_node == node;
+    parser_state.ast_slabs.destroy();
+    node.free();
+    return matches ? 0 : 1;
+}
