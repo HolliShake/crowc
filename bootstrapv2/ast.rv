@@ -7,26 +7,42 @@ import "./state.rv" as state;
 
 pub const AST_IDN: u16 = 0;
 pub const AST_INT: u16 = 1;
-pub const AST_NUM: u16 = 1;
-pub const AST_STR: u16 = 2;
-pub const AST_BOOL: u16 = 3;
-pub const AST_NULL: u16 = 4;
+pub const AST_NUM: u16 = 2;
+pub const AST_STR: u16 = 3;
+pub const AST_BOOL: u16 = 4;
+pub const AST_NULL: u16 = 5;
 
 // Binary ops
-pub const AST_BIN_MUL: u16 = 5;
-pub const AST_BIN_DIV: u16 = 6;
-pub const AST_BIN_MOD: u16 = 7;
-pub const AST_BIN_ADD: u16 = 8;
-pub const AST_BIN_SUB: u16 = 9;
-pub const AST_BIN_LSH: u16 = 10;
-pub const AST_BIN_RSH: u16 = 11;
-pub const AST_BIN_LT: u16 = 12;
-pub const AST_BIN_LTE: u16 = 13;
-pub const AST_BIN_GT: u16 = 14;
-pub const AST_BIN_GTE: u16 = 15;
+pub const AST_BIN_MUL: u16 = 6;
+pub const AST_BIN_DIV: u16 = 7;
+pub const AST_BIN_MOD: u16 = 8;
+pub const AST_BIN_ADD: u16 = 9;
+pub const AST_BIN_SUB: u16 = 10;
+pub const AST_BIN_LSH: u16 = 11;
+pub const AST_BIN_RSH: u16 = 12;
+pub const AST_BIN_LT: u16 = 13;
+pub const AST_BIN_LTE: u16 = 14;
+pub const AST_BIN_GT: u16 = 15;
+pub const AST_BIN_GTE: u16 = 16;
+
+// Datatype
+pub const AST_POINTER_DATATYPE: u16 = 17;
+pub const AST_ARRAY_DATATYPE: u16 = 18;
+pub const AST_NAMED_DATATYPE: u16 = 19;
+pub const AST_BUILTIN_DATATYPE: u16 = 20;
+pub const AST_IMPORTED_NAMED_DATATYPE: u16 = 21;
+pub const AST_GENERIC_DATATYPE: u16 = 22;
+
+// Struct definition
+pub const AST_STRUCT_DEF: u16 = 23;
+pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 24;
+
+// Function definition
+pub const AST_FUNC_DEF: u16 = 24;
+pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 25;
 
 // Program structure
-pub const AST_PROGRAM: u16 = 10;
+pub const AST_PROGRAM: u16 = 26;
 
 
 const AST_SLAB_SIZE: usize = 512;
@@ -94,6 +110,70 @@ pub fn create_binary_op(st: *state.State, node_type: u16, pos: position.Position
     return new_ast;
 }
 
+pub fn create_array_datatype(st: *state.State, pos: position.Position, size: *Ast, inner_type: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_ARRAY_DATATYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = size;
+    new_ast.b = inner_type;
+    return new_ast;
+}
+
+pub fn create_pointer_datatype(st: *state.State, pos: position.Position, pointed_type: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_POINTER_DATATYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = pointed_type;
+    return new_ast;
+}
+
+pub fn create_named_datatype(st: *state.State, pos: position.Position, datatype_name: str): *Ast {
+    return create_terminal(st, AST_NAMED_DATATYPE, pos, datatype_name);
+}
+
+pub fn create_imported_named_datatype(st: *state.State, pos: position.Position, module_name: *Ast, datatype: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_IMPORTED_NAMED_DATATYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = module_name;
+    new_ast.b = datatype;
+    return new_ast;
+}
+
+pub fn create_builtin_datatype(st: *state.State, pos: position.Position, datatype_name: str): *Ast {
+   return create_terminal(st, AST_BUILTIN_DATATYPE, pos, datatype_name);
+}
+
+pub fn create_struct(st: *state.State, pos: position.Position, struct_name: *Ast, struct_body: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_STRUCT_DEF, pos);
+    if (new_ast == null) return null;
+    new_ast.a = struct_name;
+    new_ast.b = struct_body;
+    return new_ast;
+}
+
+pub fn create_field_and_datatype(st: *state.State, pos: position.Position, field_name: *Ast, field_type: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_FIELD_NAME_AND_DATATYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = field_name;
+    new_ast.b = field_type;
+    return new_ast;
+}
+
+pub fn create_function(st: *state.State, pos: position.Position, func_name: *Ast, func_params: *Ast, func_return: *Ast, func_body: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_FUNC_DEF, pos);
+    if (new_ast == null) return null;
+    new_ast.a = func_name;
+    new_ast.b = func_params;
+    new_ast.c = func_return;
+    new_ast.d = func_body;
+    return new_ast;
+}
+
+pub fn create_parameter_and_datatype(st: *state.State, pos: position.Position, param_name: *Ast, param_type: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_PARAMETER_NAME_AND_DATATYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = param_name;
+    new_ast.b = param_type;
+    return new_ast;
+}
 
 pub fn create_program(st: *state.State, pos: position.Position, content_head: *Ast): *Ast {
     const new_ast: *Ast = initialize_ast(st, AST_PROGRAM, pos);

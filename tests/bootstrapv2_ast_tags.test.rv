@@ -1,0 +1,44 @@
+import "../bootstrapv2/ast.rv" as ast;
+
+fn main(): i32 {
+    const tags: [26]u16 = [
+        ast.AST_IDN,
+        ast.AST_INT,
+        ast.AST_NUM,
+        ast.AST_STR,
+        ast.AST_BOOL,
+        ast.AST_NULL,
+        ast.AST_BIN_MUL,
+        ast.AST_BIN_DIV,
+        ast.AST_BIN_MOD,
+        ast.AST_BIN_ADD,
+        ast.AST_BIN_SUB,
+        ast.AST_BIN_LSH,
+        ast.AST_BIN_RSH,
+        ast.AST_BIN_LT,
+        ast.AST_BIN_LTE,
+        ast.AST_BIN_GT,
+        ast.AST_BIN_GTE,
+        ast.AST_BUILTIN_DATATYPE,
+        ast.AST_FUNC_DEF,
+        ast.AST_PARAMETER_NAME_AND_DATATYPE,
+        ast.AST_PROGRAM,
+        ast.AST_ARRAY_DATATYPE,
+        ast.AST_NAMED_DATATYPE,
+        ast.AST_POINTER_DATATYPE,
+        ast.AST_GENERIC_DATATYPE,
+        ast.AST_IMPORTED_NAMED_DATATYPE
+    ];
+
+    let left: usize = 0;
+    while (left < tags.length()) {
+        let right: usize = left + 1;
+        while (right < tags.length()) {
+            if (tags[left] == tags[right]) return 1;
+            right++;
+        }
+        left++;
+    }
+
+    return 0;
+}

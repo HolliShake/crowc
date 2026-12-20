@@ -923,33 +923,186 @@ pub struct Parser {
     }
 
     fn parse_datatype(): *ast.Ast {
-        return null;
-    }
+        let node: *ast.Ast = null;
 
-    fn parse_statement(): *ast.Ast {
-        let node: *ast.Ast = self.parse_expression(true);
-        if (node == null) return null;
-        self.consume_symbol_or_keyword(";");
+        if (self.check_value("[")) {
+            const pos: position.Position = self.look.pos;
+            self.consume_symbol_or_keyword("[");
+            const size: *ast.Ast = self.parse_expression(true);
+            self.consume_symbol_or_keyword("]");
+            const inner_type: *ast.Ast = self.parse_datatype();
+            return ast.create_array_datatype(
+                self.state, 
+                pos, 
+                size, 
+                inner_type
+            );
+        }
+
+        if (self.check_value("*")) {
+            const pos: position.Position = self.look.pos;
+            self.consume_symbol_or_keyword("*");
+            const pointed_type: *ast.Ast = self.parse_datatype();
+            return ast.create_pointer_datatype(self.state, pos, pointed_type);
+        }
+
+        if (self.check_type(token.TK_IDN)) {
+            node = ast.create_named_datatype(
+                self.state, 
+                self.look.pos, 
+                self.look.value
+            );
+            self.consume_type(token.TK_IDN);
+
+            // Accessor?
+            if (self.check_value(".")) {
+                self.consume_symbol_or_keyword(".");
+
+                const accessor: *ast.Ast = ast.create_named_datatype(
+                    self.state, 
+                    self.look.pos, 
+                    self.look.value
+                );
+                self.consume_type(token.TK_IDN);
+
+                node = ast.create_imported_named_datatype(
+                    self.state, 
+                    self.look.pos, 
+                    node, 
+                    accessor
+                );
+            }
+
+            // Generic call?
+            if (self.check_value("<")) {
+                self.consume_symbol_or_keyword("<");
+                
+                (self.check_value(">"))
+                ? self.consume_symbol_or_keyword(">")
+                : self.consume_symbol_or_keyword(">>");
+            }
+
+            return node;
+        }
+        else if (
+            self.check_type(token.TK_KEY) && (
+            self.check_value(keyword.KEY_I8)    ||
+            self.check_value(keyword.KEY_I16)   ||
+            self.check_value(keyword.KEY_I32)   ||
+            self.check_value(keyword.KEY_I64)   ||
+            self.check_value(keyword.KEY_U8)    ||
+            self.check_value(keyword.KEY_U16)   ||
+            self.check_value(keyword.KEY_U32)   ||
+            self.check_value(keyword.KEY_U64)   ||
+            self.check_value(keyword.KEY_USIZE) ||
+            self.check_value(keyword.KEY_F32)   ||
+            self.check_value(keyword.KEY_F64)   ||
+            self.check_value(keyword.KEY_BOOL)  ||
+            self.check_value(keyword.KEY_STR)   ||
+            self.check_value(keyword.KEY_CHAR)  ||
+            self.check_value(keyword.KEY_VOID)
+            )
+        ) {
+            const node: *ast.Ast = ast.create_builtin_datatype(
+                self.state, 
+                self.look.pos, 
+                self.look.value
+            );
+            self.consume_type(token.TK_KEY);
+            return node;
+        }
+
+        if (node == null) {
+            ce.raise_compile_error(self.source, self.pos, "expected a datatype");
+        }
+
         return node;
     }
 
+    fn parse_statement(): *ast.Ast {
+        return null;
+    }
+
+    /**=============================== region parse_struct ==*/
     fn parse_struct(): *ast.Ast {
         self.consume_symbol_or_keyword(keyword.KEY_STRUCT);
         const struct_name: *ast.Ast = self.parse_identifier(true);
         self.consume_symbol_or_keyword("{");
+        const struct_members: *ast.Ast = self.parse_list_of_struct_members();
         self.consume_symbol_or_keyword("}");
+        return ast.create_struct(
+            self.state, 
+            struct_name.pos, 
+            struct_name, 
+            struct_members
+        );
     }
 
+    fn parse_field_and_datatype(required: bool): *ast.Ast {
+        const field: *ast.Ast = self.parse_identifier(required);
+        if (field == null) return null;
+        self.consume_symbol_or_keyword(":");
+        const datatype: *ast.Ast = self.parse_datatype();
+        return ast.create_field_and_datatype(
+            self.state, 
+            field.pos, 
+            field, 
+            datatype
+        );
+    }
+
+    fn parse_struct_member(): *ast.Ast {
+        const is_pub: bool = self.check_value(keyword.KEY_PUB);
+        if (is_pub) self.consume_symbol_or_keyword(keyword.KEY_PUB);
+
+        let node: *ast.Ast = null;
+
+        if (self.check_value(keyword.KEY_FN)) {
+            node = self.parse_function();
+        } else if (self.check_type(token.TK_IDN)) {
+            node = self.parse_field_and_datatype(true);
+            self.consume_symbol_or_keyword(";");
+        }
+
+        return node;
+    }
+
+    fn parse_list_of_struct_members(): *ast.Ast {
+        let node: *ast.Ast = null, last: *ast.Ast = null;
+        while (!self.is_eof()) {
+            const next: *ast.Ast = self.parse_struct_member();
+            if (next == null) break;
+            if (node == null) {
+                node = last = next;
+            } else {
+                last.next = next;
+                last = next;
+            }
+        }
+        return node;
+    }
+    /**=============================== endregion parse_struct ==*/
+
+    /**=============================== region parse_function ==*/
     fn parse_function(): *ast.Ast {
-        self.consume_symbol_or_keyword(keyword.KEY_FUNC);
+        self.consume_symbol_or_keyword(keyword.KEY_FN);
         const func_name: *ast.Ast = self.parse_identifier(true);
         self.consume_symbol_or_keyword("(");
+        const func_params: *ast.Ast = self.parse_list_of_parameters();
         self.consume_symbol_or_keyword(")");
         self.consume_symbol_or_keyword(":");
         const func_return: *ast.Ast = self.parse_datatype();
         self.consume_symbol_or_keyword("{");
         const body: *ast.Ast = self.parse_list_of_statements();
         self.consume_symbol_or_keyword("}");
+        return ast.create_function(
+            self.state, 
+            func_name.pos, 
+            func_name, 
+            func_params, 
+            func_return, 
+            body
+        );
     }
 
     fn parse_parameter_and_datatype(required: bool): *ast.Ast {
@@ -957,27 +1110,31 @@ pub struct Parser {
         if (param == null) return null;
         self.consume_symbol_or_keyword(":");
         const datatype: *ast.Ast = self.parse_datatype();
-        return ast.create_parameter(self.state, param.pos, param, datatype);
+        return ast.create_parameter_and_datatype(
+            self.state, 
+            param.pos, 
+            param, 
+            datatype
+        );
     }
 
     fn parse_list_of_parameters(): *ast.Ast {
         let node: *ast.Ast = null, last: *ast.Ast = null;
-        while (!self.is_eof() && !self.check_value(")")) {
-            const next: *ast.Ast = self.parse_datatype();
+        while (!self.is_eof()) {
+            const next: *ast.Ast = self.parse_parameter_and_datatype(false);
+            if (next == null) break;
             if (node == null) {
                 node = last = next;
             } else {
                 last.next = next;
                 last = next;
             }
-            if (self.check_value(",")) {
-                self.consume_symbol_or_keyword(",");
-            } else {
-                break;
-            }
+            if (!self.check_value(",")) break;
+            self.consume_symbol_or_keyword(",");
         }
         return node;
     }
+    /**=============================== endregion parse_function ==*/
 
     fn parse_list_of_statements(): *ast.Ast {
         let node: *ast.Ast = null, last: *ast.Ast = null;
