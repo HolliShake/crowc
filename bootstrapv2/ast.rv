@@ -33,16 +33,19 @@ pub const AST_BUILTIN_DATATYPE: u16 = 20;
 pub const AST_IMPORTED_NAMED_DATATYPE: u16 = 21;
 pub const AST_GENERIC_DATATYPE: u16 = 22;
 
+// Public modifier
+pub const AST_PUBLIC_MODIFIER: u16 = 23;
+
 // Struct definition
-pub const AST_STRUCT_DEF: u16 = 23;
-pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 24;
+pub const AST_STRUCT_DEF: u16 = 24;
+pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 25;
 
 // Function definition
-pub const AST_FUNC_DEF: u16 = 24;
-pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 25;
+pub const AST_FUNC_DEF: u16 = 26;
+pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 27;
 
 // Program structure
-pub const AST_PROGRAM: u16 = 26;
+pub const AST_PROGRAM: u16 = 28;
 
 
 const AST_SLAB_SIZE: usize = 512;
@@ -137,8 +140,23 @@ pub fn create_imported_named_datatype(st: *state.State, pos: position.Position, 
     return new_ast;
 }
 
+pub fn create_generic_datatype(st: *state.State, pos: position.Position, datatype: *Ast, arguments: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_GENERIC_DATATYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = datatype;
+    new_ast.b = arguments;
+    return new_ast;
+}
+
 pub fn create_builtin_datatype(st: *state.State, pos: position.Position, datatype_name: str): *Ast {
    return create_terminal(st, AST_BUILTIN_DATATYPE, pos, datatype_name);
+}
+
+pub fn create_public(st: *state.State, pos: position.Position, inner_ast: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_PUBLIC_MODIFIER, pos);
+    if (new_ast == null) return null;
+    new_ast.a = inner_ast;
+    return new_ast;
 }
 
 pub fn create_struct(st: *state.State, pos: position.Position, struct_name: *Ast, struct_body: *Ast): *Ast {

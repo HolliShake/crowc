@@ -976,10 +976,26 @@ pub struct Parser {
             // Generic call?
             if (self.check_value("<")) {
                 self.consume_symbol_or_keyword("<");
-                
+                let head: *ast.Ast = null, last: *ast.Ast = null;
+                while (!self.is_eof()) {
+                    const next: *ast.Ast = self.parse_datatype();
+                    if (next == null) break;
+                    if (head == null) {
+                        head = last = next;
+                    } else {
+                        last.next = next;
+                        last = next;
+                    }
+                }
                 (self.check_value(">"))
                 ? self.consume_symbol_or_keyword(">")
                 : self.consume_symbol_or_keyword(">>");
+                node = ast.create_generic_datatype(
+                    self.state, 
+                    self.look.pos, 
+                    node, 
+                    head
+                );
             }
 
             return node;
@@ -1064,7 +1080,9 @@ pub struct Parser {
             self.consume_symbol_or_keyword(";");
         }
 
-        return node;
+        return (is_pub) 
+            ? ast.create_public(self.state, node.pos, node) 
+            : node;
     }
 
     fn parse_list_of_struct_members(): *ast.Ast {
@@ -1170,7 +1188,7 @@ pub struct Parser {
     pub fn parse(): *ast.Ast {
         self.init();
         const node: *ast.Ast = self.parse_program();
-        return null;
+        return node;
     }
 }
 
