@@ -1,5 +1,6 @@
 import "core:stringbuilder" as sb;
 import "core:c/stdlib" as stdlib;
+import "core:c/string" as c_string;
 import "core:io" as io;
 import "core:crow/mem" as mem;
 import "core:strconv" as strconv;
@@ -7,6 +8,7 @@ import "core:process" as process;
 import "./position" as position;
 import "./source" as source;
 
+const PADDING: i32 = 4;
 
 pub fn format_message(src: *source.Source, pos: position.Position, msg: str): str {
     let strb: sb.StringBuilder = sb.StringBuilder{};
@@ -23,42 +25,115 @@ pub fn format_message(src: *source.Source, pos: position.Position, msg: str): st
     strb.append("] error: ");
     strb.append(msg);
 
+    let source_line_count: u32 = 1;
     let index: usize = 0;
-    let line: u32 = 1;
-    while (line < pos.line && src.content[index] != '\0') {
-        if (src.content[index] == '\n') line++;
-        index++;
-    }
-
-    const line_start: usize = index;
-    while (src.content[index] != '\0'
-        && src.content[index] != '\n'
-        && src.content[index] != '\r') {
-        index++;
-    }
-    const line_end: usize = index;
-
-    strb.append_char('\n');
-    index = line_start;
-    while (index < line_end) {
-        strb.append_char(src.content[index]);
-        index++;
-    }
-
-    strb.append_char('\n');
-    index = line_start;
-    let column: u32 = 1;
-    while (index < line_end && column < pos.colm) {
-        const character: char = src.content[index];
-        if (character == '\t') {
-            strb.append("~~~~");
+    while (src.content[index] != '\0') {
+        if (src.content[index] == '\r') {
+            source_line_count++;
+            index++;
+            if (src.content[index] == '\n') index++;
+        } else if (src.content[index] == '\n') {
+            source_line_count++;
+            index++;
         } else {
-            strb.append_char('~');
+            index++;
         }
-        index++;
-        column++;
     }
-    strb.append_char('^');
+
+    let first_line: u32 = 1;
+    if (pos.line > PADDING as u32) {
+        first_line = pos.line - PADDING as u32;
+    }
+    if (first_line > source_line_count) {
+        first_line = source_line_count;
+    }
+
+    let last_line: u32 = source_line_count;
+    if (pos.line < source_line_count
+        && source_line_count - pos.line > PADDING as u32) {
+        last_line = pos.line + PADDING as u32;
+    }
+
+    const last_line_number: str = strconv.u32_to_string(last_line);
+    const line_number_width: usize = c_string.strlen(last_line_number);
+    stdlib.free(last_line_number as *void);
+
+    index = 0;
+    let line: u32 = 1;
+    while (line < first_line && src.content[index] != '\0') {
+        if (src.content[index] == '\r') {
+            line++;
+            index++;
+            if (src.content[index] == '\n') index++;
+        } else if (src.content[index] == '\n') {
+            line++;
+            index++;
+        } else {
+            index++;
+        }
+    }
+
+    strb.append_char('\n');
+    while (line <= last_line) {
+        const line_start: usize = index;
+        while (src.content[index] != '\0'
+            && src.content[index] != '\n'
+            && src.content[index] != '\r') {
+            index++;
+        }
+        const line_end: usize = index;
+
+        const displayed_line_number: str = strconv.u32_to_string(line);
+        let line_padding: usize =
+            line_number_width - c_string.strlen(displayed_line_number);
+        while (line_padding > 0) {
+            strb.append_char(' ');
+            line_padding--;
+        }
+        strb.append(displayed_line_number);
+        stdlib.free(displayed_line_number as *void);
+        strb.append(" | ");
+
+        let content_index: usize = line_start;
+        while (content_index < line_end) {
+            strb.append_char(src.content[content_index]);
+            content_index++;
+        }
+
+        if (line == pos.line) {
+            strb.append_char('\n');
+            let gutter_padding: usize = line_number_width;
+            let padding_index: usize = 0;
+            while (padding_index < gutter_padding) {
+                strb.append_char(' ');
+                padding_index++;
+            }
+            strb.append(" | ");
+
+            content_index = line_start;
+            let column: u32 = 1;
+            while (content_index < line_end && column < pos.colm) {
+                const character: char = src.content[content_index];
+                if (character == '\t') {
+                    strb.append("~~~~");
+                } else {
+                    strb.append_char('~');
+                }
+                content_index++;
+                column++;
+            }
+            strb.append_char('^');
+        }
+        strb.append_char('\n');
+
+        if (src.content[index] == '\r') {
+            index++;
+            if (src.content[index] == '\n') index++;
+        } else if (src.content[index] == '\n') {
+            index++;
+        }
+        line++;
+    }
 
     const formatted_msg: str = strb.to_string();
     strb.destroy();

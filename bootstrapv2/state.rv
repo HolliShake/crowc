@@ -22,5 +22,6 @@ pub struct State {
                 mem.free(slab as *void);
             }
         }
+        self.ast_slabs.destroy();
     }
 }

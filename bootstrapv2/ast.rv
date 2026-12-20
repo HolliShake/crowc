@@ -19,6 +19,9 @@ pub const AST_BIN_MOD: u16 = 7;
 pub const AST_BIN_ADD: u16 = 8;
 pub const AST_BIN_SUB: u16 = 9;
 
+// Program structure
+pub const AST_PROGRAM: u16 = 10;
+
 
 const AST_SLAB_SIZE: usize = 512;
 
@@ -30,16 +33,19 @@ pub struct Ast {
     pub b: *Ast;
     pub c: *Ast;
     pub d: *Ast;
-    pub children: list.List<*Ast>;
+    pub next: *Ast;
 
     fn construct(): void {
         self.ast_type = 0;
         self.pos = position.Position{};
         self.value = "";
-        self.children = list.List<*Ast> {};
+        self.a = null;
+        self.b = null;
+        self.c = null;
+        self.d = null;
+        self.next = null;
     }
 }
-
 
 fn initialize_ast(st: *state.State, node_type: u16, pos: position.Position): *Ast {
     // If wala pay sulod or puno na, mag create tag bago then reset and slab allocated
@@ -53,10 +59,17 @@ fn initialize_ast(st: *state.State, node_type: u16, pos: position.Position): *As
         st.ast_allocated = 0;
     }
 
-    const current_slab: *Ast = st.ast_slabs.get(st.ast_slabs.length() - 1);
-    const new_ast: *Ast = current_slab + st.ast_allocated;
     st.ast_allocated += 1;
-    return new_ast;
+    const slb_node: *Ast = st.ast_slabs.get(st.ast_slabs.length() - 1);
+    const new_node: *Ast = slb_node + st.ast_allocated;
+    new_node.ast_type = node_type;
+    new_node.pos      = pos;
+    new_node.a        = null;
+    new_node.b        = null;
+    new_node.c        = null;
+    new_node.d        = null;
+    new_node.next     = null;
+    return new_node;
 }
 
 
@@ -72,5 +85,13 @@ pub fn create_binary_op(st: *state.State, node_type: u16, pos: position.Position
     if (new_ast == null) return null;
     new_ast.a = lhs;
     new_ast.b = rhs;
+    return new_ast;
+}
+
+
+pub fn create_program(st: *state.State, pos: position.Position, content_head: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_PROGRAM, pos);
+    if (new_ast == null) return null;
+    new_ast.a = content_head;
     return new_ast;
 }

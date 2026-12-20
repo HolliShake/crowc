@@ -754,13 +754,19 @@ pub struct Parser {
     }
 
     fn parse_program(): *ast.Ast {
+        let node: *ast.Ast = null;
         while (!self.is_eof()) {
-            const node: *ast.Ast = self.parse_additive();
+            const next: *ast.Ast = self.parse_additive();
             if (node == null) break;
+            if (node != null) {
+                node.next = next;
+                node = next;
+            } else {
+                node = next;
+            }
         }
         self.consume_type(token.TK_EOF);
-        rvstring.format_string("{} + {} = {}", ["Hello", "World", "HelloWorld"]);
-        return null;
+        return ast.create_program(self.state, self.pos, node);
     }
 
     pub fn parse(): *ast.Ast {

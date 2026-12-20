@@ -1,0 +1,19 @@
+import "core:c/string" as c_string;
+import "core:crow/mem" as mem;
+import "core:string" as string;
+
+fn main(): i32 {
+    const formatted: str =
+        string.format_string("{{}} + {} = {}", ["Hello", "World", "HelloWorld"]);
+    const matches: bool =
+        c_string.strcmp(formatted, "Hello + World = HelloWorld") == 0;
+    mem.free(formatted as *void);
+    if (!matches) return 1;
+
+    const no_slots: str = string.format_string("plain text", []);
+    const plain_matches: bool = c_string.strcmp(no_slots, "plain text") == 0;
+    mem.free(no_slots as *void);
+    if (!plain_matches) return 2;
+
+    return 0;
+}

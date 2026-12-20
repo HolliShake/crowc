@@ -1,0 +1,35 @@
+import "../bootstrapv2/compile_error.rv" as compile_error;
+import "../bootstrapv2/position.rv" as position;
+import "../bootstrapv2/source.rv" as source;
+import "core:c/string" as c_string;
+import "core:crow/mem" as mem;
+import "core:stringbuilder" as sb;
+
+fn main(): i32 {
+    const src: *source.Source = new source.Source {
+        path = "test.rv",
+        content = "first\nsecond\nthird\nfourth\nfifth\nsixth\n"
+    };
+    const formatted: str = compile_error.format_message(
+        src,
+        position.create_position(4, 3),
+        "bad"
+    );
+    let expected_builder: sb.StringBuilder = sb.StringBuilder {};
+    expected_builder.append("[test.rv:4:3] error: bad\n");
+    expected_builder.append("1 | first\n");
+    expected_builder.append("2 | second\n");
+    expected_builder.append("3 | third\n");
+    expected_builder.append("4 | fourth\n");
+    expected_builder.append("  | ~~^\n");
+    expected_builder.append("5 | fifth\n");
+    expected_builder.append("6 | sixth\n");
+    expected_builder.append("7 | \n");
+    const expected: str = expected_builder.to_string();
+    expected_builder.destroy();
+    const matches: bool = c_string.strcmp(formatted, expected) == 0;
+    mem.free(formatted as *void);
+    mem.free(expected as *void);
+    src.free();
+    return matches ? 0 : 1;
+}

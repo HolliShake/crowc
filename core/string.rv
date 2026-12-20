@@ -1,6 +1,7 @@
 import "core:c/string" as string;
 import "core:crow/mem" as mem;
 import "core:list" as list;
+import "core:stringbuilder" as stringbuilder;
 
 
 pub fn equal(left: str, right: str): bool {
@@ -238,42 +239,78 @@ pub fn split(s: str, delimiter: str): list.List<str> {
 
 
 fn count_fmt_slots(fmt: str): i32 {
-    /*count every \"{}\"*/
-    let balancer: list.List<char> = list.List<char>{};
     const len: usize = string.strlen(fmt);
     let count: i32 = 0;
-    for (let i: i32 = 0; i < len; i++) {
-        if ((fmt[i] as char) == ('{' as char)) {
-            balancer.push('{');
-            while ((i+1 < len) && ((fmt[++i] as char) != ('}' as char))) {
-                if ((fmt[i] as char) == ('{' as char)) {
-                    balancer.push('{');
-                }
-                if ((fmt[i] as char) == ('}' as char)) {
-                    balancer.pop();
-                }
-            }
-            if ((fmt[i] as char) == ('}' as char)) {
-                balancer.pop();
-                count++;
-                continue;
-            }
+    let depth: i32 = 0;
+    let index: usize = 0;
+
+    while (index < len) {
+        if (fmt[index] == '{') {
+            if (depth == 0) count++;
+            depth++;
+        } else if (fmt[index] == '}') {
+            if (depth == 0) panic(error("unbalanced slots"));
+            depth--;
         }
+        index++;
     }
-    if (balancer.length() != 0) panic(error("unbalanced slots"));
+
+    if (depth != 0) panic(error("unbalanced slots"));
     return count;
 }
 
-import "core:io" as io;
-
-pub fn format_string(fmt:str, args: [256]str): str {
+/**
+ * Replaces each top-level balanced brace group with the next argument.
+ * Nested braces belong to the same placeholder. The caller owns the returned
+ * string and must release it with `mem.free()`.
+ */
+pub fn format_string(fmt: str, args: [256]str): str {
+    if (fmt == null) panic(error("format string cannot be null"));
     const slots: i32 = count_fmt_slots(fmt);
-
     if (slots != args.length()) panic(error("slots do not match to args!"));
 
-    for (let i: i32 = 0; i < slots; i++) {
-        io.println("slots");
+    let arg_index: usize = 0;
+    while (arg_index < args.length()) {
+        if (args[arg_index] == null) {
+            panic(error("format arguments cannot be null"));
+        }
+        arg_index++;
     }
-    return "";
+
+    let output: stringbuilder.StringBuilder =
+        stringbuilder.StringBuilder {};
+    let depth: i32 = 0;
+    let success: bool = true;
+    let index: usize = 0;
+    arg_index = 0;
+    const fmt_len: usize = string.strlen(fmt);
+    while (index < fmt_len && success) {
+        if (depth == 0) {
+            if (fmt[index] == '{') {
+                depth = 1;
+            } else {
+                success = output.append_char(fmt[index]);
+            }
+        } else if (fmt[index] == '{') {
+            depth++;
+        } else if (fmt[index] == '}') {
+            depth--;
+            if (depth == 0) {
+                success = output.append(args[arg_index]);
+                arg_index++;
+            }
+        }
+        index++;
+    }
+
+    if (!success) {
+        output.destroy();
+        panic(error("unable to format string: out of memory"));
+    }
+
+    const formatted: str = output.to_string();
+    output.destroy();
+    if (formatted == null) panic(error("unable to format string: out of memory"));
+    return formatted;
 }
 
