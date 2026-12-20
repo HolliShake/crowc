@@ -1783,6 +1783,7 @@ def _fold_binary(p: Parser, ast: Ast) -> Ast:
 #   panic(error)     stops the program with an `Error`   (_visit_panic_call)
 #   sizeof(Type)     the size of a type, as a `usize`    (_visit_sizeof)
 #   array.length()   the item count, as a `usize`        (_lower_array_length)
+#   array.capacity() the maximum item count, as a `usize` (_lower_array_capacity)
 #   array.get(i)     a checked `!T` value                (_lower_array_get)
 #   array.set(i, v)  a checked write, as a `bool`        (_lower_array_set)
 #   value.free()     the default `free` of a struct      (_intrinsic_member)
@@ -1865,6 +1866,10 @@ def _is_array_length(receiver_type: TypeTag, name: str) -> bool:
     return isinstance(receiver_type, ArrayType) and name == "length"
 
 
+def _is_array_capacity(receiver_type: TypeTag, name: str) -> bool:
+    return isinstance(receiver_type, ArrayType) and name == "capacity"
+
+
 def _lower_array_length(p: Parser, call: Ast, member: Ast, receiver: Ast) -> Ast:
     """Lower `array.length()` to `<array type>_length(array)`."""
     if call.b is not None:
@@ -1874,6 +1879,23 @@ def _lower_array_length(p: Parser, call: Ast, member: Ast, receiver: Ast) -> Ast
         AstType.IDN,
         member.b.position,
         f"{receiver.data_type.C()}_length",
+    )
+    callee.data_type = FunctionType(USize(), [])
+    call.a = callee
+    call.b = _link_nodes([receiver])
+    call.data_type = USize()
+    return call
+
+
+def _lower_array_capacity(p: Parser, call: Ast, member: Ast, receiver: Ast) -> Ast:
+    """Lower `array.capacity()` to `<array type>_capacity(array)`."""
+    if call.b is not None:
+        _type_error(p, call, "array.capacity() takes no arguments")
+
+    callee = ast_terminal(
+        AstType.IDN,
+        member.b.position,
+        f"{receiver.data_type.C()}_capacity",
     )
     callee.data_type = FunctionType(USize(), [])
     call.a = callee
@@ -2284,6 +2306,8 @@ def _visit_method_call(
 
     if _is_array_length(receiver.data_type, name):
         return _lower_array_length(p, call, member, receiver)
+    if _is_array_capacity(receiver.data_type, name):
+        return _lower_array_capacity(p, call, member, receiver)
     if isinstance(receiver.data_type, ArrayType):
         if name == "get":
             return _lower_array_get(p, t, s, call, member, receiver)

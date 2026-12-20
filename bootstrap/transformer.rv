@@ -2568,9 +2568,10 @@ fn transform_method_call(
     const receiver: *ast.Ast = member.a;
     let owner: *typetag.TypeTag = receiver.data_type;
     if (owner.kind == typetag.type_array
-        && core_string.equal(member.b.value, "length")) {
+        && (core_string.equal(member.b.value, "length")
+            || core_string.equal(member.b.value, "capacity"))) {
         if (call.b != null) {
-            set_error(state, call, "array.length takes no arguments");
+            set_error(state, call, "array length and capacity take no arguments");
             return null;
         }
         call.data_type = tracked_named_type(state, keyword.key_usize);

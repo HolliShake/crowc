@@ -669,6 +669,11 @@ fn emit_array_definition(
     append_type(builder, data_type);
     append(builder, "_length(");
     append_type(builder, data_type);
+    append(builder, " i) { return i.index; }\n");
+    append(builder, "size_t ");
+    append_type(builder, data_type);
+    append(builder, "_capacity(");
+    append_type(builder, data_type);
     append(builder, " i) { return i.capacity; }\n\n");
 }
 
@@ -941,11 +946,16 @@ fn append_expression(
             return;
         }
         if (node.a.kind == ast.ast_member && node.a.b != null
-            && core_string.equal(node.a.b.value, "length")
+            && (core_string.equal(node.a.b.value, "length")
+                || core_string.equal(node.a.b.value, "capacity"))
             && node.a.a.data_type != null
             && node.a.a.data_type.kind == typetag.type_array) {
             append_type(builder, node.a.a.data_type);
-            append(builder, "_length(");
+            if (core_string.equal(node.a.b.value, "length")) {
+                append(builder, "_length(");
+            } else {
+                append(builder, "_capacity(");
+            }
             append_expression(generator, builder, node.a.a, true);
             append_char(builder, ')');
             return;

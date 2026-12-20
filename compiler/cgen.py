@@ -812,6 +812,7 @@ def _array_helper_prototype(array_type: ArrayType) -> str:
     return "\n".join([
         f"{name} {name}__create({name} i);",
         f"size_t {name}_length({name} i);",
+        f"size_t {name}_capacity({name} i);",
     ])
 
 
@@ -841,6 +842,9 @@ def _array_helper_definition(array_type: ArrayType) -> str:
         f"{_INDENT}return instance;",
         "}",
         f"size_t {name}_length({name} i) {{",
+        f"{_INDENT}return i.index;",
+        "}",
+        f"size_t {name}_capacity({name} i) {{",
         f"{_INDENT}return i.capacity;",
         "}",
     ])
