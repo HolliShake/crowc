@@ -1,4 +1,5 @@
-
+import "core:io" as io;
+import "core:crow/mem" as mem;
 import "./position.rv" as pos;
 
 
@@ -16,5 +17,12 @@ pub struct Token {
     pub kind: u8;
     pub value: str;
     pub pos: pos.Position;
+
+    pub fn destroy(): void {
+        // io.print("Destroying token: ");
+        // io.println(self.value);
+        mem.free(self.value);
+        self.value = null;
+    }
 }
 

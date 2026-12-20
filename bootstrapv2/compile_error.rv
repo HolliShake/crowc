@@ -1,4 +1,5 @@
 import "core:stringbuilder" as sb;
+import "core:c/stdlib" as stdlib;
 import "core:io" as io;
 import "core:crow/mem" as mem;
 import "core:strconv" as strconv;
@@ -14,11 +15,11 @@ pub fn format_message(src: *source.Source, pos: position.Position, msg: str): st
     strb.append(":");
     const line_number: str = strconv.u32_to_string(pos.line);
     strb.append(line_number);
-    mem.free(line_number as *void);
+    stdlib.free(line_number as *void);
     strb.append(":");
     const column_number: str = strconv.u32_to_string(pos.colm);
     strb.append(column_number);
-    mem.free(column_number as *void);
+    stdlib.free(column_number as *void);
     strb.append("] error: ");
     strb.append(msg);
 
@@ -49,7 +50,11 @@ pub fn format_message(src: *source.Source, pos: position.Position, msg: str): st
     let column: u32 = 1;
     while (index < line_end && column < pos.colm) {
         const character: char = src.content[index];
-        strb.append_char((character == '\t' ? '\t' : ' ') as char);
+        if (character == '\t') {
+            strb.append("~~~~");
+        } else {
+            strb.append_char('~');
+        }
         index++;
         column++;
     }

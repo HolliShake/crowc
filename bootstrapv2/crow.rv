@@ -6,6 +6,7 @@ import "core:c/string" as string;
 import "./token" as token;
 import "./source" as source;
 import "./parser" as parser;
+import "./state" as state;
 
 
 fn read_source_file(path: str): *source.Source {
@@ -30,27 +31,24 @@ fn read_source_file(path: str): *source.Source {
 fn main(): i32 {
     io.println("Crow Bootstrap Compiler v2");
 
+    const st: *state.State = new state.State{};
+
     let src: *source.Source = read_source_file("/home/andydevs69420/Documents/crowc/bootstrapv2/test.txt");
 
     let p: parser.Parser = parser.Parser{
         source = src,
+        state = st
     };
 
-    p.init();
-
-    while (true) {
-        let tok: token.Token = p.next_token();
-        if (tok.kind == token.TK_EOF) {
-            break;
-        }
-        io.println(tok.value);
-        mem.free(tok.value);
-    }
+    p.parse();
 
     src.destroy();
     src.free();
-
     
+    st.destroy();
+    st.free();
+    
+    io.println("Done!");
     return 0;
 }
 

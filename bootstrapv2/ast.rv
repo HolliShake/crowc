@@ -1,4 +1,5 @@
 
+import "core:io" as io;
 import "core:list" as list;
 import "core:crow/mem" as mem;
 import "./position.rv" as position;
@@ -8,6 +9,15 @@ pub const AST_IDN: u16 = 0;
 pub const AST_INT: u16 = 1;
 pub const AST_NUM: u16 = 1;
 pub const AST_STR: u16 = 2;
+pub const AST_BOOL: u16 = 3;
+pub const AST_NULL: u16 = 4;
+
+// Binary ops
+pub const AST_BIN_MUL: u16 = 5;
+pub const AST_BIN_DIV: u16 = 6;
+pub const AST_BIN_MOD: u16 = 7;
+pub const AST_BIN_ADD: u16 = 8;
+pub const AST_BIN_SUB: u16 = 9;
 
 
 const AST_SLAB_SIZE: usize = 512;
@@ -16,6 +26,10 @@ pub struct Ast {
     pub ast_type: u16;
     pub pos: position.Position;
     pub value: str;
+    pub a: *Ast;
+    pub b: *Ast;
+    pub c: *Ast;
+    pub d: *Ast;
     pub children: list.List<*Ast>;
 
     fn construct(): void {
@@ -31,6 +45,7 @@ fn initialize_ast(st: *state.State, node_type: u16, pos: position.Position): *As
     // If wala pay sulod or puno na, mag create tag bago then reset and slab allocated
     if (st.ast_slabs.length() == 0 || st.ast_allocated == AST_SLAB_SIZE) {
         const new_slab: *Ast = mem.allocate(sizeof(Ast) * AST_SLAB_SIZE);
+        // io.println("Allocated!");
         if (new_slab == null || !st.ast_slabs.push(new_slab)) {
             if (new_slab != null) mem.free(new_slab as *void);
             return null;
@@ -48,9 +63,14 @@ fn initialize_ast(st: *state.State, node_type: u16, pos: position.Position): *As
 pub fn create_terminal(st: *state.State, node_type: u16, pos: position.Position, value: str): *Ast {
     const new_ast: *Ast = initialize_ast(st, node_type, pos);
     if (new_ast == null) return null;
-
-    new_ast.ast_type = node_type;
-    new_ast.pos = pos;
     new_ast.value = value;
+    return new_ast;
+}
+
+pub fn create_binary_op(st: *state.State, node_type: u16, pos: position.Position, lhs: *Ast, rhs: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, node_type, pos);
+    if (new_ast == null) return null;
+    new_ast.a = lhs;
+    new_ast.b = rhs;
     return new_ast;
 }

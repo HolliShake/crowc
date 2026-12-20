@@ -235,3 +235,45 @@ pub fn split(s: str, delimiter: str): list.List<str> {
 
     return result;
 }
+
+
+fn count_fmt_slots(fmt: str): i32 {
+    /*count every \"{}\"*/
+    let balancer: list.List<char> = list.List<char>{};
+    const len: usize = string.strlen(fmt);
+    let count: i32 = 0;
+    for (let i: i32 = 0; i < len; i++) {
+        if ((fmt[i] as char) == ('{' as char)) {
+            balancer.push('{');
+            while ((i+1 < len) && ((fmt[++i] as char) != ('}' as char))) {
+                if ((fmt[i] as char) == ('{' as char)) {
+                    balancer.push('{');
+                }
+                if ((fmt[i] as char) == ('}' as char)) {
+                    balancer.pop();
+                }
+            }
+            if ((fmt[i] as char) == ('}' as char)) {
+                balancer.pop();
+                count++;
+                continue;
+            }
+        }
+    }
+    if (balancer.length() != 0) panic(error("unbalanced slots"));
+    return count;
+}
+
+import "core:io" as io;
+
+pub fn format_string(fmt:str, args: [256]str): str {
+    const slots: i32 = count_fmt_slots(fmt);
+
+    if (slots != args.length()) panic(error("slots do not match to args!"));
+
+    for (let i: i32 = 0; i < slots; i++) {
+        io.println("slots");
+    }
+    return "";
+}
+

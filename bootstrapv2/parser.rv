@@ -5,9 +5,10 @@ import "core:stringbuilder" as sb;
 import "./ast.rv" as ast;
 import "./compile_error" as ce;
 import "./keyword" as keyword;
-import "./position.rv" as position;
-import "./source.rv" as source;
-import "./token.rv" as token;
+import "./position" as position;
+import "./source" as source;
+import "./token" as token;
+import "./state" as state;
 
 
 const ID_A: i32 = 'A' as i32;
@@ -69,18 +70,19 @@ const COMMA: i32     = ',' as i32;
 const COLON: i32     = ':' as i32;
 const SEMICOLON: i32 = ';' as i32;
 
-const SYMBOLS: [23]i32 = [
-    LPAREN, RPAREN, LBRACE, RBRACE, LBRACK, RBRACK,
-    DOT, BANG, STAR, SLASH, PERCENT, PLUS, MINUS,
-    CHEVR, CHEVL, EQUAL, AMPERSAND, PIPE, CARET,
-    COMMA, COLON, SEMICOLON
-];
+const SYMBOLS: [22]i32 = [
+    LPAREN, RPAREN, LBRACE, RBRACE, LBRACK   , RBRACK,
+    DOT   , BANG  , STAR  , SLASH , PERCENT  , PLUS  , 
+    MINUS , CHEVR , CHEVL , EQUAL , AMPERSAND, PIPE  , 
+    CARET , COMMA , COLON , SEMICOLON
+]; // 18 + 4 = 22
 
 
 pub struct Parser {
 
     pub source: *source.Source;
     pub source_len: usize;
+    state: *state.State;
     rune: i32;
     indx: usize;
     look: token.Token;
@@ -92,11 +94,13 @@ pub struct Parser {
         self.rune = 0;
         self.indx = 0;
     }
-
-    pub fn init(): void {
+    
+    fn init(): void {
         self.source_len = string.strlen(self.source.content);
         self.pos  = position.create_position(1, 1);
         self.rune = self.next_rune();
+        self.look = self.next_token();
+        if (self.look.kind == token.TK_SYM) self.look.destroy();
     }
 
     /*==============================================================
@@ -134,7 +138,6 @@ pub struct Parser {
             ch == SPACE      ||
             ch == TAB        ||
             ch == NEW_LINE   ||
-            ch == NULL_CHAR  ||
             ch == CARRIAGE_RETURN;
     }
 
@@ -195,9 +198,8 @@ pub struct Parser {
     }
 
     fn is_symbol(ch: i32): bool {
-        for (let i: usize = 0; i < SYMBOLS.length(); i += 1) {
-            if (ch == SYMBOLS[i])
-                return true;
+        for (let i: usize = 0; i < SYMBOLS.length(); i++) {
+            if (ch == SYMBOLS[i]) return true;
         }
         return false;
     }
@@ -366,7 +368,7 @@ pub struct Parser {
         const char_str: str = strb.to_string();
         strb.destroy();
 
-        return token.Token{
+        return token.Token {
             kind  = token.TK_CHR,
             value = char_str,
             pos   = position
@@ -415,7 +417,7 @@ pub struct Parser {
         const str_str: str = strb.to_string();
         strb.destroy();
 
-        return token.Token{
+        return token.Token {
             kind  = token.TK_STR,
             value = str_str,
             pos   = position
@@ -542,7 +544,7 @@ pub struct Parser {
         const token_str: str = strb.to_string();
         strb.destroy();
 
-        return token.Token{
+        return token.Token {
             kind  = token.TK_SYM,
             value = token_str,
             pos   = position
@@ -550,10 +552,11 @@ pub struct Parser {
     }
 
     pub fn next_token(): token.Token {
-        while (!self.is_eof()) {
-            // \t, \n, \r, ' ', \0, 
-            while (self.is_whitespace(self.rune))
-                self.forward();
+        while (true) {
+            // \t, \n, \r, ' ' 
+            while (self.is_whitespace(self.rune)) self.forward();
+
+            if (self.is_eof()) break;
 
             // [a-zA-Z_0-9]
             if (self.is_identifier_start(self.rune))
@@ -579,7 +582,7 @@ pub struct Parser {
             ce.raise_compile_error(self.source, self.pos, "unexpected character; expected whitespace, an identifier, a number, a character literal, a string literal, or a supported symbol");
         }
         
-        return token.Token{
+        return token.Token {
             kind = token.TK_EOF,
             value = null,
             pos = self.pos
@@ -590,10 +593,21 @@ pub struct Parser {
      * Parser functions
      *==============================================================*/
 
+    fn get_ast_type_by_binary_op(op: str): u16 {
+        if (rvstring.equal(op, "*")) return ast.AST_BIN_MUL;
+        if (rvstring.equal(op, "/")) return ast.AST_BIN_DIV;
+        if (rvstring.equal(op, "%")) return ast.AST_BIN_MOD;
+        if (rvstring.equal(op, "+")) return ast.AST_BIN_ADD;
+        if (rvstring.equal(op, "-")) return ast.AST_BIN_SUB;
+        panic(error("invalid binary operand"));
+        return 0;
+    }
+
     fn consume_symbol_or_keyword(s: str): void {
-        if ((self.check_type(token.TK_SYM) || self.check_type(token.TK_KEY)) && rvstring.equal(self.look.value, s)) {
-           self.look = self.next_token();
-           return;
+        if (self.check_value(s)) {
+            if (self.look.kind == token.TK_SYM) self.look.destroy();
+            self.look = self.next_token();
+            return;
         }
         // Error, here
         ce.raise_compile_error(self.source, self.pos, "expected symbol or keyword");
@@ -601,11 +615,16 @@ pub struct Parser {
 
     fn consume_type(token_type: u32): void {
         if (self.check_type(token_type)) {
+            if (self.look.kind == token.TK_SYM) self.look.destroy();
             self.look = self.next_token();
             return;
         }
         // Error, here
         ce.raise_compile_error(self.source, self.pos, "expected token type");
+    }
+
+    fn check_value(token_value: str): bool {
+        return (self.check_type(token.TK_SYM) || self.check_type(token.TK_KEY)) && rvstring.equal(self.look.value, token_value);
     }
 
     fn check_type(token_type: u32):bool {
@@ -616,40 +635,138 @@ pub struct Parser {
         if (required && !self.check_type(token.TK_IDN)) {
             ce.raise_compile_error(self.source, self.pos, "expected an identifier");
         }
-        const node: *ast.Ast = ast.create_terminal(null, ast.AST_IDN, self.look.pos, self.look.value);
-        self.check_type(token.TK_IDN);
+        const node: *ast.Ast = ast.create_terminal(
+            self.state, 
+            ast.AST_IDN, 
+            self.look.pos, 
+            self.look.value
+        );
+        self.consume_type(token.TK_IDN);
         return node;
     }
 
-    fn terminal(): *ast.Ast {
+    fn parse_terminal(): *ast.Ast {
+        let node: *ast.Ast = null;
         if (self.check_type(token.TK_IDN)) {
             return self.parse_identifier(true);
         }
         if (self.check_type(token.TK_INT)) {
-            const node: *ast.Ast = ast.create_terminal(null, ast.AST_INT, self.look.pos, self.look.value);
+            node = ast.create_terminal(
+                self.state, 
+                ast.AST_INT, 
+                self.look.pos, 
+                self.look.value
+            );
             self.consume_type(token.TK_INT);
             return node;
         }
         if (self.check_type(token.TK_NUM)) {
-            const node: *ast.Ast = ast.create_terminal(null, ast.AST_NUM, self.look.pos, self.look.value);
+            node = ast.create_terminal(
+                self.state, 
+                ast.AST_NUM, 
+                self.look.pos, 
+                self.look.value
+            );
             self.consume_type(token.TK_NUM);
             return node;
         }
         if (self.check_type(token.TK_STR)) {
-            const node: *ast.Ast = ast.create_terminal(null, ast.AST_STR, self.look.pos, self.look.value);
+            node = ast.create_terminal(
+                self.state, 
+                ast.AST_STR, 
+                self.look.pos, 
+                self.look.value
+            );
             self.consume_type(token.TK_STR);
             return node;
         }
         if (self.check_type(token.TK_CHR)) {
-            const node: *ast.Ast = ast.create_terminal(null, ast.AST_STR, self.look.pos, self.look.value);
+            node = ast.create_terminal(
+                self.state, 
+                ast.AST_STR, 
+                self.look.pos, 
+                self.look.value
+            );
             self.consume_type(token.TK_CHR);
+            return node;
+        }
+        if (self.check_value(keyword.KEY_TRUE) || self.check_value(keyword.KEY_FALSE)) {
+            node = ast.create_terminal(
+                self.state, 
+                ast.AST_BOOL, 
+                self.look.pos, 
+                self.look.value
+            );
+            self.consume_type(token.TK_KEY);
+            return node;
+        }
+        if (self.check_value(keyword.KEY_NULL)) {
+            node = ast.create_terminal(
+                self.state, 
+                ast.AST_BOOL, 
+                self.look.pos, 
+                self.look.value
+            );
+            self.consume_type(token.TK_KEY);
             return node;
         }
         return null;
     }
 
-    pub fn parse(): void {
-        self.look = self.next_token();
+    fn parse_multiplicative(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_terminal();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("*") || self.check_value("/") || self.check_value("%"))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_terminal();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_additive(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_multiplicative();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("+") || self.check_value("-"))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_multiplicative();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_program(): *ast.Ast {
+        while (!self.is_eof()) {
+            const node: *ast.Ast = self.parse_additive();
+            if (node == null) break;
+        }
+        self.consume_type(token.TK_EOF);
+        rvstring.format_string("{} + {} = {}", ["Hello", "World", "HelloWorld"]);
+        return null;
+    }
+
+    pub fn parse(): *ast.Ast {
+        self.init();
+        const node: *ast.Ast = self.parse_program();
+        return null;
     }
 }
 

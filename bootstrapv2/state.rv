@@ -1,5 +1,7 @@
+import "core:io" as io;
 import "core:list" as list;
 import "./ast.rv" as ast;
+import "core:crow/mem" as mem;
 
 
 
@@ -10,5 +12,15 @@ pub struct State {
     fn construct(): void {
         self.ast_allocated = 0;
         self.ast_slabs = list.List<*ast.Ast> {};
+    }
+
+    pub fn destroy(): void {
+        for (let i: usize = 0; i < self.ast_slabs.length(); i++) {
+            const slab: *ast.Ast = self.ast_slabs.get(i);
+            if (slab != null) {
+                // io.println("Freeing slab...");
+                mem.free(slab as *void);
+            }
+        }
     }
 }

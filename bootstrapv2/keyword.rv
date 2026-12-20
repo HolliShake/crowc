@@ -4,13 +4,19 @@ import "core:string" as string;
 /*2*/pub const KEY_FN: str    = "fn";
 /*3*/pub const KEY_IF: str    = "if";
 /*4*/pub const KEY_ELSE: str  = "else";
+/*5*/pub const KEY_TRUE: str  = "true";
+/*6*/pub const KEY_FALSE: str = "false";
+/*7*/pub const KEY_NULL: str  = "null";
 
 
-const KEYWORDS: [10]str = [
+const KEYWORDS: [7]str = [
     KEY_CLASS,
     KEY_FN, 
     KEY_IF,
-    KEY_ELSE
+    KEY_ELSE,
+    KEY_TRUE,
+    KEY_FALSE,
+    KEY_NULL
 ];
 
 
