@@ -78,6 +78,10 @@ const SYMBOLS: [22]i32 = [
 ]; // 18 + 4 = 22
 
 
+const MODE_GLOBAL: i8 = 0;
+const MODE_LOCAL: i8  = 1;
+const MODE_CONST: i8  = 2;
+
 pub struct Parser {
 
     pub source: *source.Source;
@@ -1029,14 +1033,24 @@ pub struct Parser {
         }
 
         if (node == null) {
-            ce.raise_compile_error(self.source, self.pos, "expected a datatype");
+            ce.raise_compile_error(self.source, self.look.pos, "expected a datatype");
         }
 
         return node;
     }
 
+    fn parse_toplevel(): *ast.Ast {
+        if (self.check_value(keyword.KEY_STRUCT))
+            return self.parse_struct();
+        if (self.check_value(keyword.KEY_FN))
+            return self.parse_function();
+        if (self.check_value(keyword.KEY_VAR) || self.check_value(keyword.KEY_CONST))
+            return self.parse_variable(MODE_GLOBAL | MODE_CONST);
+        return self.parse_statement();
+    }
+
     fn parse_statement(): *ast.Ast {
-        return null;
+        return self.parse_expression_statement();
     }
 
     /**=============================== region parse_struct ==*/
@@ -1154,6 +1168,31 @@ pub struct Parser {
     }
     /**=============================== endregion parse_function ==*/
 
+    /**=============================== region parse_variable ==*/
+    fn parse_variable(mode: i32): *ast.Ast {
+        if (mode == MODE_GLOBAL) {
+            self.consume_symbol_or_keyword(keyword.KEY_VAR);
+        } else if (mode == MODE_LOCAL || mode == (MODE_LOCAL | MODE_CONST)) {
+            self.consume_symbol_or_keyword(keyword.KEY_LET);
+        } else if (mode == MODE_CONST || mode == (MODE_GLOBAL | MODE_CONST)) {
+            self.consume_symbol_or_keyword(keyword.KEY_CONST);
+        } else {
+            ce.raise_compile_error(self.source, self.pos, "invalid variable declaration");
+        }
+
+        const var_name: *ast.Ast = self.parse_identifier(true);
+        self.consume_symbol_or_keyword(":");
+        const datatype: *ast.Ast = self.parse_datatype();
+        self.consume_symbol_or_keyword(";");
+        return ast.create_variable(
+            self.state,
+            var_name.pos,
+            var_name,
+            datatype
+        );
+    }
+    /**=============================== endregion parse_variable ==*/
+
     fn parse_list_of_statements(): *ast.Ast {
         let node: *ast.Ast = null, last: *ast.Ast = null;
         while (!self.is_eof()) {
@@ -1169,10 +1208,18 @@ pub struct Parser {
         return node;
     }
 
+    fn parse_expression_statement(): *ast.Ast {
+        const expr: *ast.Ast = self.parse_expression(false);
+        if (expr == null) return null;
+        self.consume_symbol_or_keyword(";");
+        return ast.create_expression_statement(self.state, expr.pos, expr);
+    }
+
+    /**=============================== region parse_program ==*/
     fn parse_program(): *ast.Ast {
         let node: *ast.Ast = null, last: *ast.Ast = null;
         while (!self.is_eof()) {
-            const next: *ast.Ast = self.parse_augmented_assignment();
+            const next: *ast.Ast = self.parse_toplevel();
             if (next == null) break;
             if (node == null) {
                 node = last = next;
@@ -1184,6 +1231,7 @@ pub struct Parser {
         self.consume_type(token.TK_EOF);
         return ast.create_program(self.state, self.pos, node);
     }
+    /**=============================== endregion parse_program ==*/
 
     pub fn parse(): *ast.Ast {
         self.init();

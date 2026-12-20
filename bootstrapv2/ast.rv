@@ -44,8 +44,11 @@ pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 25;
 pub const AST_FUNC_DEF: u16 = 26;
 pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 27;
 
+// Statements
+pub const AST_EXPRESSION_STATEMENT: u16 = 28;
+
 // Program structure
-pub const AST_PROGRAM: u16 = 28;
+pub const AST_PROGRAM: u16 = 29;
 
 
 const AST_SLAB_SIZE: usize = 512;
@@ -190,6 +193,13 @@ pub fn create_parameter_and_datatype(st: *state.State, pos: position.Position, p
     if (new_ast == null) return null;
     new_ast.a = param_name;
     new_ast.b = param_type;
+    return new_ast;
+}
+
+pub fn create_expression_statement(st: *state.State, pos: position.Position, expr: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_EXPRESSION_STATEMENT, pos);
+    if (new_ast == null) return null;
+    new_ast.a = expr;
     return new_ast;
 }
 
