@@ -1,6 +1,6 @@
 import "core:string" as string;
 
-/*1*/pub const KEY_CLASS: str = "class";
+/*1*/pub const KEY_STRUCT: str = "struct";
 /*2*/pub const KEY_FN: str    = "fn";
 /*3*/pub const KEY_IF: str    = "if";
 /*4*/pub const KEY_ELSE: str  = "else";
@@ -10,7 +10,7 @@ import "core:string" as string;
 
 
 const KEYWORDS: [7]str = [
-    KEY_CLASS,
+    KEY_STRUCT,
     KEY_FN, 
     KEY_IF,
     KEY_ELSE,

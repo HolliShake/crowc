@@ -594,11 +594,17 @@ pub struct Parser {
      *==============================================================*/
 
     fn get_ast_type_by_binary_op(op: str): u16 {
-        if (rvstring.equal(op, "*")) return ast.AST_BIN_MUL;
-        if (rvstring.equal(op, "/")) return ast.AST_BIN_DIV;
-        if (rvstring.equal(op, "%")) return ast.AST_BIN_MOD;
-        if (rvstring.equal(op, "+")) return ast.AST_BIN_ADD;
-        if (rvstring.equal(op, "-")) return ast.AST_BIN_SUB;
+        if (rvstring.equal(op, "*"))  return ast.AST_BIN_MUL;
+        if (rvstring.equal(op, "/"))  return ast.AST_BIN_DIV;
+        if (rvstring.equal(op, "%"))  return ast.AST_BIN_MOD;
+        if (rvstring.equal(op, "+"))  return ast.AST_BIN_ADD;
+        if (rvstring.equal(op, "-"))  return ast.AST_BIN_SUB;
+        if (rvstring.equal(op, "<<")) return ast.AST_BIN_LSH;
+        if (rvstring.equal(op, ">>")) return ast.AST_BIN_RSH;
+        if (rvstring.equal(op, "<"))  return ast.AST_BIN_LT;
+        if (rvstring.equal(op, "<=")) return ast.AST_BIN_LTE;
+        if (rvstring.equal(op, ">"))  return ast.AST_BIN_GT;
+        if (rvstring.equal(op, ">=")) return ast.AST_BIN_GTE;
         panic(error("invalid binary operand"));
         return 0;
     }
@@ -753,16 +759,251 @@ pub struct Parser {
         return lhs;
     }
 
-    fn parse_program(): *ast.Ast {
-        let node: *ast.Ast = null;
-        while (!self.is_eof()) {
-            const next: *ast.Ast = self.parse_additive();
-            if (node == null) break;
-            if (node != null) {
-                node.next = next;
-                node = next;
+    fn parse_shift(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_additive();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("<<") || self.check_value(">>"))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_additive();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_relational(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_shift();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (
+                self.check_value("<")  || 
+                self.check_value("<=") || 
+                self.check_value(">")  || 
+                self.check_value(">="))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_shift();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_equality(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_relational();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("==") || self.check_value("!="))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_relational();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_bitwise(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_equality();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("&") || self.check_value("|") || self.check_value("^"))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_equality();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_logical(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_bitwise();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("&&") || self.check_value("||"))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_bitwise();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_assignment(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_logical();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (self.check_value("="))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_assignment();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_augmented_assignment(): *ast.Ast {
+        let lhs: *ast.Ast = self.parse_logical();
+        if (lhs == null) return null;
+        while ((!self.is_eof()) && (
+                self.check_value("+=") || 
+                self.check_value("-=") || 
+                self.check_value("*=") || 
+                self.check_value("/=") || 
+                self.check_value("%=") || 
+                self.check_value("<<=") || 
+                self.check_value(">>=") || 
+                self.check_value("&=") || 
+                self.check_value("|=") || 
+                self.check_value("^="))) {
+            const opt: str = self.look.value;
+            const knd: u16 = self.get_ast_type_by_binary_op(opt);
+            self.consume_symbol_or_keyword(opt);
+            const rhs: *ast.Ast = self.parse_augmented_assignment();
+            if (rhs == null) {
+                ce.raise_compile_error(
+                    self.source, 
+                    self.look.pos, 
+                    "missing right-hand operand"
+                );
+            }
+            lhs = ast.create_binary_op(self.state, knd, lhs.pos, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    fn parse_expression(required: bool): *ast.Ast {
+        let node: *ast.Ast = self.parse_augmented_assignment();
+        if (node == null && required) {
+            ce.raise_compile_error(self.source, self.pos, "expected an expression");
+        }
+        if (node == null) return null;
+        return node;
+    }
+
+    fn parse_datatype(): *ast.Ast {
+        return null;
+    }
+
+    fn parse_statement(): *ast.Ast {
+        let node: *ast.Ast = self.parse_expression(true);
+        if (node == null) return null;
+        self.consume_symbol_or_keyword(";");
+        return node;
+    }
+
+    fn parse_struct(): *ast.Ast {
+        self.consume_symbol_or_keyword(keyword.KEY_STRUCT);
+        const struct_name: *ast.Ast = self.parse_identifier(true);
+        self.consume_symbol_or_keyword("{");
+        self.consume_symbol_or_keyword("}");
+    }
+
+    fn parse_function(): *ast.Ast {
+        self.consume_symbol_or_keyword(keyword.KEY_FUNC);
+        const func_name: *ast.Ast = self.parse_identifier(true);
+        self.consume_symbol_or_keyword("(");
+        self.consume_symbol_or_keyword(")");
+        self.consume_symbol_or_keyword(":");
+        const func_return: *ast.Ast = self.parse_datatype();
+        self.consume_symbol_or_keyword("{");
+        const body: *ast.Ast = self.parse_list_of_statements();
+        self.consume_symbol_or_keyword("}");
+    }
+
+    fn parse_parameter_and_datatype(required: bool): *ast.Ast {
+        const param: *ast.Ast = self.parse_identifier(required);
+        if (param == null) return null;
+        self.consume_symbol_or_keyword(":");
+        const datatype: *ast.Ast = self.parse_datatype();
+        return ast.create_parameter(self.state, param.pos, param, datatype);
+    }
+
+    fn parse_list_of_parameters(): *ast.Ast {
+        let node: *ast.Ast = null, last: *ast.Ast = null;
+        while (!self.is_eof() && !self.check_value(")")) {
+            const next: *ast.Ast = self.parse_datatype();
+            if (node == null) {
+                node = last = next;
             } else {
-                node = next;
+                last.next = next;
+                last = next;
+            }
+            if (self.check_value(",")) {
+                self.consume_symbol_or_keyword(",");
+            } else {
+                break;
+            }
+        }
+        return node;
+    }
+
+    fn parse_list_of_statements(): *ast.Ast {
+        let node: *ast.Ast = null, last: *ast.Ast = null;
+        while (!self.is_eof()) {
+            const next: *ast.Ast = self.parse_statement();
+            if (next == null) break;
+            if (node == null) {
+                node = last = next;
+            } else {
+                last.next = next;
+                last = next;
+            }
+        }
+        return node;
+    }
+
+    fn parse_program(): *ast.Ast {
+        let node: *ast.Ast = null, last: *ast.Ast = null;
+        while (!self.is_eof()) {
+            const next: *ast.Ast = self.parse_augmented_assignment();
+            if (next == null) break;
+            if (node == null) {
+                node = last = next;
+            } else {
+                last.next = next;
+                last = next;
             }
         }
         self.consume_type(token.TK_EOF);

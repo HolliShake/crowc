@@ -18,6 +18,12 @@ pub const AST_BIN_DIV: u16 = 6;
 pub const AST_BIN_MOD: u16 = 7;
 pub const AST_BIN_ADD: u16 = 8;
 pub const AST_BIN_SUB: u16 = 9;
+pub const AST_BIN_LSH: u16 = 10;
+pub const AST_BIN_RSH: u16 = 11;
+pub const AST_BIN_LT: u16 = 12;
+pub const AST_BIN_LTE: u16 = 13;
+pub const AST_BIN_GT: u16 = 14;
+pub const AST_BIN_GTE: u16 = 15;
 
 // Program structure
 pub const AST_PROGRAM: u16 = 10;
