@@ -13,10 +13,26 @@ pub const TK_SYM:u8 = 6;
 pub const TK_EOF:u8 = 7;
 
 
+pub fn get_token_kind_name(kind: u8): str {
+    if (kind == TK_KEY) return "keyword";
+    if (kind == TK_IDN) return "identifier";
+    if (kind == TK_INT) return "integer literal";
+    if (kind == TK_NUM) return "numeric literal";
+    if (kind == TK_CHR) return "character literal";
+    if (kind == TK_STR) return "string literal";
+    if (kind == TK_SYM) return "symbol";
+    if (kind == TK_EOF) return "end of file";
+    return "unknown token kind";
+}
+
 pub struct Token {
     pub kind: u8;
     pub value: str;
     pub pos: pos.Position;
+
+    pub fn get_kind_name(): str {
+        return get_token_kind_name(self.kind);
+    }
 
     pub fn destroy(): void {
         // io.print("Destroying token: ");

@@ -5,4 +5,9 @@
 2 + 5 >> 2;
 
 
-"#emit:C";
+pub struct Type {
+    x: i32;
+    fn add(): void {
+        
+    }
+}

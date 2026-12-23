@@ -1,7 +1,7 @@
 import "../bootstrapv2/ast.rv" as ast;
 
 fn main(): i32 {
-    const tags: [26]u16 = [
+    const tags: [30]u16 = [
         ast.AST_IDN,
         ast.AST_INT,
         ast.AST_NUM,
@@ -27,7 +27,11 @@ fn main(): i32 {
         ast.AST_NAMED_DATATYPE,
         ast.AST_POINTER_DATATYPE,
         ast.AST_GENERIC_DATATYPE,
-        ast.AST_IMPORTED_NAMED_DATATYPE
+        ast.AST_IMPORTED_NAMED_DATATYPE,
+        ast.AST_INCLUDE,
+        ast.AST_INCLUDE_VARIABLE,
+        ast.AST_FN_PROTOTYPE,
+        ast.AST_IMPORT
     ];
 
     let left: usize = 0;

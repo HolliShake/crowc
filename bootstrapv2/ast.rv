@@ -34,28 +34,34 @@ pub const AST_BUILTIN_DATATYPE: u16 = 20;
 pub const AST_IMPORTED_NAMED_DATATYPE: u16 = 21;
 pub const AST_GENERIC_DATATYPE: u16 = 22;
 
+// Include and import declarations
+pub const AST_INCLUDE: u16 = 23;
+pub const AST_INCLUDE_VARIABLE: u16 = 24;
+pub const AST_FN_PROTOTYPE: u16 = 25;
+pub const AST_IMPORT: u16 = 26;
+
 // Public modifier
-pub const AST_PUBLIC_MODIFIER: u16 = 23;
+pub const AST_PUBLIC_MODIFIER: u16 = 27;
 
 // Struct definition
-pub const AST_STRUCT_DEF: u16 = 24;
-pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 25;
+pub const AST_STRUCT_DEF: u16 = 28;
+pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 29;
 
 // Function definition
-pub const AST_FUNC_DEF: u16 = 26;
-pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 27;
+pub const AST_FUNC_DEF: u16 = 30;
+pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 31;
 
 // Variable
-const AST_VARIABLE: u16 = 28;
-const AST_LOCAL_VARIABLE: u16 = 29;
-const AST_CONST_VARIABLE: u16 = 30;
-pub const AST_VARIABLE_INITIALIZER: u16 = 31;
+const AST_VARIABLE: u16 = 32;
+const AST_LOCAL_VARIABLE: u16 = 33;
+const AST_CONST_VARIABLE: u16 = 34;
+pub const AST_VARIABLE_INITIALIZER: u16 = 35;
 
 // Statements
-pub const AST_EXPRESSION_STATEMENT: u16 = 32;
+pub const AST_EXPRESSION_STATEMENT: u16 = 36;
 
 // Program structure
-pub const AST_PROGRAM: u16 = 33;
+pub const AST_PROGRAM: u16 = 37;
 
 
 const AST_SLAB_SIZE: usize = 512;
@@ -160,6 +166,42 @@ pub fn create_generic_datatype(st: *state.State, pos: position.Position, datatyp
 
 pub fn create_builtin_datatype(st: *state.State, pos: position.Position, datatype_name: str): *Ast {
    return create_terminal(st, AST_BUILTIN_DATATYPE, pos, datatype_name);
+}
+
+pub fn create_include(st: *state.State, pos: position.Position, include_path: *Ast, condition: *Ast, external_symbols: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_INCLUDE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = include_path;
+    new_ast.b = condition;
+    new_ast.c = external_symbols;
+    return new_ast;
+}
+
+pub fn create_include_variable(st: *state.State, pos: position.Position, var_name: *Ast, var_type: *Ast, alias: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_INCLUDE_VARIABLE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = var_name;
+    new_ast.b = var_type;
+    new_ast.c = alias;
+    return new_ast;
+}
+
+pub fn create_fn_prototype(st: *state.State, pos: position.Position, func_name: *Ast, func_params: *Ast, func_return: *Ast, alias: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_FN_PROTOTYPE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = func_name;
+    new_ast.b = func_params;
+    new_ast.c = func_return;
+    new_ast.d = alias;
+    return new_ast;
+}
+
+pub fn create_import(st: *state.State, pos: position.Position, import_path: *Ast, alias: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_IMPORT, pos);
+    if (new_ast == null) return null;
+    new_ast.a = import_path;
+    new_ast.b = alias;
+    return new_ast;
 }
 
 pub fn create_public(st: *state.State, pos: position.Position, inner_ast: *Ast): *Ast {

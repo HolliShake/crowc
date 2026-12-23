@@ -538,6 +538,12 @@ pub struct Parser {
             } else if (self.rune == CARET) {
                 strb.append_char(self.rune as char);
                 self.forward();
+            } else if (self.rune == COLON) {
+                strb.append_char(self.rune as char);
+                self.forward();
+            } else if (self.rune == SEMICOLON) {
+                strb.append_char(self.rune as char);
+                self.forward();
             } else {
                 strb.append_char(self.rune as char);
                 self.forward();
@@ -620,17 +626,19 @@ pub struct Parser {
             return;
         }
         // Error, here
-        ce.raise_compile_error(self.source, self.pos, "expected symbol or keyword");
+        const msg: str = rvstring.format_string("extpected symbol or keyword {}, got {}", [s, self.look.value]);
+        ce.raise_compile_error(self.source, self.pos, msg);
     }
 
-    fn consume_type(token_type: u32): void {
+    fn consume_type(token_type: u8): void {
         if (self.check_type(token_type)) {
             if (self.look.kind == token.TK_SYM) self.look.destroy();
             self.look = self.next_token();
             return;
         }
         // Error, here
-        ce.raise_compile_error(self.source, self.pos, "expected token type");
+        const msg: str = rvstring.format_string("expected token type {}, got {}", [token.get_token_kind_name(token_type), self.look.get_kind_name()]);
+        ce.raise_compile_error(self.source, self.pos, msg);
     }
 
     fn check_value(token_value: str): bool {
@@ -645,6 +653,7 @@ pub struct Parser {
         if (required && !self.check_type(token.TK_IDN)) {
             ce.raise_compile_error(self.source, self.pos, "expected an identifier");
         }
+        if (!self.check_type(token.TK_IDN)) return null;
         const node: *ast.Ast = ast.create_terminal(
             self.state, 
             ast.AST_IDN, 
@@ -659,6 +668,7 @@ pub struct Parser {
         if (required && !self.check_type(token.TK_STR)) {
             ce.raise_compile_error(self.source, self.pos, "expected a string literal");
         }
+        if (!self.check_type(token.TK_STR)) return null;
         const node: *ast.Ast = ast.create_terminal(
             self.state, 
             ast.AST_STR, 
@@ -1047,6 +1057,12 @@ pub struct Parser {
     }
 
     fn parse_toplevel(): *ast.Ast {
+        if (self.check_value(keyword.KEY_INCLUDE))
+            return self.parse_include();
+        if (self.check_value(keyword.KEY_IMPORT))
+            return self.parse_import();
+        if (self.check_value(keyword.KEY_PUB))
+            return self.parse_public_modifier();
         if (self.check_value(keyword.KEY_STRUCT))
             return self.parse_struct();
         if (self.check_value(keyword.KEY_FN))
@@ -1067,7 +1083,7 @@ pub struct Parser {
         const pos: position.Position = self.look.pos;
         self.consume_symbol_or_keyword(keyword.KEY_INCLUDE);
         const include_path: *ast.Ast = self.parse_string(true);
-        const condition: *ast.Ast = null;
+        let condition: *ast.Ast = null;
 
         if (self.check_value(keyword.KEY_IF)) {
             self.consume_symbol_or_keyword(keyword.KEY_IF);
@@ -1171,10 +1187,27 @@ pub struct Parser {
         return ast.create_import(
             self.state, 
             pos, 
-            import_path
+            import_path,
+            alias
         );
     }
     /**=============================== endregion parse_import ==*/
+
+    fn parse_public_modifier(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
+        self.consume_symbol_or_keyword(keyword.KEY_PUB);
+        let node: *ast.Ast = null;
+        if (self.check_value(keyword.KEY_STRUCT)) {
+            node = self.parse_struct();
+        } else if (self.check_value(keyword.KEY_FN)) {
+            node = self.parse_function();
+        } else if (self.check_value(keyword.KEY_VAR) || self.check_value(keyword.KEY_CONST)) {
+            node = self.parse_variable(MODE_GLOBAL | MODE_CONST);
+        } else {
+            ce.raise_compile_error(self.source, self.pos, "expected a struct, function, or variable declaration after 'pub' modifier");
+        }
+        return ast.create_public(self.state, pos, node);
+    }
 
 
     /**=============================== region parse_struct ==*/
@@ -1218,6 +1251,8 @@ pub struct Parser {
         } else if (self.check_type(token.TK_IDN)) {
             node = self.parse_field_and_datatype(true);
             self.consume_symbol_or_keyword(";");
+        } else {
+            return null;
         }
 
         return (is_pub) 
@@ -1264,8 +1299,8 @@ pub struct Parser {
         );
     }
 
-    fn parse_parameter_and_datatype(required: bool): *ast.Ast {
-        const param: *ast.Ast = self.parse_identifier(required);
+    fn parse_parameter_and_datatype(): *ast.Ast {
+        const param: *ast.Ast = self.parse_identifier(false);
         if (param == null) return null;
         self.consume_symbol_or_keyword(":");
         const datatype: *ast.Ast = self.parse_datatype();
@@ -1280,7 +1315,7 @@ pub struct Parser {
     fn parse_list_of_parameters(): *ast.Ast {
         let node: *ast.Ast = null, last: *ast.Ast = null;
         while (!self.is_eof()) {
-            const next: *ast.Ast = self.parse_parameter_and_datatype(false);
+            const next: *ast.Ast = self.parse_parameter_and_datatype();
             if (next == null) break;
             if (node == null) {
                 node = last = next;
