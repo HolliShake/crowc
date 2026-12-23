@@ -5,6 +5,7 @@ import "core:crow/mem" as mem;
 import "./position.rv" as position;
 import "./state.rv" as state;
 
+// Terminal
 pub const AST_IDN: u16 = 0;
 pub const AST_INT: u16 = 1;
 pub const AST_NUM: u16 = 2;
@@ -44,11 +45,17 @@ pub const AST_FIELD_NAME_AND_DATATYPE: u16 = 25;
 pub const AST_FUNC_DEF: u16 = 26;
 pub const AST_PARAMETER_NAME_AND_DATATYPE: u16 = 27;
 
+// Variable
+const AST_VARIABLE: u16 = 28;
+const AST_LOCAL_VARIABLE: u16 = 29;
+const AST_CONST_VARIABLE: u16 = 30;
+pub const AST_VARIABLE_INITIALIZER: u16 = 31;
+
 // Statements
-pub const AST_EXPRESSION_STATEMENT: u16 = 28;
+pub const AST_EXPRESSION_STATEMENT: u16 = 32;
 
 // Program structure
-pub const AST_PROGRAM: u16 = 29;
+pub const AST_PROGRAM: u16 = 33;
 
 
 const AST_SLAB_SIZE: usize = 512;
@@ -193,6 +200,22 @@ pub fn create_parameter_and_datatype(st: *state.State, pos: position.Position, p
     if (new_ast == null) return null;
     new_ast.a = param_name;
     new_ast.b = param_type;
+    return new_ast;
+}
+
+pub fn create_variable_initializer(st: *state.State, pos: position.Position, var_name: *Ast, var_datatype: *Ast, var_value: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_VARIABLE_INITIALIZER, pos);
+    if (new_ast == null) return null;
+    new_ast.a = var_name;
+    new_ast.b = var_datatype;
+    new_ast.c = var_value;
+    return new_ast;
+}
+
+pub fn create_variable(st: *state.State, pos: position.Position, var_initializer: *Ast): *Ast {
+    const new_ast: *Ast = initialize_ast(st, AST_VARIABLE, pos);
+    if (new_ast == null) return null;
+    new_ast.a = var_initializer;
     return new_ast;
 }
 

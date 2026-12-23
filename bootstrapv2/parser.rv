@@ -655,6 +655,20 @@ pub struct Parser {
         return node;
     }
 
+    fn parse_string(required: bool): *ast.Ast {
+        if (required && !self.check_type(token.TK_STR)) {
+            ce.raise_compile_error(self.source, self.pos, "expected a string literal");
+        }
+        const node: *ast.Ast = ast.create_terminal(
+            self.state, 
+            ast.AST_STR, 
+            self.look.pos, 
+            self.look.value
+        );
+        self.consume_type(token.TK_STR);
+        return node;
+    }
+
     fn parse_terminal(): *ast.Ast {
         let node: *ast.Ast = null;
         if (self.check_type(token.TK_IDN)) {
@@ -681,14 +695,7 @@ pub struct Parser {
             return node;
         }
         if (self.check_type(token.TK_STR)) {
-            node = ast.create_terminal(
-                self.state, 
-                ast.AST_STR, 
-                self.look.pos, 
-                self.look.value
-            );
-            self.consume_type(token.TK_STR);
-            return node;
+            return self.parse_string(true);
         }
         if (self.check_type(token.TK_CHR)) {
             node = ast.create_terminal(
@@ -1050,11 +1057,129 @@ pub struct Parser {
     }
 
     fn parse_statement(): *ast.Ast {
+        if (self.check_value(keyword.KEY_LET) || self.check_value(keyword.KEY_CONST))
+            return self.parse_variable(MODE_LOCAL | MODE_CONST);
         return self.parse_expression_statement();
     }
 
+    //**=============================== region parse_include ==*/
+    fn parse_include(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
+        self.consume_symbol_or_keyword(keyword.KEY_INCLUDE);
+        const include_path: *ast.Ast = self.parse_string(true);
+        const condition: *ast.Ast = null;
+
+        if (self.check_value(keyword.KEY_IF)) {
+            self.consume_symbol_or_keyword(keyword.KEY_IF);
+            self.consume_symbol_or_keyword("(");
+            condition = self.parse_expression(true);
+            self.consume_symbol_or_keyword(")");
+        }
+
+        self.consume_symbol_or_keyword("{");
+        const external_symbols: *ast.Ast = self.parse_include_lists_of_external_symbols();
+        self.consume_symbol_or_keyword("}");
+
+        return ast.create_include(
+            self.state, 
+            pos, 
+            include_path, 
+            condition,
+            external_symbols
+        );
+    }
+
+    fn parse_include_variable(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
+        self.consume_symbol_or_keyword(keyword.KEY_CONST);
+        const var_name: *ast.Ast = self.parse_identifier(true);
+        self.consume_symbol_or_keyword(":");
+        const var_type: *ast.Ast = self.parse_datatype();
+        let alias: *ast.Ast = null;
+        if (self.check_value(keyword.KEY_AS)) {
+            self.consume_symbol_or_keyword(keyword.KEY_AS);
+            alias = self.parse_identifier(true);
+        }
+        self.consume_symbol_or_keyword(";");
+        return ast.create_include_variable(
+            self.state, 
+            pos, 
+            var_name, 
+            var_type,
+            alias
+        );
+    }
+
+    fn parse_include_fn_prototype(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
+        self.consume_symbol_or_keyword(keyword.KEY_FN);
+        const func_name: *ast.Ast = self.parse_identifier(true);
+        self.consume_symbol_or_keyword("(");
+        const func_params: *ast.Ast = self.parse_list_of_parameters();
+        self.consume_symbol_or_keyword(")");
+        self.consume_symbol_or_keyword(":");
+        const func_return: *ast.Ast = self.parse_datatype();
+        let alias: *ast.Ast = null;
+        if (self.check_value(keyword.KEY_AS)) {
+            self.consume_symbol_or_keyword(keyword.KEY_AS);
+            alias = self.parse_identifier(true);
+        }
+        self.consume_symbol_or_keyword(";");
+        return ast.create_fn_prototype(
+            self.state, 
+            pos, 
+            func_name, 
+            func_params, 
+            func_return,
+            alias
+        );
+    }
+
+    fn parse_include_lists_of_external_symbols(): *ast.Ast {
+        let node: *ast.Ast = null, last: *ast.Ast = null;
+        while (!self.is_eof()) {
+            let next: *ast.Ast = null;
+            if (self.check_value(keyword.KEY_CONST)) {
+                next = self.parse_include_variable();
+            } else if (self.check_value(keyword.KEY_FN)) {
+                next = self.parse_include_fn_prototype();
+            } else {
+                break;
+            }
+            if (node == null) {
+                node = last = next;
+            } else {
+                last.next = next;
+                last = next;
+            }
+        }
+        return node;
+    }
+    /**=============================== endregion parse_include ==*/
+
+    /**=============================== region parse_import ==*/
+    fn parse_import(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
+        self.consume_symbol_or_keyword(keyword.KEY_IMPORT);
+        const import_path: *ast.Ast = self.parse_string(true);
+        let alias: *ast.Ast = null;
+        if (self.check_value(keyword.KEY_AS)) {
+            self.consume_symbol_or_keyword(keyword.KEY_AS);
+            alias = self.parse_identifier(true);
+        }
+        self.consume_symbol_or_keyword(";");
+        return ast.create_import(
+            self.state, 
+            pos, 
+            import_path
+        );
+    }
+    /**=============================== endregion parse_import ==*/
+
+
     /**=============================== region parse_struct ==*/
     fn parse_struct(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
         self.consume_symbol_or_keyword(keyword.KEY_STRUCT);
         const struct_name: *ast.Ast = self.parse_identifier(true);
         self.consume_symbol_or_keyword("{");
@@ -1062,7 +1187,7 @@ pub struct Parser {
         self.consume_symbol_or_keyword("}");
         return ast.create_struct(
             self.state, 
-            struct_name.pos, 
+            pos, 
             struct_name, 
             struct_members
         );
@@ -1082,6 +1207,7 @@ pub struct Parser {
     }
 
     fn parse_struct_member(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
         const is_pub: bool = self.check_value(keyword.KEY_PUB);
         if (is_pub) self.consume_symbol_or_keyword(keyword.KEY_PUB);
 
@@ -1095,7 +1221,7 @@ pub struct Parser {
         }
 
         return (is_pub) 
-            ? ast.create_public(self.state, node.pos, node) 
+            ? ast.create_public(self.state, pos, node) 
             : node;
     }
 
@@ -1117,6 +1243,7 @@ pub struct Parser {
 
     /**=============================== region parse_function ==*/
     fn parse_function(): *ast.Ast {
+        const pos: position.Position = self.look.pos;
         self.consume_symbol_or_keyword(keyword.KEY_FN);
         const func_name: *ast.Ast = self.parse_identifier(true);
         self.consume_symbol_or_keyword("(");
@@ -1129,7 +1256,7 @@ pub struct Parser {
         self.consume_symbol_or_keyword("}");
         return ast.create_function(
             self.state, 
-            func_name.pos, 
+            pos, 
             func_name, 
             func_params, 
             func_return, 
@@ -1170,6 +1297,7 @@ pub struct Parser {
 
     /**=============================== region parse_variable ==*/
     fn parse_variable(mode: i32): *ast.Ast {
+        const pos: position.Position = self.look.pos;
         if (mode == MODE_GLOBAL) {
             self.consume_symbol_or_keyword(keyword.KEY_VAR);
         } else if (mode == MODE_LOCAL || mode == (MODE_LOCAL | MODE_CONST)) {
@@ -1179,17 +1307,48 @@ pub struct Parser {
         } else {
             ce.raise_compile_error(self.source, self.pos, "invalid variable declaration");
         }
-
-        const var_name: *ast.Ast = self.parse_identifier(true);
-        self.consume_symbol_or_keyword(":");
-        const datatype: *ast.Ast = self.parse_datatype();
+        const variables: *ast.Ast = self.parse_list_of_variable_initializers();
         self.consume_symbol_or_keyword(";");
         return ast.create_variable(
             self.state,
-            var_name.pos,
-            var_name,
-            datatype
+            pos,
+            variables
         );
+    }
+
+    fn parse_variable_initializer(required: bool): *ast.Ast {
+        const identifier: *ast.Ast = self.parse_identifier(required);
+        if (identifier == null) return null;
+        const datatype: *ast.Ast = self.parse_datatype();
+        let value: *ast.Ast = null;
+        if (self.check_value("=")) {
+            self.consume_symbol_or_keyword("=");
+            value = self.parse_expression(true);
+        }
+        return ast.create_variable_initializer(
+            self.state,
+            identifier.pos,
+            identifier,
+            datatype,
+            value
+        );
+    }
+
+    fn parse_list_of_variable_initializers(): *ast.Ast {
+        let node: *ast.Ast = null, last: *ast.Ast = null;
+        while (!self.is_eof()) {
+            const next: *ast.Ast = self.parse_variable_initializer(node == null);
+            if (next == null) break;
+            if (node == null) {
+                node = last = next;
+            } else {
+                last.next = next;
+                last = next;
+            }
+            if (!self.check_value(",")) break;
+            self.consume_symbol_or_keyword(",");
+        }
+        return node;
     }
     /**=============================== endregion parse_variable ==*/
 
